@@ -11,6 +11,9 @@ mod monitor_choice;
 #[path = "../monitors.rs"]
 mod monitors;
 #[cfg(windows)]
+#[path = "../restore.rs"]
+mod restore;
+#[cfg(windows)]
 #[path = "../sessions.rs"]
 mod sessions;
 #[cfg(windows)]
@@ -20,7 +23,7 @@ mod settings;
 mod ui {
     use crate::{
         job::Job,
-        monitor_choice, monitors,
+        monitor_choice, monitors, restore,
         sessions::{Sessions, Target},
         settings,
     };
@@ -59,6 +62,7 @@ mod ui {
     const STOP: usize = 106;
     const MONITOR: usize = 107;
     const STOP_ALL: usize = 108;
+    const RESTORE: usize = 109;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const TRAY_OPEN: u32 = 201;
     const TRAY_STOP: u32 = 202;
@@ -230,30 +234,25 @@ mod ui {
     fn stop_all(state: &mut State) {
         state.players.clear();
     }
-    fn start(state: &mut State) -> Result<Option<String>, String> {
-        let mpv = PathBuf::from(unsafe { text(state.mpv) });
-        let video = PathBuf::from(unsafe { text(state.video) });
+    fn launch_target(
+        state: &mut State,
+        mpv: &std::path::Path,
+        video: &std::path::Path,
+        target: Target,
+    ) -> Result<(), String> {
         if !mpv.is_file() {
             return Err("Choose a valid mpv executable.".into());
         }
         if !video.is_file() {
-            return Err("Choose an existing video or image file.".into());
+            return Err(format!("Media file is missing: {}", video.display()));
         }
-        let target = selected_target(state)?;
-        let monitor = match &target {
-            Target::Desktop => None,
-            Target::Monitor(name) => Some(name.clone()),
-        };
-        if let Some(name) = monitor.as_deref() {
+        if let Target::Monitor(name) = &target {
             let connected =
                 monitors::enumerate().map_err(|e| format!("Could not list monitors: {e}"))?;
             if !connected.iter().any(|m| m.name.eq_ignore_ascii_case(name)) {
-                return Err("The selected monitor is no longer connected.".into());
+                return Err(format!("Monitor is not connected: {name}"));
             }
         }
-        let mut assignments = state.assignments.clone();
-        settings::update_assignment(&mut assignments, monitor.clone(), video.clone())
-            .map_err(|e| format!("Could not update assignments: {e}"))?;
         let host = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name("video-experiment.exe");
@@ -263,13 +262,16 @@ mod ui {
         let job = Job::new()?;
         let mut command = Command::new(host);
         command
-            .arg(&mpv)
-            .arg(&video)
+            .arg(mpv)
+            .arg(video)
             .args(["--stay", "--pause-when-fullscreen"]);
-        if let Some(name) = &monitor {
-            command.arg("--monitor").arg(name);
-        } else {
-            command.arg("--desktop");
+        match &target {
+            Target::Monitor(name) => {
+                command.arg("--monitor").arg(name);
+            }
+            Target::Desktop => {
+                command.arg("--desktop");
+            }
         }
         let child = command
             .creation_flags(0x08000000)
@@ -281,8 +283,22 @@ mod ui {
         let player = Player { child, _job: job };
         player._job.assign(&player.child)?;
         state.players.insert(target, player);
-        state.assignments = assignments;
         state.reported_running = false;
+        Ok(())
+    }
+    fn start(state: &mut State) -> Result<Option<String>, String> {
+        let mpv = PathBuf::from(unsafe { text(state.mpv) });
+        let video = PathBuf::from(unsafe { text(state.video) });
+        let target = selected_target(state)?;
+        let monitor = match &target {
+            Target::Desktop => None,
+            Target::Monitor(name) => Some(name.clone()),
+        };
+        let mut assignments = state.assignments.clone();
+        settings::update_assignment(&mut assignments, monitor.clone(), video.clone())
+            .map_err(|e| format!("Could not update assignments: {e}"))?;
+        launch_target(state, &mpv, &video, target)?;
+        state.assignments = assignments;
         let warning = if state.settings_readable {
             settings::location()
                 .and_then(|path| {
@@ -303,6 +319,37 @@ mod ui {
         };
         state.settings_warning = warning.clone();
         Ok(warning.map(|message| format!("Starting; {message}")))
+    }
+    fn restore_saved(state: &mut State) -> String {
+        if !state.settings_readable {
+            return "Saved settings could not be read; nothing restored.".into();
+        }
+        let mpv = PathBuf::from(unsafe { text(state.mpv) });
+        if !mpv.is_file() {
+            return "Choose a valid mpv executable before restoring.".into();
+        }
+        let assignments = state.assignments.clone();
+        if assignments.is_empty() {
+            return "No saved wallpaper assignments.".into();
+        }
+        let report = restore::restore_each(&assignments, |assignment| {
+            let target = assignment
+                .monitor
+                .as_ref()
+                .map_or(Target::Desktop, |name| Target::Monitor(name.clone()));
+            launch_target(state, &mpv, &assignment.media, target)
+        });
+        state.reported_running = true;
+        match report.first_error {
+            Some(error) => format!(
+                "Started {} player(s); {} failed. {error}",
+                report.started, report.failed
+            ),
+            None => format!(
+                "Started {} player(s). Display not yet verified.",
+                report.started
+            ),
+        }
     }
     unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         let taskbar = TASKBAR_CREATED.with(Cell::get);
@@ -422,6 +469,17 @@ mod ui {
                 );
                 control(
                     hwnd, "BUTTON", "Stop all", WS_TABSTOP, 325, 225, 110, 34, STOP_ALL,
+                );
+                control(
+                    hwnd,
+                    "BUTTON",
+                    "Restore saved",
+                    WS_TABSTOP,
+                    445,
+                    225,
+                    110,
+                    34,
+                    RESTORE,
                 );
                 let status = control(
                     hwnd,
@@ -569,6 +627,12 @@ mod ui {
                                 Ok(_) => "No wallpaper is running for this selection.".to_string(),
                                 Err(e) => e,
                             };
+                            set_text(state.status, &message);
+                        }
+                    }),
+                    RESTORE => STATE.with(|s| {
+                        if let Some(state) = s.borrow_mut().as_mut() {
+                            let message = restore_saved(state);
                             set_text(state.status, &message);
                         }
                     }),
