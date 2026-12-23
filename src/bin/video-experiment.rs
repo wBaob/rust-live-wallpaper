@@ -1,10 +1,16 @@
 #[cfg(windows)]
+#[path = "../fullscreen.rs"]
+mod fullscreen;
+#[cfg(windows)]
+#[path = "../ipc.rs"]
+mod ipc;
+#[cfg(windows)]
 #[path = "../job.rs"]
 mod job;
 // Bounded video embedding experiment; this is not the final wallpaper engine.
 #[cfg(windows)]
 mod experiment {
-    use crate::job::Job;
+    use crate::{fullscreen, ipc, job::Job};
     use std::{
         env,
         path::PathBuf,
@@ -57,6 +63,7 @@ mod experiment {
         desktop: bool,
         seconds: Option<u64>,
         simulate_loss: bool,
+        pause_fullscreen: bool,
     }
     fn parse_options(
         args: impl IntoIterator<Item = std::ffi::OsString>,
@@ -65,6 +72,7 @@ mod experiment {
             desktop: false,
             seconds: Some(8),
             simulate_loss: false,
+            pause_fullscreen: false,
         };
         let mut duration_set = false;
         let mut iter = args.into_iter();
@@ -73,6 +81,8 @@ mod experiment {
                 result.desktop = true;
             } else if arg == "--simulate-loss-once" && !result.simulate_loss {
                 result.simulate_loss = true;
+            } else if arg == "--pause-when-fullscreen" && !result.pause_fullscreen {
+                result.pause_fullscreen = true;
             } else if arg == "--stay" && !duration_set {
                 result.seconds = None;
                 duration_set = true;
@@ -212,6 +222,20 @@ mod experiment {
                 option.push(log);
                 command.arg(option);
             }
+            let mut pause_controller = None;
+            if options.pause_fullscreen {
+                let (server, client) = ipc::connected_pair()
+                    .map_err(|e| format!("Cannot create player control pipe: {e}"))?;
+                pause_controller = Some(
+                    ipc::PauseController::new(client)
+                        .map_err(|e| format!("Cannot initialize player control: {e}"))?,
+                );
+                command
+                    .arg("--input-ipc-client=fd://0")
+                    .stdin(Stdio::from(server));
+            } else {
+                command.stdin(Stdio::null());
+            }
             let child = command
                 .args([
                     "--no-config",
@@ -227,13 +251,13 @@ mod experiment {
                 .arg(format!("--wid={wid}"))
                 .arg("--")
                 .arg(video)
-                .stdin(Stdio::null())
                 .spawn()
                 .map_err(|e| format!("Cannot start mpv: {e}"))?;
             let mut player = Player(child);
             job.assign(&player.0)?;
             let mut saw_child = false;
             let started = Instant::now();
+            let mut last_foreground_check = None;
             println!("Video host size: {width}x{height}; press Ctrl+C to stop.");
             let mut msg: MSG = std::mem::zeroed();
             while deadline.is_none_or(|end| Instant::now() < end)
@@ -253,6 +277,22 @@ mod experiment {
                         return Ok(SessionEnd::DesktopLost);
                     }
                     return Err(format!("mpv exited early: {status}"));
+                }
+                if let Some(controller) = pause_controller.as_mut() {
+                    if last_foreground_check
+                        .is_none_or(|last: Instant| last.elapsed() >= Duration::from_millis(500))
+                    {
+                        let target = match fullscreen::observe() {
+                            fullscreen::Foreground::Fullscreen => Some(true),
+                            fullscreen::Foreground::Other => Some(false),
+                            fullscreen::Foreground::Unknown => None,
+                        };
+                        controller.set_target(target);
+                        last_foreground_check = Some(Instant::now());
+                    }
+                    controller
+                        .poll()
+                        .map_err(|e| format!("Player pause control failed: {e}"))?;
                 }
                 if *simulate_loss && started.elapsed() >= Duration::from_secs(1) {
                     *simulate_loss = false;
@@ -294,7 +334,8 @@ mod experiment {
                 Options {
                     desktop: false,
                     seconds: Some(8),
-                    simulate_loss: false
+                    simulate_loss: false,
+                    pause_fullscreen: false
                 }
             );
             assert_eq!(
@@ -302,10 +343,16 @@ mod experiment {
                 Options {
                     desktop: true,
                     seconds: Some(12),
-                    simulate_loss: false
+                    simulate_loss: false,
+                    pause_fullscreen: false
                 }
             );
             assert_eq!(parse_options(args(&["--stay"])).unwrap().seconds, None);
+            assert!(
+                parse_options(args(&["--pause-when-fullscreen"]))
+                    .unwrap()
+                    .pause_fullscreen
+            );
             for values in [
                 &["--seconds", "0"][..],
                 &["--seconds", "86401"],

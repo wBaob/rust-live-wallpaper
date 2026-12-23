@@ -34,4 +34,8 @@ Build the binaries with `cargo build --release --bins` on Windows, then run `wal
 
 ## Full-screen detection experiment
 
-`cargo run --release --bin fullscreen-probe` reports whether the foreground window appears to cover its monitor. It prints only `Fullscreen`, `Other`, or `Unknown`; it does not pause playback. This geometry heuristic can misclassify some games, overlays, mixed-DPI layouts, and multi-monitor arrangements. Automated pause is not implemented.
+`cargo run --release --bin fullscreen-probe` reports whether the foreground window appears to cover its monitor. It prints only `Fullscreen`, `Other`, or `Unknown`. This geometry heuristic can misclassify some games, overlays, mixed-DPI layouts, and multi-monitor arrangements. The experimental control window enables this heuristic to request pause while a full-screen window is foreground. The command-line host accepts `--pause-when-fullscreen`; this behavior has not yet been validated against real games.
+
+## Player control diagnostics
+
+`cargo run --release --bin ipc-probe -- <path-to-mpv.exe>` runs mpv without a window and checks repeated pause/resume acknowledgements over a connected inherited pipe. The full-screen policy retains its previous state when detection is inconclusive. The pipe uses a random name, one instance, and rejects remote clients; local access control and failure behavior still require security review.

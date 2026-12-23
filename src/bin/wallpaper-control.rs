@@ -126,7 +126,7 @@ mod ui {
         let child = Command::new(host)
             .arg(mpv)
             .arg(video)
-            .args(["--desktop", "--stay"])
+            .args(["--desktop", "--stay", "--pause-when-fullscreen"])
             .creation_flags(0x08000000)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
