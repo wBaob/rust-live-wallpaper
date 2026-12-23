@@ -16,6 +16,7 @@ const MAX_BYTES: u64 = 1024 * 1024;
 pub struct Settings {
     pub mpv: PathBuf,
     pub media: PathBuf,
+    pub monitor: Option<String>,
 }
 pub fn location() -> io::Result<PathBuf> {
     let root = std::env::var_os("LOCALAPPDATA")
@@ -55,12 +56,36 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
         }
         Ok(PathBuf::from(OsString::from_wide(&units)))
     };
+    let monitor = match &value["monitor"] {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(name) if valid_monitor(name) => Some(name.clone()),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid monitor name",
+            ))
+        }
+    };
     Ok(Some(Settings {
         mpv: decode("mpv")?,
         media: decode("media")?,
+        monitor,
     }))
 }
+fn valid_monitor(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 128 && !name.contains('\0')
+}
 pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
+    if settings
+        .monitor
+        .as_deref()
+        .is_some_and(|name| !valid_monitor(name))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid monitor name",
+        ));
+    }
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "settings path has no parent")
     })?;
@@ -69,8 +94,10 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
     if mpv.contains(&0) || media.contains(&0) || mpv.len() > 32767 || media.len() > 32767 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid path"));
     }
-    let data = serde_json::to_vec(&serde_json::json!({"version":1, "mpv":mpv, "media":media}))
-        .map_err(io::Error::other)?;
+    let data = serde_json::to_vec(
+        &serde_json::json!({"version":1, "mpv":mpv, "media":media, "monitor":settings.monitor}),
+    )
+    .map_err(io::Error::other)?;
     if data.len() as u64 > MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -139,10 +166,12 @@ mod tests {
         let a = Settings {
             mpv: PathBuf::from("C:\\媒体\\mpv.exe"),
             media: PathBuf::from("C:\\Обои\\夜.mp4"),
+            monitor: None,
         };
         let b = Settings {
             mpv: a.mpv.clone(),
             media: PathBuf::from("D:\\other.mp4"),
+            monitor: Some("DISPLAY2".into()),
         };
         assert!(load(&path).unwrap().is_none());
         save(&path, &a).unwrap();
@@ -152,6 +181,7 @@ mod tests {
         let invalid = Settings {
             mpv: PathBuf::from(OsString::from_wide(&[65, 0, 66])),
             media: PathBuf::from("x"),
+            monitor: None,
         };
         assert_eq!(
             save(&path, &invalid).unwrap_err().kind(),
@@ -161,6 +191,14 @@ mod tests {
             load(&path).unwrap().unwrap().media,
             PathBuf::from("D:\\other.mp4")
         );
+        fs::write(&path, br#"{"version":1,"mpv":[65],"media":[66]}"#).unwrap();
+        assert_eq!(load(&path).unwrap().unwrap().monitor, None);
+        fs::write(
+            &path,
+            br#"{"version":1,"mpv":[65],"media":[66],"monitor":42}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
         fs::write(&path, br#"{"version":99}"#).unwrap();
         assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
         fs::write(&path, b"{broken").unwrap();

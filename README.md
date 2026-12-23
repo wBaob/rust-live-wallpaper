@@ -30,7 +30,7 @@ For a safe recovery check, `--simulate-loss-once` destroys only the experimentâ€
 
 ## Experimental control window
 
-Build the binaries with `cargo build --release --bins` on Windows, then run `wallpaper-control.exe` from the same folder as `video-experiment.exe`. Choose a separately installed `mpv.exe` and a local media file, then use Start wallpaper or Stop. Closing the control window stops the wallpaper. A running process status does not confirm that frames are visible. File selection, playback, and cleanup remain experimental and the interface has not been fully tested. After starting a player, the selected paths are stored locally in `%LOCALAPPDATA%\RustLiveWallpaper\settings.json` and restored when the controls open. If existing settings cannot be read, the interface reports the issue and does not replace that file during the session.
+Build the binaries with `cargo build --release --bins` on Windows, then run `wallpaper-control.exe` from the same folder as `video-experiment.exe`. Choose a separately installed `mpv.exe` and a local media file, then use Start wallpaper or Stop. Closing the control window stops the wallpaper. A running process status does not confirm that frames are visible. File selection, playback, and cleanup remain experimental and the interface has not been fully tested. After starting a player, the selected paths and monitor are stored locally in `%LOCALAPPDATA%\RustLiveWallpaper\settings.json` and restored when the controls open. If existing settings cannot be read, the interface reports the issue and does not replace that file during the session.
 
 ## Full-screen detection experiment
 
@@ -44,4 +44,4 @@ To verify pause and resume against actual media without showing a window, run `c
 
 ## Monitor experiment
 
-`cargo run --release --bin monitor-probe` lists monitor device names and bounds without changing display settings. To target one listed display, pass `--monitor <device-name>` to `video-experiment` instead of `--desktop`. The host rejects a monitor outside its parent window bounds. This is an experimental single-player option: per-monitor selection is not yet available in the control window, multiple displays and mixed-DPI layouts have not been validated, and changes to monitor configuration are not handled dynamically.
+`cargo run --release --bin monitor-probe` lists monitor device names and bounds without changing display settings. To target one listed display, pass `--monitor <device-name>` to `video-experiment` instead of `--desktop`. The host rejects a monitor outside its parent window bounds. This is an experimental single-player option: the control window can select one monitor, but separate simultaneous wallpapers are not yet supported; multiple displays and mixed-DPI layouts have not been validated, and changes to monitor configuration are not handled dynamically.

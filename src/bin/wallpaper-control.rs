@@ -4,11 +4,18 @@
 #[path = "../job.rs"]
 mod job;
 #[cfg(windows)]
+#[path = "../monitor_choice.rs"]
+mod monitor_choice;
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../monitors.rs"]
+mod monitors;
+#[cfg(windows)]
 #[path = "../settings.rs"]
 mod settings;
 #[cfg(windows)]
 mod ui {
-    use crate::{job::Job, settings};
+    use crate::{job::Job, monitor_choice, monitors, settings};
     use std::{
         cell::RefCell,
         ffi::OsString,
@@ -38,6 +45,7 @@ mod ui {
     const VIDEO_BROWSE: usize = 104;
     const START: usize = 105;
     const STOP: usize = 106;
+    const MONITOR: usize = 107;
     struct Player {
         child: Child,
         _job: Job,
@@ -51,6 +59,8 @@ mod ui {
     struct State {
         mpv: HWND,
         video: HWND,
+        monitor: HWND,
+        choices: Vec<monitor_choice::Choice>,
         status: HWND,
         player: Option<Player>,
         reported_running: bool,
@@ -123,6 +133,19 @@ mod ui {
         if !video.is_file() {
             return Err("Choose an existing video or image file.".into());
         }
+        let index = unsafe { SendMessageW(state.monitor, CB_GETCURSEL, 0, 0) };
+        let choice = usize::try_from(index)
+            .ok()
+            .and_then(|i| state.choices.get(i))
+            .ok_or("Choose a monitor.")?;
+        let monitor = choice.device.clone();
+        if let Some(name) = monitor.as_deref() {
+            let connected =
+                monitors::enumerate().map_err(|e| format!("Could not list monitors: {e}"))?;
+            if !connected.iter().any(|m| m.name.eq_ignore_ascii_case(name)) {
+                return Err("The selected monitor is no longer connected.".into());
+            }
+        }
         let host = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name("video-experiment.exe");
@@ -131,10 +154,17 @@ mod ui {
         }
         stop(state);
         let job = Job::new()?;
-        let child = Command::new(host)
+        let mut command = Command::new(host);
+        command
             .arg(&mpv)
             .arg(&video)
-            .args(["--desktop", "--stay", "--pause-when-fullscreen"])
+            .args(["--stay", "--pause-when-fullscreen"]);
+        if let Some(name) = &monitor {
+            command.arg("--monitor").arg(name);
+        } else {
+            command.arg("--desktop");
+        }
+        let child = command
             .creation_flags(0x08000000)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -147,7 +177,16 @@ mod ui {
         state.reported_running = false;
         let warning = if state.settings_readable {
             settings::location()
-                .and_then(|path| settings::save(&path, &settings::Settings { mpv, media: video }))
+                .and_then(|path| {
+                    settings::save(
+                        &path,
+                        &settings::Settings {
+                            mpv,
+                            media: video,
+                            monitor,
+                        },
+                    )
+                })
                 .err()
                 .map(|e| format!("Settings not saved: {e}"))
         } else {
@@ -205,29 +244,45 @@ mod ui {
                     30,
                     VIDEO_BROWSE,
                 );
+                control(hwnd, "STATIC", "Monitor", 0, 18, 155, 430, 20, 0);
+                let monitor = control(
+                    hwnd,
+                    "COMBOBOX",
+                    "",
+                    WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+                    18,
+                    178,
+                    430,
+                    220,
+                    MONITOR,
+                );
                 control(
                     hwnd,
                     "BUTTON",
                     "Start wallpaper",
                     WS_TABSTOP,
                     18,
-                    160,
+                    225,
                     150,
                     34,
                     START,
                 );
-                control(hwnd, "BUTTON", "Stop", WS_TABSTOP, 180, 160, 110, 34, STOP);
+                control(hwnd, "BUTTON", "Stop", WS_TABSTOP, 180, 225, 110, 34, STOP);
                 let status = control(
                     hwnd,
                     "STATIC",
                     "Choose mpv and a wallpaper file to begin.",
                     0,
                     18,
-                    214,
+                    279,
                     540,
                     50,
                     0,
                 );
+                if monitor.is_null() {
+                    return -1;
+                }
+                let mut saved_monitor = None;
                 let mut settings_readable = true;
                 let mut settings_warning = None;
                 match settings::location().and_then(|path| settings::load(&path)) {
@@ -240,6 +295,7 @@ mod ui {
                             .encode_wide()
                             .chain(Some(0))
                             .collect();
+                        saved_monitor = saved.monitor;
                         SetWindowTextW(mpv, mpv_path.as_ptr());
                         SetWindowTextW(video, media_path.as_ptr());
                     }
@@ -251,10 +307,46 @@ mod ui {
                         settings_warning = Some(warning);
                     }
                 }
+                let devices = match monitors::enumerate() {
+                    Ok(list) => list
+                        .into_iter()
+                        .map(|m| (m.name, m.primary))
+                        .collect::<Vec<_>>(),
+                    Err(e) => {
+                        if settings_warning.is_none() {
+                            set_text(status, &format!("Could not list monitors: {e}"));
+                        }
+                        Vec::new()
+                    }
+                };
+                let (choices, selected) =
+                    monitor_choice::choices(&devices, saved_monitor.as_deref());
+                for choice in &choices {
+                    if SendMessageW(
+                        monitor,
+                        CB_ADDSTRING,
+                        0,
+                        wide(&choice.label).as_ptr() as LPARAM,
+                    ) < 0
+                    {
+                        return -1;
+                    }
+                }
+                if SendMessageW(monitor, CB_SETCURSEL, selected, 0) < 0 {
+                    return -1;
+                }
+                if !choices[selected].available {
+                    set_text(
+                        status,
+                        "Saved monitor is unavailable. Reconnect it or choose another monitor.",
+                    );
+                }
                 STATE.with(|s| {
                     *s.borrow_mut() = Some(State {
                         mpv,
                         video,
+                        monitor,
+                        choices,
                         status,
                         player: None,
                         reported_running: false,
@@ -345,7 +437,7 @@ mod ui {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 590,
-                320,
+                390,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,
