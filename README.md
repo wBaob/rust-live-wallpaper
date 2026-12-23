@@ -21,3 +21,5 @@ Video playback, desktop attachment, a user interface, multiple-monitor support, 
 `cargo run --release --bin video-experiment -- <path-to-mpv.exe> <path-to-local-video>` runs a separate mpv process in a 400 × 250 desktop child window for eight seconds. It mutes audio, ignores mpv user configuration, and stops the process when the experiment ends. Install or provide mpv separately; it is not bundled. This is an experiment for the Progman desktop layout, not a persistent wallpaper. A live child window does not establish that frames are visible or hardware decoding is active.
 
 For diagnostics, set `WALLPAPER_MPV_LOG` to a writable path before starting the video experiment. mpv writes detailed logs there, including the media path and system information. Logging is off unless this variable is set.
+
+The experiment assigns mpv to a Windows Job Object so Windows terminates it when the host process exits. Assignment occurs immediately after process creation; an unexpected host termination in that brief interval is not covered.
