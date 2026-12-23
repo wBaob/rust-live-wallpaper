@@ -7,10 +7,13 @@ mod ipc;
 #[cfg(windows)]
 #[path = "../job.rs"]
 mod job;
+#[cfg(windows)]
+#[path = "../monitors.rs"]
+mod monitors;
 // Bounded video embedding experiment; this is not the final wallpaper engine.
 #[cfg(windows)]
 mod experiment {
-    use crate::{fullscreen, ipc, job::Job};
+    use crate::{fullscreen, ipc, job::Job, monitors};
     use std::{
         env,
         path::PathBuf,
@@ -64,6 +67,7 @@ mod experiment {
         seconds: Option<u64>,
         simulate_loss: bool,
         pause_fullscreen: bool,
+        monitor: Option<String>,
     }
     fn parse_options(
         args: impl IntoIterator<Item = std::ffi::OsString>,
@@ -73,6 +77,7 @@ mod experiment {
             seconds: Some(8),
             simulate_loss: false,
             pause_fullscreen: false,
+            monitor: None,
         };
         let mut duration_set = false;
         let mut iter = args.into_iter();
@@ -83,6 +88,13 @@ mod experiment {
                 result.simulate_loss = true;
             } else if arg == "--pause-when-fullscreen" && !result.pause_fullscreen {
                 result.pause_fullscreen = true;
+            } else if arg == "--monitor" && result.monitor.is_none() {
+                let device = iter.next().ok_or("--monitor needs a device name")?;
+                let name = device.into_string().map_err(|_| "Invalid monitor name")?;
+                if name.is_empty() {
+                    return Err("Monitor name cannot be empty".into());
+                }
+                result.monitor = Some(name);
             } else if arg == "--stay" && !duration_set {
                 result.seconds = None;
                 duration_set = true;
@@ -104,6 +116,9 @@ mod experiment {
                     arg.to_string_lossy()
                 ));
             }
+        }
+        if result.desktop && result.monitor.is_some() {
+            return Err("Use either --desktop or --monitor".into());
         }
         Ok(result)
     }
@@ -161,7 +176,30 @@ mod experiment {
             if icons.is_null() {
                 return Ok(SessionEnd::DesktopLost);
             }
-            let (width, height) = if options.desktop {
+            let (x, y, width, height) = if let Some(name) = &options.monitor {
+                let display = monitors::enumerate()
+                    .map_err(|e| format!("Monitor enumeration: {e}"))?
+                    .into_iter()
+                    .find(|m| m.name.eq_ignore_ascii_case(name))
+                    .ok_or_else(|| format!("Monitor not found: {name}"))?;
+                let bounds = monitors::relative_to(progman, display.rect)
+                    .map_err(|e| format!("Monitor coordinates: {e}"))?;
+                let mut client = RECT::default();
+                if GetClientRect(progman, &mut client) == 0 {
+                    return Err(format!(
+                        "GetClientRect: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                if bounds.x < client.left
+                    || bounds.y < client.top
+                    || i64::from(bounds.x) + i64::from(bounds.width) > i64::from(client.right)
+                    || i64::from(bounds.y) + i64::from(bounds.height) > i64::from(client.bottom)
+                {
+                    return Err("Selected monitor is outside the desktop host bounds".into());
+                }
+                (bounds.x, bounds.y, bounds.width, bounds.height)
+            } else if options.desktop {
                 let mut rect = RECT::default();
                 if GetClientRect(progman, &mut rect) == 0 {
                     return Err(format!(
@@ -174,17 +212,17 @@ mod experiment {
                 if w <= 0 || h <= 0 {
                     return Err("Desktop has an invalid size".into());
                 }
-                (w, h)
+                (0, 0, w, h)
             } else {
-                (400, 250)
+                (0, 0, 400, 250)
             };
             let hwnd = CreateWindowExW(
                 WS_EX_TRANSPARENT,
                 wide("STATIC").as_ptr(),
                 ptr::null(),
                 WS_CHILD | WS_DISABLED | 0x4,
-                0,
-                0,
+                x,
+                y,
                 width,
                 height,
                 progman,
@@ -202,8 +240,8 @@ mod experiment {
             if SetWindowPos(
                 hwnd,
                 icons,
-                0,
-                0,
+                x,
+                y,
                 width,
                 height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
@@ -335,7 +373,8 @@ mod experiment {
                     desktop: false,
                     seconds: Some(8),
                     simulate_loss: false,
-                    pause_fullscreen: false
+                    pause_fullscreen: false,
+                    monitor: None
                 }
             );
             assert_eq!(
@@ -344,10 +383,18 @@ mod experiment {
                     desktop: true,
                     seconds: Some(12),
                     simulate_loss: false,
-                    pause_fullscreen: false
+                    pause_fullscreen: false,
+                    monitor: None
                 }
             );
             assert_eq!(parse_options(args(&["--stay"])).unwrap().seconds, None);
+            assert_eq!(
+                parse_options(args(&["--monitor", "DISPLAY"]))
+                    .unwrap()
+                    .monitor
+                    .as_deref(),
+                Some("DISPLAY")
+            );
             assert!(
                 parse_options(args(&["--pause-when-fullscreen"]))
                     .unwrap()
@@ -360,6 +407,8 @@ mod experiment {
                 &["--stay", "--seconds", "2"],
                 &["--desktop", "--desktop"],
                 &["--unknown"],
+                &["--monitor"],
+                &["--monitor", "one", "--desktop"],
             ] {
                 assert!(parse_options(args(values)).is_err());
             }
