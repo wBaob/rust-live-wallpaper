@@ -31,3 +31,7 @@ For a safe recovery check, `--simulate-loss-once` destroys only the experimentâ€
 ## Experimental control window
 
 Build the binaries with `cargo build --release --bins` on Windows, then run `wallpaper-control.exe` from the same folder as `video-experiment.exe`. Choose a separately installed `mpv.exe` and a local media file, then use Start wallpaper or Stop. Closing the control window stops the wallpaper. A running process status does not confirm that frames are visible. File selection, playback, and cleanup remain experimental and the interface has not been fully tested.
+
+## Full-screen detection experiment
+
+`cargo run --release --bin fullscreen-probe` reports whether the foreground window appears to cover its monitor. It prints only `Fullscreen`, `Other`, or `Unknown`; it does not pause playback. This geometry heuristic can misclassify some games, overlays, mixed-DPI layouts, and multi-monitor arrangements. Automated pause is not implemented.
