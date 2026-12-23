@@ -10,7 +10,7 @@ mod experiment {
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, HANDLE, HWND},
+        Foundation::{CloseHandle, HANDLE, HWND, RECT},
         System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
             SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -18,9 +18,9 @@ mod experiment {
         },
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW,
-            GetParent, GetWindow, IsWindow, PeekMessageW, SetWindowPos, TranslateMessage,
-            GW_HWNDPREV, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD, WS_DISABLED,
-            WS_EX_TRANSPARENT,
+            GetClientRect, GetParent, GetWindow, IsWindow, PeekMessageW, SetWindowPos,
+            TranslateMessage, GW_HWNDPREV, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+            WS_CHILD, WS_DISABLED, WS_EX_TRANSPARENT,
         },
     };
 
@@ -103,13 +103,53 @@ mod experiment {
         Ok(path)
     }
 
+    #[derive(Debug, PartialEq)]
+    struct Options {
+        desktop: bool,
+        seconds: Option<u64>,
+    }
+    fn parse_options(
+        args: impl IntoIterator<Item = std::ffi::OsString>,
+    ) -> Result<Options, String> {
+        let mut result = Options {
+            desktop: false,
+            seconds: Some(8),
+        };
+        let mut duration_set = false;
+        let mut iter = args.into_iter();
+        while let Some(arg) = iter.next() {
+            if arg == "--desktop" && !result.desktop {
+                result.desktop = true;
+            } else if arg == "--stay" && !duration_set {
+                result.seconds = None;
+                duration_set = true;
+            } else if arg == "--seconds" && !duration_set {
+                let value = iter.next().ok_or("--seconds needs a value")?;
+                let value = value
+                    .to_str()
+                    .ok_or("Invalid duration")?
+                    .parse::<u64>()
+                    .map_err(|_| "Invalid duration")?;
+                if !(1..=86400).contains(&value) {
+                    return Err("Duration must be 1 to 86400 seconds".into());
+                }
+                result.seconds = Some(value);
+                duration_set = true;
+            } else {
+                return Err(format!(
+                    "Unknown or repeated option: {}",
+                    arg.to_string_lossy()
+                ));
+            }
+        }
+        Ok(result)
+    }
+
     pub fn run() -> Result<(), String> {
         let mut args = env::args_os().skip(1);
         let mpv = file_arg(args.next(), "mpv executable")?;
         let video = file_arg(args.next(), "video file")?;
-        if args.next().is_some() {
-            return Err("Usage: video-experiment <mpv.exe> <video-file>".into());
-        }
+        let options = parse_options(args)?;
         unsafe {
             let progman = FindWindowW(wide("Progman").as_ptr(), ptr::null());
             if progman.is_null() {
@@ -124,6 +164,23 @@ mod experiment {
             if icons.is_null() {
                 return Err("Unsupported Explorer layout".into());
             }
+            let (width, height) = if options.desktop {
+                let mut rect = RECT::default();
+                if GetClientRect(progman, &mut rect) == 0 {
+                    return Err(format!(
+                        "GetClientRect: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+                if w <= 0 || h <= 0 {
+                    return Err("Desktop has an invalid size".into());
+                }
+                (w, h)
+            } else {
+                (400, 250)
+            };
             let hwnd = CreateWindowExW(
                 WS_EX_TRANSPARENT,
                 wide("STATIC").as_ptr(),
@@ -131,8 +188,8 @@ mod experiment {
                 WS_CHILD | WS_DISABLED | 0x4,
                 0,
                 0,
-                400,
-                250,
+                width,
+                height,
                 progman,
                 ptr::null_mut(),
                 ptr::null_mut(),
@@ -145,7 +202,16 @@ mod experiment {
                 ));
             }
             let window = Window(hwnd);
-            if SetWindowPos(hwnd, icons, 0, 0, 400, 250, SWP_NOACTIVATE | SWP_SHOWWINDOW) == 0 {
+            if SetWindowPos(
+                hwnd,
+                icons,
+                0,
+                0,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            ) == 0
+            {
                 return Err(format!("SetWindowPos: {}", std::io::Error::last_os_error()));
             }
             if GetParent(hwnd) != progman || GetWindow(hwnd, GW_HWNDPREV) != icons {
@@ -180,9 +246,12 @@ mod experiment {
             let mut player = Player(child);
             job.assign(&player.0)?;
             let mut saw_child = false;
-            let deadline = Instant::now() + Duration::from_secs(8);
+            let deadline = options
+                .seconds
+                .map(|seconds| Instant::now() + Duration::from_secs(seconds));
+            println!("Video host size: {width}x{height}; press Ctrl+C to stop.");
             let mut msg: MSG = std::mem::zeroed();
-            while Instant::now() < deadline && IsWindow(hwnd) != 0 {
+            while deadline.is_none_or(|end| Instant::now() < end) && IsWindow(hwnd) != 0 {
                 while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -211,6 +280,41 @@ mod experiment {
     mod tests {
         use super::*;
         use std::os::windows::process::CommandExt;
+
+        #[test]
+        fn options_validate_duration_and_duplicates() {
+            let args = |values: &[&str]| {
+                values
+                    .iter()
+                    .map(std::ffi::OsString::from)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                parse_options(args(&[])).unwrap(),
+                Options {
+                    desktop: false,
+                    seconds: Some(8)
+                }
+            );
+            assert_eq!(
+                parse_options(args(&["--desktop", "--seconds", "12"])).unwrap(),
+                Options {
+                    desktop: true,
+                    seconds: Some(12)
+                }
+            );
+            assert_eq!(parse_options(args(&["--stay"])).unwrap().seconds, None);
+            for values in [
+                &["--seconds", "0"][..],
+                &["--seconds", "86401"],
+                &["--seconds"],
+                &["--stay", "--seconds", "2"],
+                &["--desktop", "--desktop"],
+                &["--unknown"],
+            ] {
+                assert!(parse_options(args(values)).is_err());
+            }
+        }
 
         #[test]
         fn closing_job_terminates_assigned_child() {
