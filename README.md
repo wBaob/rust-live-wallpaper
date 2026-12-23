@@ -1,6 +1,6 @@
 # Rust Live Wallpaper
 
-An early-stage Rust live wallpaper project for Windows. The current program is a read-only diagnostic, not a wallpaper application yet.
+An early-stage Rust live wallpaper project for Windows. The repository contains early desktop and video experiments and a basic control window. It is not a finished wallpaper application.
 
 ## Desktop diagnostic
 
@@ -10,7 +10,7 @@ The diagnostic lists descendant windows flat, so indentation does not represent 
 
 ## Status
 
-Video playback, desktop attachment, a user interface, multiple-monitor support, and performance measurements are not implemented. The Windows desktop layout varies between releases and must be validated on actual systems.
+The experiments can start an external player, but a wallpaper library, verified visual playback, multi-monitor support, and production performance testing are not implemented. The Windows desktop layout varies between releases and must be validated on actual systems.
 
 ## Temporary desktop experiment
 
@@ -27,3 +27,7 @@ The experiment assigns mpv to a Windows Job Object so Windows terminates it when
 Use `--desktop` after the file arguments to size the window to Progman, `--seconds N` for a 1–86400 second run, or `--stay` to run until interrupted with Ctrl+C. Desktop sizing has not been validated for mixed-DPI or multiple monitors. If the host, Progman, or icon window disappears, the experiment stops mpv and retries up to 20 times at 500 ms intervals. Actual Explorer restart recovery has not yet been tested.
 
 For a safe recovery check, `--simulate-loss-once` destroys only the experiment’s own host window after one second, then attempts to recreate it. This does not restart Explorer or validate all Explorer restart behavior.
+
+## Experimental control window
+
+Build the binaries with `cargo build --release --bins` on Windows, then run `wallpaper-control.exe` from the same folder as `video-experiment.exe`. Choose a separately installed `mpv.exe` and a local media file, then use Start wallpaper or Stop. Closing the control window stops the wallpaper. A running process status does not confirm that frames are visible. File selection, playback, and cleanup remain experimental and the interface has not been fully tested.

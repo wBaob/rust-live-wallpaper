@@ -1,21 +1,19 @@
-//! Bounded video embedding experiment; this is not the final wallpaper engine.
+#[cfg(windows)]
+#[path = "../job.rs"]
+mod job;
+// Bounded video embedding experiment; this is not the final wallpaper engine.
 #[cfg(windows)]
 mod experiment {
+    use crate::job::Job;
     use std::{
         env,
-        os::windows::io::AsRawHandle,
         path::PathBuf,
         process::{Child, Command, Stdio},
         ptr, thread,
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, HANDLE, HWND, RECT},
-        System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        },
+        Foundation::{HWND, RECT},
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW,
             GetClientRect, GetParent, GetWindow, IsWindow, PeekMessageW, SetWindowPos,
@@ -37,55 +35,6 @@ mod experiment {
             }
         }
     }
-    // Windows closes this non-inheritable handle even if our process is terminated.
-    struct Job(HANDLE);
-    impl Job {
-        fn new() -> Result<Self, String> {
-            unsafe {
-                let handle = CreateJobObjectW(ptr::null(), ptr::null());
-                if handle.is_null() {
-                    return Err(format!(
-                        "CreateJobObjectW: {}",
-                        std::io::Error::last_os_error()
-                    ));
-                }
-                let job = Self(handle);
-                let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                if SetInformationJobObject(
-                    handle,
-                    JobObjectExtendedLimitInformation,
-                    (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                    std::mem::size_of_val(&limits) as u32,
-                ) == 0
-                {
-                    return Err(format!(
-                        "SetInformationJobObject: {}",
-                        std::io::Error::last_os_error()
-                    ));
-                }
-                Ok(job)
-            }
-        }
-        fn assign(&self, child: &Child) -> Result<(), String> {
-            let ok = unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle().cast()) };
-            if ok == 0 {
-                return Err(format!(
-                    "AssignProcessToJobObject: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            Ok(())
-        }
-    }
-    impl Drop for Job {
-        fn drop(&mut self) {
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
-
     struct Player(Child);
     impl Drop for Player {
         fn drop(&mut self) {
