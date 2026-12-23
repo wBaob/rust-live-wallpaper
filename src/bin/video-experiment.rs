@@ -176,12 +176,14 @@ mod experiment {
             if icons.is_null() {
                 return Ok(SessionEnd::DesktopLost);
             }
+            let mut target_monitor = None;
             let (x, y, width, height) = if let Some(name) = &options.monitor {
                 let display = monitors::enumerate()
                     .map_err(|e| format!("Monitor enumeration: {e}"))?
                     .into_iter()
                     .find(|m| m.name.eq_ignore_ascii_case(name))
                     .ok_or_else(|| format!("Monitor not found: {name}"))?;
+                target_monitor = Some(fullscreen::Rectangle::from(display.rect));
                 let bounds = monitors::relative_to(progman, display.rect)
                     .map_err(|e| format!("Monitor coordinates: {e}"))?;
                 let mut client = RECT::default();
@@ -320,11 +322,7 @@ mod experiment {
                     if last_foreground_check
                         .is_none_or(|last: Instant| last.elapsed() >= Duration::from_millis(500))
                     {
-                        let target = match fullscreen::observe() {
-                            fullscreen::Foreground::Fullscreen => Some(true),
-                            fullscreen::Foreground::Other => Some(false),
-                            fullscreen::Foreground::Unknown => None,
-                        };
+                        let target = fullscreen::pause_for(fullscreen::observe(), target_monitor);
                         controller.set_target(target);
                         last_foreground_check = Some(Instant::now());
                     }

@@ -3,7 +3,7 @@
 mod fullscreen;
 fn main() {
     #[cfg(windows)]
-    println!("{:?}", fullscreen::observe());
+    println!("{:?}", fullscreen::pause_for(fullscreen::observe(), None));
     #[cfg(not(windows))]
     {
         eprintln!("Windows required");
