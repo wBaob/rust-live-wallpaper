@@ -25,7 +25,7 @@ mod ui {
         settings,
     };
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         ffi::OsString,
         os::windows::{
             ffi::{OsStrExt, OsStringExt},
@@ -36,13 +36,17 @@ mod ui {
         ptr,
     };
     use windows_sys::Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         Graphics::Gdi::COLOR_WINDOW,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Controls::Dialogs::{
                 GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
                 OFN_PATHMUSTEXIST, OPENFILENAMEW,
+            },
+            Shell::{
+                Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+                NOTIFYICONDATAW,
             },
             WindowsAndMessaging::*,
         },
@@ -55,6 +59,10 @@ mod ui {
     const STOP: usize = 106;
     const MONITOR: usize = 107;
     const STOP_ALL: usize = 108;
+    const TRAY_MESSAGE: u32 = WM_APP + 10;
+    const TRAY_OPEN: u32 = 201;
+    const TRAY_STOP: u32 = 202;
+    const TRAY_EXIT: u32 = 203;
     struct Player {
         child: Child,
         _job: Job,
@@ -77,9 +85,86 @@ mod ui {
         settings_warning: Option<String>,
         assignments: Vec<settings::Assignment>,
     }
-    thread_local! { static STATE: RefCell<Option<State>> = const { RefCell::new(None) }; }
+    thread_local! {
+        static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+        static TRAY_AVAILABLE: Cell<bool> = const { Cell::new(false) };
+        static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+    }
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
+    }
+    unsafe fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: TRAY_MESSAGE,
+            hIcon: LoadIconW(ptr::null_mut(), IDI_APPLICATION),
+            ..Default::default()
+        };
+        let tip = wide("Rust Live Wallpaper");
+        data.szTip[..tip.len()].copy_from_slice(&tip);
+        data
+    }
+    unsafe fn add_tray(hwnd: HWND) -> bool {
+        let data = tray_data(hwnd);
+        !data.hIcon.is_null() && Shell_NotifyIconW(NIM_ADD, &data) != 0
+    }
+    unsafe fn show_controls(hwnd: HWND) {
+        ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+    }
+    unsafe fn tray_menu(hwnd: HWND) {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            show_controls(hwnd);
+            return;
+        }
+        let added = AppendMenuW(
+            menu,
+            MF_STRING,
+            TRAY_OPEN as usize,
+            wide("Open controls").as_ptr(),
+        ) != 0
+            && AppendMenuW(
+                menu,
+                MF_STRING,
+                TRAY_STOP as usize,
+                wide("Stop all wallpapers").as_ptr(),
+            ) != 0
+            && AppendMenuW(menu, MF_STRING, TRAY_EXIT as usize, wide("Exit").as_ptr()) != 0;
+        let mut point = POINT::default();
+        if !added || GetCursorPos(&mut point) == 0 {
+            DestroyMenu(menu);
+            show_controls(hwnd);
+            return;
+        }
+        SetForegroundWindow(hwnd);
+        let selected = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            ptr::null(),
+        ) as u32;
+        DestroyMenu(menu);
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        match selected {
+            TRAY_OPEN => show_controls(hwnd),
+            TRAY_STOP => STATE.with(|s| {
+                if let Some(state) = s.borrow_mut().as_mut() {
+                    stop_all(state);
+                    set_text(state.status, "All wallpapers stopped.");
+                }
+            }),
+            TRAY_EXIT => {
+                DestroyWindow(hwnd);
+            }
+            _ => {}
+        }
     }
     #[allow(clippy::too_many_arguments)] // Mirrors the native control geometry arguments.
     unsafe fn control(
@@ -220,7 +305,40 @@ mod ui {
         Ok(warning.map(|message| format!("Starting; {message}")))
     }
     unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        let taskbar = TASKBAR_CREATED.with(Cell::get);
+        if taskbar != 0 && msg == taskbar {
+            let available = add_tray(hwnd);
+            TRAY_AVAILABLE.with(|flag| flag.set(available));
+            if !available {
+                show_controls(hwnd);
+                STATE.with(|s| {
+                    if let Some(state) = s.borrow().as_ref() {
+                        set_text(
+                            state.status,
+                            "Tray unavailable; closing exits the application.",
+                        );
+                    }
+                });
+            }
+            return 0;
+        }
         match msg {
+            TRAY_MESSAGE => {
+                match l as u32 {
+                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => show_controls(hwnd),
+                    WM_RBUTTONUP => tray_menu(hwnd),
+                    _ => {}
+                }
+                0
+            }
+            WM_CLOSE => {
+                if TRAY_AVAILABLE.with(Cell::get) {
+                    ShowWindow(hwnd, SW_HIDE);
+                } else {
+                    DestroyWindow(hwnd);
+                }
+                0
+            }
             WM_CREATE => {
                 control(hwnd, "STATIC", "mpv executable", 0, 18, 18, 430, 20, 0);
                 let mpv = control(
@@ -503,6 +621,10 @@ mod ui {
                 0
             }
             WM_DESTROY => {
+                if TRAY_AVAILABLE.with(|flag| flag.replace(false)) {
+                    let data = tray_data(hwnd);
+                    Shell_NotifyIconW(NIM_DELETE, &data);
+                }
                 KillTimer(hwnd, 1);
                 STATE.with(|s| {
                     if let Some(mut state) = s.borrow_mut().take() {
@@ -521,6 +643,8 @@ mod ui {
             if instance.is_null() {
                 return Err("Cannot access application module".into());
             }
+            let taskbar_message = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+            TASKBAR_CREATED.with(|message| message.set(taskbar_message));
             let name = wide("RustLiveWallpaperControl");
             let class = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
@@ -555,6 +679,18 @@ mod ui {
                     "CreateWindowExW: {}",
                     std::io::Error::last_os_error()
                 ));
+            }
+            let tray = taskbar_message != 0 && add_tray(hwnd);
+            TRAY_AVAILABLE.with(|flag| flag.set(tray));
+            if !tray {
+                STATE.with(|s| {
+                    if let Some(state) = s.borrow().as_ref() {
+                        set_text(
+                            state.status,
+                            "Tray unavailable; closing exits the application.",
+                        );
+                    }
+                });
             }
             let mut msg: MSG = std::mem::zeroed();
             loop {
