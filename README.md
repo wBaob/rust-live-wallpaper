@@ -45,3 +45,7 @@ To verify pause and resume against actual media without showing a window, run `c
 ## Monitor experiment
 
 `cargo run --release --bin monitor-probe` lists monitor device names and bounds without changing display settings. To target one listed display, pass `--monitor <device-name>` to `video-experiment` instead of `--desktop`. The host rejects a monitor outside its parent window bounds. The command-line host targets one monitor per process. The control window can start a separate process for each monitor, but this has not been validated with multiple displays or mixed-DPI layouts, and monitor changes are not handled dynamically. A full-screen foreground window requests a pause for players on covered monitors; a player spanning the entire desktop pauses when the foreground window covers the monitor on which Windows detects it.
+
+## Session lock handling
+
+When full-screen pause is enabled, the experimental host registers for Windows session lock and unlock notifications and requests pause while the session is locked. `cargo run --release --bin session-probe` checks registration and reports the initial lock state without locking the PC. If the initial state cannot be queried, the host follows the foreground-window rule until a notification arrives. The initial lock-state interpretation targets Windows 10 and 11; Windows 7 uses reversed flags and is not supported by this implementation. Actual lock/unlock behavior and unusual session configurations remain untested.

@@ -10,10 +10,13 @@ mod job;
 #[cfg(windows)]
 #[path = "../monitors.rs"]
 mod monitors;
+#[cfg(windows)]
+#[path = "../session_lock.rs"]
+mod session_lock;
 // Bounded video embedding experiment; this is not the final wallpaper engine.
 #[cfg(windows)]
 mod experiment {
-    use crate::{fullscreen, ipc, job::Job, monitors};
+    use crate::{fullscreen, ipc, job::Job, monitors, session_lock};
     use std::{
         env,
         path::PathBuf,
@@ -262,6 +265,14 @@ mod experiment {
                 option.push(log);
                 command.arg(option);
             }
+            let session_monitor = if options.pause_fullscreen {
+                Some(
+                    session_lock::SessionMonitor::new()
+                        .map_err(|e| format!("Session monitoring unavailable: {e}"))?,
+                )
+            } else {
+                None
+            };
             let mut pause_controller = None;
             if options.pause_fullscreen {
                 let (server, client) = ipc::connected_pair()
@@ -322,8 +333,12 @@ mod experiment {
                     if last_foreground_check
                         .is_none_or(|last: Instant| last.elapsed() >= Duration::from_millis(500))
                     {
-                        let target = fullscreen::pause_for(fullscreen::observe(), target_monitor);
-                        controller.set_target(target);
+                        let foreground =
+                            fullscreen::pause_for(fullscreen::observe(), target_monitor);
+                        let lock = session_monitor
+                            .as_ref()
+                            .map_or(session_lock::LockState::Unknown, |monitor| monitor.state());
+                        controller.set_target(session_lock::pause_target(lock, foreground));
                         last_foreground_check = Some(Instant::now());
                     }
                     controller
