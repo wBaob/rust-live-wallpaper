@@ -11,11 +11,19 @@ mod monitor_choice;
 #[path = "../monitors.rs"]
 mod monitors;
 #[cfg(windows)]
+#[path = "../sessions.rs"]
+mod sessions;
+#[cfg(windows)]
 #[path = "../settings.rs"]
 mod settings;
 #[cfg(windows)]
 mod ui {
-    use crate::{job::Job, monitor_choice, monitors, settings};
+    use crate::{
+        job::Job,
+        monitor_choice, monitors,
+        sessions::{Sessions, Target},
+        settings,
+    };
     use std::{
         cell::RefCell,
         ffi::OsString,
@@ -46,6 +54,7 @@ mod ui {
     const START: usize = 105;
     const STOP: usize = 106;
     const MONITOR: usize = 107;
+    const STOP_ALL: usize = 108;
     struct Player {
         child: Child,
         _job: Job,
@@ -62,7 +71,7 @@ mod ui {
         monitor: HWND,
         choices: Vec<monitor_choice::Choice>,
         status: HWND,
-        player: Option<Player>,
+        players: Sessions<Player>,
         reported_running: bool,
         settings_readable: bool,
         settings_warning: Option<String>,
@@ -121,8 +130,19 @@ mod ui {
             SetWindowTextW(target, buffer.as_ptr());
         }
     }
-    fn stop(state: &mut State) {
-        drop(state.player.take());
+    fn selected_target(state: &State) -> Result<Target, String> {
+        let index = unsafe { SendMessageW(state.monitor, CB_GETCURSEL, 0, 0) };
+        let choice = usize::try_from(index)
+            .ok()
+            .and_then(|i| state.choices.get(i))
+            .ok_or("Choose a monitor.")?;
+        Ok(choice
+            .device
+            .as_ref()
+            .map_or(Target::Desktop, |name| Target::Monitor(name.clone())))
+    }
+    fn stop_all(state: &mut State) {
+        state.players.clear();
     }
     fn start(state: &mut State) -> Result<Option<String>, String> {
         let mpv = PathBuf::from(unsafe { text(state.mpv) });
@@ -133,12 +153,11 @@ mod ui {
         if !video.is_file() {
             return Err("Choose an existing video or image file.".into());
         }
-        let index = unsafe { SendMessageW(state.monitor, CB_GETCURSEL, 0, 0) };
-        let choice = usize::try_from(index)
-            .ok()
-            .and_then(|i| state.choices.get(i))
-            .ok_or("Choose a monitor.")?;
-        let monitor = choice.device.clone();
+        let target = selected_target(state)?;
+        let monitor = match &target {
+            Target::Desktop => None,
+            Target::Monitor(name) => Some(name.clone()),
+        };
         if let Some(name) = monitor.as_deref() {
             let connected =
                 monitors::enumerate().map_err(|e| format!("Could not list monitors: {e}"))?;
@@ -152,7 +171,6 @@ mod ui {
         if !host.is_file() {
             return Err("video-experiment.exe must be beside this application.".into());
         }
-        stop(state);
         let job = Job::new()?;
         let mut command = Command::new(host);
         command
@@ -173,7 +191,7 @@ mod ui {
             .map_err(|e| format!("Could not start player: {e}"))?;
         let player = Player { child, _job: job };
         player._job.assign(&player.child)?;
-        state.player = Some(player);
+        state.players.insert(target, player);
         state.reported_running = false;
         let warning = if state.settings_readable {
             settings::location()
@@ -267,7 +285,20 @@ mod ui {
                     34,
                     START,
                 );
-                control(hwnd, "BUTTON", "Stop", WS_TABSTOP, 180, 225, 110, 34, STOP);
+                control(
+                    hwnd,
+                    "BUTTON",
+                    "Stop selected",
+                    WS_TABSTOP,
+                    180,
+                    225,
+                    135,
+                    34,
+                    STOP,
+                );
+                control(
+                    hwnd, "BUTTON", "Stop all", WS_TABSTOP, 325, 225, 110, 34, STOP_ALL,
+                );
                 let status = control(
                     hwnd,
                     "STATIC",
@@ -348,7 +379,7 @@ mod ui {
                         monitor,
                         choices,
                         status,
-                        player: None,
+                        players: Sessions::default(),
                         reported_running: false,
                         settings_readable,
                         settings_warning,
@@ -383,8 +414,20 @@ mod ui {
                     }),
                     STOP => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
-                            stop(state);
-                            set_text(state.status, "Wallpaper stopped.");
+                            let message = match selected_target(state) {
+                                Ok(target) if state.players.remove(&target) => {
+                                    "Selected wallpaper stopped.".to_string()
+                                }
+                                Ok(_) => "No wallpaper is running for this selection.".to_string(),
+                                Err(e) => e,
+                            };
+                            set_text(state.status, &message);
+                        }
+                    }),
+                    STOP_ALL => STATE.with(|s| {
+                        if let Some(state) = s.borrow_mut().as_mut() {
+                            stop_all(state);
+                            set_text(state.status, "All wallpapers stopped.");
                         }
                     }),
                     _ => {}
@@ -392,14 +435,48 @@ mod ui {
                 0
             }
             WM_TIMER => {
-                STATE.with(|s| { if let Some(state) = s.borrow_mut().as_mut() { if let Some(child) = state.player.as_mut() { match child.child.try_wait() { Ok(Some(status)) => { state.player = None; set_text(state.status, &format!("Player exited: {status}. Check the selected files and desktop support.")); }, Err(e) => { set_text(state.status, &format!("Could not check player: {e}")); }, Ok(None) => { if !state.reported_running { state.reported_running = true; let message = match &state.settings_warning { Some(warning) => format!("Player running. {warning}"), None => "Player process running. Display not yet verified.".to_string() }; set_text(state.status, &message); } } } } } });
+                STATE.with(|s| {
+                    if let Some(state) = s.borrow_mut().as_mut() {
+                        let mut failure = None;
+                        state
+                            .players
+                            .retain_mut(|target, player| match player.child.try_wait() {
+                                Ok(Some(status)) => {
+                                    failure =
+                                        Some(format!("Player for {target:?} exited: {status}."));
+                                    false
+                                }
+                                Ok(None) => true,
+                                Err(e) => {
+                                    failure =
+                                        Some(format!("Could not check player for {target:?}: {e}"));
+                                    true
+                                }
+                            });
+                        if let Some(error) = failure {
+                            set_text(state.status, &error);
+                        } else if state.players.len() > 0 && !state.reported_running {
+                            state.reported_running = true;
+                            let message = match &state.settings_warning {
+                                Some(warning) => {
+                                    format!("{} player(s) running. {warning}", state.players.len())
+                                }
+                                None => format!(
+                                    "{} player(s) running. Display not yet verified.",
+                                    state.players.len()
+                                ),
+                            };
+                            set_text(state.status, &message);
+                        }
+                    }
+                });
                 0
             }
             WM_DESTROY => {
                 KillTimer(hwnd, 1);
                 STATE.with(|s| {
                     if let Some(mut state) = s.borrow_mut().take() {
-                        stop(&mut state);
+                        stop_all(&mut state);
                     }
                 });
                 PostQuitMessage(0);
