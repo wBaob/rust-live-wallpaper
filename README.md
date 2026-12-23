@@ -11,3 +11,7 @@ The diagnostic lists descendant windows flat, so indentation does not represent 
 ## Status
 
 Video playback, desktop attachment, a user interface, multiple-monitor support, and performance measurements are not implemented. The Windows desktop layout varies between releases and must be validated on actual systems.
+
+## Temporary desktop experiment
+
+`cargo run --release --bin desktop-experiment` creates a disabled 400 × 250 black test window beneath the desktop icon view for five seconds, then destroys it. It does not alter the saved wallpaper. This experimental command supports only the layout where the icon view is a direct child of Progman and reports an error on other layouts. It checks window ordering through Win32; visual appearance, icon input, Explorer recovery, DPI and multi-monitor behavior are not established by that check.
