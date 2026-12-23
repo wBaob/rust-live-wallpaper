@@ -12,11 +12,17 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 const MAX_BYTES: u64 = 1024 * 1024;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Assignment {
+    pub monitor: Option<String>,
+    pub media: PathBuf,
+}
 #[derive(Debug, PartialEq, Eq)]
 pub struct Settings {
     pub mpv: PathBuf,
     pub media: PathBuf,
     pub monitor: Option<String>,
+    pub assignments: Vec<Assignment>,
 }
 pub fn location() -> io::Result<PathBuf> {
     let root = std::env::var_os("LOCALAPPDATA")
@@ -42,7 +48,7 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
     }
     let value: serde_json::Value =
         serde_json::from_slice(&data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    if value["version"] != 1 {
+    if value["version"] != 1 && value["version"] != 2 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unsupported settings version",
@@ -66,14 +72,113 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
             ))
         }
     };
+    let mpv = decode("mpv")?;
+    let media = decode("media")?;
+    let mut assignments = Vec::new();
+    if value["version"] == 1 {
+        if !media.as_os_str().is_empty() {
+            assignments.push(Assignment {
+                monitor: monitor.clone(),
+                media: media.clone(),
+            });
+        }
+    } else {
+        let items = value["assignments"]
+            .as_array()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing assignments"))?;
+        if items.len() > 64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "too many assignments",
+            ));
+        }
+        for item in items {
+            let target = match &item["monitor"] {
+                serde_json::Value::Null => None,
+                serde_json::Value::String(name) if valid_monitor(name) => Some(name.clone()),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid assignment monitor",
+                    ))
+                }
+            };
+            let units: Vec<u16> = serde_json::from_value(item["media"].clone())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            if units.is_empty() || units.len() > 32767 || units.contains(&0) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid assignment path",
+                ));
+            }
+            if assignments
+                .iter()
+                .any(|a: &Assignment| overlaps(&a.monitor, &target))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "overlapping assignments",
+                ));
+            }
+            assignments.push(Assignment {
+                monitor: target,
+                media: PathBuf::from(OsString::from_wide(&units)),
+            });
+        }
+    }
     Ok(Some(Settings {
-        mpv: decode("mpv")?,
-        media: decode("media")?,
+        mpv,
+        media,
         monitor,
+        assignments,
     }))
 }
 fn valid_monitor(name: &str) -> bool {
     !name.is_empty() && name.len() <= 128 && !name.contains('\0')
+}
+pub fn same_target(a: &Option<String>, b: &Option<String>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => false,
+    }
+}
+fn overlaps(a: &Option<String>, b: &Option<String>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => true,
+    }
+}
+pub fn update_assignment(
+    assignments: &mut Vec<Assignment>,
+    monitor: Option<String>,
+    media: PathBuf,
+) -> io::Result<()> {
+    let units: Vec<u16> = media.as_os_str().encode_wide().collect();
+    if units.is_empty()
+        || units.len() > 32767
+        || units.contains(&0)
+        || monitor.as_deref().is_some_and(|m| !valid_monitor(m))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid assignment",
+        ));
+    }
+    if assignments
+        .iter()
+        .filter(|a| !overlaps(&a.monitor, &monitor))
+        .count()
+        >= 64
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "too many assignments",
+        ));
+    }
+    assignments.retain(|a| !overlaps(&a.monitor, &monitor));
+    assignments.push(Assignment { monitor, media });
+    Ok(())
 }
 pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
     if settings
@@ -94,10 +199,31 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
     if mpv.contains(&0) || media.contains(&0) || mpv.len() > 32767 || media.len() > 32767 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid path"));
     }
-    let data = serde_json::to_vec(
-        &serde_json::json!({"version":1, "mpv":mpv, "media":media, "monitor":settings.monitor}),
-    )
-    .map_err(io::Error::other)?;
+    if settings.assignments.len() > 64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "too many assignments",
+        ));
+    }
+    let mut checked = Vec::new();
+    for assignment in &settings.assignments {
+        if checked
+            .iter()
+            .any(|a: &Assignment| overlaps(&a.monitor, &assignment.monitor))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "overlapping assignments",
+            ));
+        }
+        update_assignment(
+            &mut checked,
+            assignment.monitor.clone(),
+            assignment.media.clone(),
+        )?;
+    }
+    let items: Vec<_> = checked.iter().map(|a| serde_json::json!({"monitor": a.monitor, "media": a.media.as_os_str().encode_wide().collect::<Vec<u16>>() })).collect();
+    let data = serde_json::to_vec(&serde_json::json!({"version":2, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items})).map_err(io::Error::other)?;
     if data.len() as u64 > MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -157,6 +283,22 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn assignment_updates_keep_monitors_independent_and_desktop_exclusive() {
+        let mut a = Vec::new();
+        update_assignment(&mut a, Some("DISPLAY1".into()), PathBuf::from("a.mp4")).unwrap();
+        update_assignment(&mut a, Some("DISPLAY2".into()), PathBuf::from("b.mp4")).unwrap();
+        assert_eq!(a.len(), 2);
+        update_assignment(&mut a, Some("display1".into()), PathBuf::from("c.mp4")).unwrap();
+        assert_eq!(a.len(), 2);
+        assert_eq!(a.last().unwrap().media, PathBuf::from("c.mp4"));
+        update_assignment(&mut a, None, PathBuf::from("desktop.mp4")).unwrap();
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].monitor, None);
+        update_assignment(&mut a, Some("DISPLAY2".into()), PathBuf::from("other.mp4")).unwrap();
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].monitor.as_deref(), Some("DISPLAY2"));
+    }
+    #[test]
     fn round_trip_replace_and_reject_invalid_data() {
         let path = std::env::temp_dir().join(format!(
             "rust-wallpaper-test-{}-{}.json",
@@ -167,11 +309,22 @@ mod tests {
             mpv: PathBuf::from("C:\\媒体\\mpv.exe"),
             media: PathBuf::from("C:\\Обои\\夜.mp4"),
             monitor: None,
+            assignments: Vec::new(),
         };
         let b = Settings {
             mpv: a.mpv.clone(),
             media: PathBuf::from("D:\\other.mp4"),
             monitor: Some("DISPLAY2".into()),
+            assignments: vec![
+                Assignment {
+                    monitor: Some("DISPLAY1".into()),
+                    media: PathBuf::from("C:\\Обои\\夜.mp4"),
+                },
+                Assignment {
+                    monitor: Some("DISPLAY2".into()),
+                    media: PathBuf::from("D:\\other.mp4"),
+                },
+            ],
         };
         assert!(load(&path).unwrap().is_none());
         save(&path, &a).unwrap();
@@ -182,6 +335,7 @@ mod tests {
             mpv: PathBuf::from(OsString::from_wide(&[65, 0, 66])),
             media: PathBuf::from("x"),
             monitor: None,
+            assignments: Vec::new(),
         };
         assert_eq!(
             save(&path, &invalid).unwrap_err().kind(),
@@ -193,11 +347,14 @@ mod tests {
         );
         fs::write(&path, br#"{"version":1,"mpv":[65],"media":[66]}"#).unwrap();
         assert_eq!(load(&path).unwrap().unwrap().monitor, None);
+        assert_eq!(load(&path).unwrap().unwrap().assignments.len(), 1);
         fs::write(
             &path,
             br#"{"version":1,"mpv":[65],"media":[66],"monitor":42}"#,
         )
         .unwrap();
+        assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        fs::write(&path, br#"{"version":2,"mpv":[65],"media":[66],"monitor":null,"assignments":[{"monitor":"A","media":[65]},{"monitor":"a","media":[66]}]}"#).unwrap();
         assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
         fs::write(&path, br#"{"version":99}"#).unwrap();
         assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);

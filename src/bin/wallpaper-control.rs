@@ -75,6 +75,7 @@ mod ui {
         reported_running: bool,
         settings_readable: bool,
         settings_warning: Option<String>,
+        assignments: Vec<settings::Assignment>,
     }
     thread_local! { static STATE: RefCell<Option<State>> = const { RefCell::new(None) }; }
     fn wide(s: &str) -> Vec<u16> {
@@ -165,6 +166,9 @@ mod ui {
                 return Err("The selected monitor is no longer connected.".into());
             }
         }
+        let mut assignments = state.assignments.clone();
+        settings::update_assignment(&mut assignments, monitor.clone(), video.clone())
+            .map_err(|e| format!("Could not update assignments: {e}"))?;
         let host = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name("video-experiment.exe");
@@ -192,6 +196,7 @@ mod ui {
         let player = Player { child, _job: job };
         player._job.assign(&player.child)?;
         state.players.insert(target, player);
+        state.assignments = assignments;
         state.reported_running = false;
         let warning = if state.settings_readable {
             settings::location()
@@ -202,6 +207,7 @@ mod ui {
                             mpv,
                             media: video,
                             monitor,
+                            assignments: state.assignments.clone(),
                         },
                     )
                 })
@@ -314,6 +320,7 @@ mod ui {
                     return -1;
                 }
                 let mut saved_monitor = None;
+                let mut saved_assignments = Vec::new();
                 let mut settings_readable = true;
                 let mut settings_warning = None;
                 match settings::location().and_then(|path| settings::load(&path)) {
@@ -327,6 +334,7 @@ mod ui {
                             .chain(Some(0))
                             .collect();
                         saved_monitor = saved.monitor;
+                        saved_assignments = saved.assignments;
                         SetWindowTextW(mpv, mpv_path.as_ptr());
                         SetWindowTextW(video, media_path.as_ptr());
                     }
@@ -383,6 +391,7 @@ mod ui {
                         reported_running: false,
                         settings_readable,
                         settings_warning,
+                        assignments: saved_assignments,
                     })
                 });
                 SetTimer(hwnd, 1, 500, None);
@@ -390,6 +399,27 @@ mod ui {
             }
             WM_COMMAND => {
                 let id = w & 0xffff;
+                if id == MONITOR && ((w >> 16) & 0xffff) == CBN_SELCHANGE as usize {
+                    let saved = STATE.with(|s| {
+                        let state = s.borrow();
+                        let state = state.as_ref()?;
+                        let target = match selected_target(state).ok()? {
+                            Target::Desktop => None,
+                            Target::Monitor(name) => Some(name),
+                        };
+                        let assignment = state
+                            .assignments
+                            .iter()
+                            .find(|a| settings::same_target(&a.monitor, &target))?;
+                        Some((state.video, assignment.media.clone()))
+                    });
+                    if let Some((video, path)) = saved {
+                        let text: Vec<u16> =
+                            path.as_os_str().encode_wide().chain(Some(0)).collect();
+                        SetWindowTextW(video, text.as_ptr());
+                    }
+                    return 0;
+                }
                 match id {
                     MPV_BROWSE | VIDEO_BROWSE => {
                         let target = STATE.with(|s| {
