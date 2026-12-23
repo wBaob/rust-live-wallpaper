@@ -107,6 +107,7 @@ mod experiment {
     struct Options {
         desktop: bool,
         seconds: Option<u64>,
+        simulate_loss: bool,
     }
     fn parse_options(
         args: impl IntoIterator<Item = std::ffi::OsString>,
@@ -114,12 +115,15 @@ mod experiment {
         let mut result = Options {
             desktop: false,
             seconds: Some(8),
+            simulate_loss: false,
         };
         let mut duration_set = false;
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
             if arg == "--desktop" && !result.desktop {
                 result.desktop = true;
+            } else if arg == "--simulate-loss-once" && !result.simulate_loss {
+                result.simulate_loss = true;
             } else if arg == "--stay" && !duration_set {
                 result.seconds = None;
                 duration_set = true;
@@ -150,10 +154,44 @@ mod experiment {
         let mpv = file_arg(args.next(), "mpv executable")?;
         let video = file_arg(args.next(), "video file")?;
         let options = parse_options(args)?;
+        let deadline = options
+            .seconds
+            .map(|seconds| Instant::now() + Duration::from_secs(seconds));
+        let mut simulate_loss = options.simulate_loss;
+        let mut attempts = 0;
+        loop {
+            if deadline.is_some_and(|end| Instant::now() >= end) {
+                return Err("Playback duration expired while waiting for the desktop".into());
+            }
+            match session(&mpv, &video, &options, deadline, &mut simulate_loss)? {
+                SessionEnd::Finished => return Ok(()),
+                SessionEnd::DesktopLost => {
+                    attempts += 1;
+                    if attempts > 20 {
+                        return Err("Desktop did not recover after 20 attempts".into());
+                    }
+                    eprintln!("Desktop unavailable; retrying ({attempts}/20)");
+                    thread::sleep(Duration::from_millis(500));
+                }
+            }
+        }
+    }
+
+    enum SessionEnd {
+        Finished,
+        DesktopLost,
+    }
+    fn session(
+        mpv: &std::path::Path,
+        video: &std::path::Path,
+        options: &Options,
+        deadline: Option<Instant>,
+        simulate_loss: &mut bool,
+    ) -> Result<SessionEnd, String> {
         unsafe {
             let progman = FindWindowW(wide("Progman").as_ptr(), ptr::null());
             if progman.is_null() {
-                return Err("Progman not found".into());
+                return Ok(SessionEnd::DesktopLost);
             }
             let icons = FindWindowExW(
                 progman,
@@ -162,7 +200,7 @@ mod experiment {
                 ptr::null(),
             );
             if icons.is_null() {
-                return Err("Unsupported Explorer layout".into());
+                return Ok(SessionEnd::DesktopLost);
             }
             let (width, height) = if options.desktop {
                 let mut rect = RECT::default();
@@ -246,12 +284,14 @@ mod experiment {
             let mut player = Player(child);
             job.assign(&player.0)?;
             let mut saw_child = false;
-            let deadline = options
-                .seconds
-                .map(|seconds| Instant::now() + Duration::from_secs(seconds));
+            let started = Instant::now();
             println!("Video host size: {width}x{height}; press Ctrl+C to stop.");
             let mut msg: MSG = std::mem::zeroed();
-            while deadline.is_none_or(|end| Instant::now() < end) && IsWindow(hwnd) != 0 {
+            while deadline.is_none_or(|end| Instant::now() < end)
+                && IsWindow(hwnd) != 0
+                && IsWindow(progman) != 0
+                && IsWindow(icons) != 0
+            {
                 while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -260,12 +300,23 @@ mod experiment {
                     saw_child = true;
                 }
                 if let Some(status) = player.0.try_wait().map_err(|e| format!("mpv wait: {e}"))? {
+                    if IsWindow(hwnd) == 0 || IsWindow(progman) == 0 || IsWindow(icons) == 0 {
+                        return Ok(SessionEnd::DesktopLost);
+                    }
                     return Err(format!("mpv exited early: {status}"));
                 }
-                thread::sleep(Duration::from_millis(20));
+                if *simulate_loss && started.elapsed() >= Duration::from_secs(1) {
+                    *simulate_loss = false;
+                    if DestroyWindow(hwnd) == 0 {
+                        return Err("Could not simulate window loss".into());
+                    }
+                    eprintln!("Simulated host window loss");
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
             }
-            if IsWindow(hwnd) == 0 {
-                return Err("Desktop host window disappeared".into());
+            if IsWindow(hwnd) == 0 || IsWindow(progman) == 0 || IsWindow(icons) == 0 {
+                return Ok(SessionEnd::DesktopLost);
             }
             if !saw_child {
                 return Err("mpv did not create an embedded window".into());
@@ -273,7 +324,7 @@ mod experiment {
             drop(player);
             drop(window);
             println!("mpv stayed running and created a child window; the player process and host window were cleaned up. Visual playback remains unverified.");
-            Ok(())
+            Ok(SessionEnd::Finished)
         }
     }
     #[cfg(test)]
@@ -293,14 +344,16 @@ mod experiment {
                 parse_options(args(&[])).unwrap(),
                 Options {
                     desktop: false,
-                    seconds: Some(8)
+                    seconds: Some(8),
+                    simulate_loss: false
                 }
             );
             assert_eq!(
                 parse_options(args(&["--desktop", "--seconds", "12"])).unwrap(),
                 Options {
                     desktop: true,
-                    seconds: Some(12)
+                    seconds: Some(12),
+                    simulate_loss: false
                 }
             );
             assert_eq!(parse_options(args(&["--stay"])).unwrap().seconds, None);
