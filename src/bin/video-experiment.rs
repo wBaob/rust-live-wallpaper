@@ -97,7 +97,13 @@ mod experiment {
                 return Err("Unexpected desktop window order".into());
             }
             let wid = hwnd as usize as u32;
-            let child = Command::new(mpv)
+            let mut command = Command::new(mpv);
+            if let Some(log) = env::var_os("WALLPAPER_MPV_LOG") {
+                let mut option = std::ffi::OsString::from("--log-file=");
+                option.push(log);
+                command.arg(option);
+            }
+            let child = command
                 .args([
                     "--no-config",
                     "--no-osc",
