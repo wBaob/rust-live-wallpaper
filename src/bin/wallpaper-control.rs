@@ -4,12 +4,18 @@
 #[path = "../job.rs"]
 mod job;
 #[cfg(windows)]
+#[path = "../settings.rs"]
+mod settings;
+#[cfg(windows)]
 mod ui {
-    use crate::job::Job;
+    use crate::{job::Job, settings};
     use std::{
         cell::RefCell,
         ffi::OsString,
-        os::windows::{ffi::OsStringExt, process::CommandExt},
+        os::windows::{
+            ffi::{OsStrExt, OsStringExt},
+            process::CommandExt,
+        },
         path::PathBuf,
         process::{Child, Command, Stdio},
         ptr,
@@ -48,6 +54,8 @@ mod ui {
         status: HWND,
         player: Option<Player>,
         reported_running: bool,
+        settings_readable: bool,
+        settings_warning: Option<String>,
     }
     thread_local! { static STATE: RefCell<Option<State>> = const { RefCell::new(None) }; }
     fn wide(s: &str) -> Vec<u16> {
@@ -106,7 +114,7 @@ mod ui {
     fn stop(state: &mut State) {
         drop(state.player.take());
     }
-    fn start(state: &mut State) -> Result<(), String> {
+    fn start(state: &mut State) -> Result<Option<String>, String> {
         let mpv = PathBuf::from(unsafe { text(state.mpv) });
         let video = PathBuf::from(unsafe { text(state.video) });
         if !mpv.is_file() {
@@ -124,8 +132,8 @@ mod ui {
         stop(state);
         let job = Job::new()?;
         let child = Command::new(host)
-            .arg(mpv)
-            .arg(video)
+            .arg(&mpv)
+            .arg(&video)
             .args(["--desktop", "--stay", "--pause-when-fullscreen"])
             .creation_flags(0x08000000)
             .stdin(Stdio::null())
@@ -137,7 +145,16 @@ mod ui {
         player._job.assign(&player.child)?;
         state.player = Some(player);
         state.reported_running = false;
-        Ok(())
+        let warning = if state.settings_readable {
+            settings::location()
+                .and_then(|path| settings::save(&path, &settings::Settings { mpv, media: video }))
+                .err()
+                .map(|e| format!("Settings not saved: {e}"))
+        } else {
+            Some("Saved settings could not be read; original retained.".to_string())
+        };
+        state.settings_warning = warning.clone();
+        Ok(warning.map(|message| format!("Starting; {message}")))
     }
     unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         match msg {
@@ -211,6 +228,29 @@ mod ui {
                     50,
                     0,
                 );
+                let mut settings_readable = true;
+                let mut settings_warning = None;
+                match settings::location().and_then(|path| settings::load(&path)) {
+                    Ok(Some(saved)) => {
+                        let mpv_path: Vec<u16> =
+                            saved.mpv.as_os_str().encode_wide().chain(Some(0)).collect();
+                        let media_path: Vec<u16> = saved
+                            .media
+                            .as_os_str()
+                            .encode_wide()
+                            .chain(Some(0))
+                            .collect();
+                        SetWindowTextW(mpv, mpv_path.as_ptr());
+                        SetWindowTextW(video, media_path.as_ptr());
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        settings_readable = false;
+                        let warning = format!("Could not load saved paths: {e}");
+                        set_text(status, &warning);
+                        settings_warning = Some(warning);
+                    }
+                }
                 STATE.with(|s| {
                     *s.borrow_mut() = Some(State {
                         mpv,
@@ -218,6 +258,8 @@ mod ui {
                         status,
                         player: None,
                         reported_running: false,
+                        settings_readable,
+                        settings_warning,
                     })
                 });
                 SetTimer(hwnd, 1, 500, None);
@@ -240,7 +282,8 @@ mod ui {
                     START => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
                             let message = match start(state) {
-                                Ok(()) => "Starting wallpaper...".to_string(),
+                                Ok(None) => "Starting wallpaper...".to_string(),
+                                Ok(Some(warning)) => warning,
                                 Err(e) => e,
                             };
                             set_text(state.status, &message);
@@ -257,7 +300,7 @@ mod ui {
                 0
             }
             WM_TIMER => {
-                STATE.with(|s| { if let Some(state) = s.borrow_mut().as_mut() { if let Some(child) = state.player.as_mut() { match child.child.try_wait() { Ok(Some(status)) => { state.player = None; set_text(state.status, &format!("Player exited: {status}. Check the selected files and desktop support.")); }, Err(e) => { set_text(state.status, &format!("Could not check player: {e}")); }, Ok(None) => { if !state.reported_running { state.reported_running = true; set_text(state.status, "Player process running. Display not yet verified."); } } } } } });
+                STATE.with(|s| { if let Some(state) = s.borrow_mut().as_mut() { if let Some(child) = state.player.as_mut() { match child.child.try_wait() { Ok(Some(status)) => { state.player = None; set_text(state.status, &format!("Player exited: {status}. Check the selected files and desktop support.")); }, Err(e) => { set_text(state.status, &format!("Could not check player: {e}")); }, Ok(None) => { if !state.reported_running { state.reported_running = true; let message = match &state.settings_warning { Some(warning) => format!("Player running. {warning}"), None => "Player process running. Display not yet verified.".to_string() }; set_text(state.status, &message); } } } } } });
                 0
             }
             WM_DESTROY => {
