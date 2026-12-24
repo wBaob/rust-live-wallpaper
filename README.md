@@ -59,3 +59,7 @@ If a wallpaper host exits, the control window attempts to report its last error 
 ## Replacing a running wallpaper
 
 The control window keeps existing sessions and saved assignments while a replacement starts. It switches after the host reports that mpv loaded the file and created an embedded child window, or stops waiting after 20 seconds. These signals do not prove that frames are visible. A failed start leaves the previous sessions and settings in place. Stop selected and Stop all cancel pending starts as well. The transition has not yet been verified in the desktop UI.
+
+## Video scaling
+
+Choose **Fit (whole video)** to preserve the entire image, **Fill (crop edges)** to fill the target while preserving aspect ratio, or **Stretch** to fill it without preserving aspect ratio. The choice applies on the next start and is saved per monitor with its media assignment. Older settings use Fit. The command-line host accepts `--fit fit`, `--fit fill`, or `--fit stretch`. These options have been checked with mpv without a window; their appearance in the desktop host remains unverified.

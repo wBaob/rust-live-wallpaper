@@ -1,4 +1,5 @@
 //! Local paths selected in the experimental control window.
+use crate::fit::Fit;
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
@@ -16,6 +17,7 @@ const MAX_BYTES: u64 = 1024 * 1024;
 pub struct Assignment {
     pub monitor: Option<String>,
     pub media: PathBuf,
+    pub fit: Fit,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -81,6 +83,7 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
             assignments.push(Assignment {
                 monitor: monitor.clone(),
                 media: media.clone(),
+                fit: Fit::default(),
             });
         }
     } else {
@@ -121,9 +124,22 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
                     "overlapping assignments",
                 ));
             }
+            let fit = match item.get("fit") {
+                None => Fit::default(),
+                Some(serde_json::Value::String(value)) => Fit::parse(value).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid fit mode")
+                })?,
+                Some(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid fit mode",
+                    ))
+                }
+            };
             assignments.push(Assignment {
                 monitor: target,
                 media: PathBuf::from(OsString::from_wide(&units)),
+                fit,
             });
         }
     }
@@ -165,6 +181,7 @@ pub fn update_assignment(
     assignments: &mut Vec<Assignment>,
     monitor: Option<String>,
     media: PathBuf,
+    fit: Fit,
 ) -> io::Result<()> {
     let units: Vec<u16> = media.as_os_str().encode_wide().collect();
     if units.is_empty()
@@ -189,7 +206,11 @@ pub fn update_assignment(
         ));
     }
     assignments.retain(|a| !overlaps(&a.monitor, &monitor));
-    assignments.push(Assignment { monitor, media });
+    assignments.push(Assignment {
+        monitor,
+        media,
+        fit,
+    });
     Ok(())
 }
 pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
@@ -232,9 +253,10 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
             &mut checked,
             assignment.monitor.clone(),
             assignment.media.clone(),
+            assignment.fit,
         )?;
     }
-    let items: Vec<_> = checked.iter().map(|a| serde_json::json!({"monitor": a.monitor, "media": a.media.as_os_str().encode_wide().collect::<Vec<u16>>() })).collect();
+    let items: Vec<_> = checked.iter().map(|a| serde_json::json!({"monitor": a.monitor, "media": a.media.as_os_str().encode_wide().collect::<Vec<u16>>(), "fit": a.fit.name() })).collect();
     let data = serde_json::to_vec(&serde_json::json!({"version":2, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "pause_on_battery":settings.pause_on_battery})).map_err(io::Error::other)?;
     if data.len() as u64 > MAX_BYTES {
         return Err(io::Error::new(
@@ -297,16 +319,40 @@ mod tests {
     #[test]
     fn assignment_updates_keep_monitors_independent_and_desktop_exclusive() {
         let mut a = Vec::new();
-        update_assignment(&mut a, Some("DISPLAY1".into()), PathBuf::from("a.mp4")).unwrap();
-        update_assignment(&mut a, Some("DISPLAY2".into()), PathBuf::from("b.mp4")).unwrap();
+        update_assignment(
+            &mut a,
+            Some("DISPLAY1".into()),
+            PathBuf::from("a.mp4"),
+            Fit::Contain,
+        )
+        .unwrap();
+        update_assignment(
+            &mut a,
+            Some("DISPLAY2".into()),
+            PathBuf::from("b.mp4"),
+            Fit::Contain,
+        )
+        .unwrap();
         assert_eq!(a.len(), 2);
-        update_assignment(&mut a, Some("display1".into()), PathBuf::from("c.mp4")).unwrap();
+        update_assignment(
+            &mut a,
+            Some("display1".into()),
+            PathBuf::from("c.mp4"),
+            Fit::Contain,
+        )
+        .unwrap();
         assert_eq!(a.len(), 2);
         assert_eq!(a.last().unwrap().media, PathBuf::from("c.mp4"));
-        update_assignment(&mut a, None, PathBuf::from("desktop.mp4")).unwrap();
+        update_assignment(&mut a, None, PathBuf::from("desktop.mp4"), Fit::Contain).unwrap();
         assert_eq!(a.len(), 1);
         assert_eq!(a[0].monitor, None);
-        update_assignment(&mut a, Some("DISPLAY2".into()), PathBuf::from("other.mp4")).unwrap();
+        update_assignment(
+            &mut a,
+            Some("DISPLAY2".into()),
+            PathBuf::from("other.mp4"),
+            Fit::Contain,
+        )
+        .unwrap();
         assert_eq!(a.len(), 1);
         assert_eq!(a[0].monitor.as_deref(), Some("DISPLAY2"));
     }
@@ -332,10 +378,12 @@ mod tests {
             assignments: vec![
                 Assignment {
                     monitor: Some("DISPLAY1".into()),
+                    fit: Fit::Fill,
                     media: PathBuf::from("C:\\Обои\\夜.mp4"),
                 },
                 Assignment {
                     monitor: Some("DISPLAY2".into()),
+                    fit: Fit::Stretch,
                     media: PathBuf::from("D:\\other.mp4"),
                 },
             ],
@@ -364,6 +412,17 @@ mod tests {
         assert_eq!(load(&path).unwrap().unwrap().monitor, None);
         assert_eq!(load(&path).unwrap().unwrap().assignments.len(), 1);
         assert!(!load(&path).unwrap().unwrap().pause_on_battery);
+        assert_eq!(
+            load(&path).unwrap().unwrap().assignments[0].fit,
+            Fit::Contain
+        );
+        fs::write(&path, br#"{"version":2,"mpv":[65],"media":[66],"assignments":[{"monitor":"A","media":[66]}]}"#).unwrap();
+        assert_eq!(
+            load(&path).unwrap().unwrap().assignments[0].fit,
+            Fit::Contain
+        );
+        fs::write(&path, br#"{"version":2,"mpv":[65],"media":[66],"assignments":[{"monitor":"A","media":[66],"fit":"invalid"}]}"#).unwrap();
+        assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
         fs::write(
             &path,
             br#"{"version":1,"mpv":[65],"media":[66],"pause_on_battery":null}"#,

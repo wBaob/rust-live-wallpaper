@@ -4,6 +4,10 @@
 #[path = "../diagnostics.rs"]
 mod diagnostics;
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../fit.rs"]
+mod fit;
+#[cfg(windows)]
 #[path = "../job.rs"]
 mod job;
 #[cfg(windows)]
@@ -29,6 +33,7 @@ mod settings;
 mod ui {
     use crate::{
         diagnostics,
+        fit::Fit,
         job::Job,
         monitor_choice, monitors, ready, restore,
         sessions::{Sessions, Target},
@@ -74,6 +79,7 @@ mod ui {
     const STOP_ALL: usize = 108;
     const RESTORE: usize = 109;
     const BATTERY: usize = 110;
+    const FIT: usize = 111;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const TRAY_OPEN: u32 = 201;
     const TRAY_STOP: u32 = 202;
@@ -95,6 +101,7 @@ mod ui {
         mpv: PathBuf,
         media: PathBuf,
         battery: bool,
+        fit: Fit,
     }
     fn poll_exit(player: &mut Player) -> Option<String> {
         if player.exited.is_none() {
@@ -129,6 +136,7 @@ mod ui {
         video: HWND,
         monitor: HWND,
         battery: HWND,
+        fit: HWND,
         choices: Vec<monitor_choice::Choice>,
         status: HWND,
         players: Sessions<Player>,
@@ -289,6 +297,7 @@ mod ui {
         mpv: &std::path::Path,
         video: &std::path::Path,
         target: Target,
+        fit: Fit,
         save: bool,
     ) -> Result<(), String> {
         if !mpv.is_file() {
@@ -312,10 +321,13 @@ mod ui {
         }
         let job = Job::new()?;
         let mut command = Command::new(host);
-        command
-            .arg(mpv)
-            .arg(video)
-            .args(["--stay", "--pause-when-fullscreen", "--notify-ready"]);
+        command.arg(mpv).arg(video).args([
+            "--stay",
+            "--pause-when-fullscreen",
+            "--notify-ready",
+            "--fit",
+            fit.name(),
+        ]);
         let battery =
             unsafe { SendMessageW(state.battery, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize;
         if battery {
@@ -370,6 +382,7 @@ mod ui {
                     mpv: mpv.to_path_buf(),
                     media: video.to_path_buf(),
                     battery,
+                    fit,
                 }),
             },
         );
@@ -383,10 +396,15 @@ mod ui {
             Target::Desktop => None,
             Target::Monitor(name) => Some(name.clone()),
         };
+        let fit_index = unsafe { SendMessageW(state.fit, CB_GETCURSEL, 0, 0) };
+        let fit = usize::try_from(fit_index)
+            .ok()
+            .and_then(Fit::from_index)
+            .ok_or("Choose a scaling mode.")?;
         let mut assignments = state.assignments.clone();
-        settings::update_assignment(&mut assignments, monitor, video.clone())
+        settings::update_assignment(&mut assignments, monitor, video.clone(), fit)
             .map_err(|e| format!("Could not update assignments: {e}"))?;
-        launch_target(state, &mpv, &video, target, true)?;
+        launch_target(state, &mpv, &video, target, fit, true)?;
         Ok(None)
     }
     fn save_ready(state: &mut State, target: &Target, request: SaveRequest) -> Option<String> {
@@ -395,9 +413,12 @@ mod ui {
             Target::Monitor(name) => Some(name.clone()),
         };
         let mut assignments = state.assignments.clone();
-        if let Err(e) =
-            settings::update_assignment(&mut assignments, monitor.clone(), request.media.clone())
-        {
+        if let Err(e) = settings::update_assignment(
+            &mut assignments,
+            monitor.clone(),
+            request.media.clone(),
+            request.fit,
+        ) {
             return Some(format!("Settings not saved: {e}"));
         }
         state.assignments = assignments;
@@ -437,7 +458,14 @@ mod ui {
                 .monitor
                 .as_ref()
                 .map_or(Target::Desktop, |name| Target::Monitor(name.clone()));
-            launch_target(state, &mpv, &assignment.media, target, false)
+            launch_target(
+                state,
+                &mpv,
+                &assignment.media,
+                target,
+                assignment.fit,
+                false,
+            )
         });
         state.reported_running = true;
         match report.first_error {
@@ -558,11 +586,33 @@ mod ui {
                 );
                 control(
                     hwnd,
+                    "STATIC",
+                    "Video scaling (next start)",
+                    0,
+                    18,
+                    250,
+                    430,
+                    20,
+                    0,
+                );
+                let fit = control(
+                    hwnd,
+                    "COMBOBOX",
+                    "",
+                    WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+                    18,
+                    273,
+                    430,
+                    160,
+                    FIT,
+                );
+                control(
+                    hwnd,
                     "BUTTON",
                     "Start wallpaper",
                     WS_TABSTOP,
                     18,
-                    250,
+                    320,
                     150,
                     34,
                     START,
@@ -573,13 +623,13 @@ mod ui {
                     "Stop selected",
                     WS_TABSTOP,
                     180,
-                    250,
+                    320,
                     135,
                     34,
                     STOP,
                 );
                 control(
-                    hwnd, "BUTTON", "Stop all", WS_TABSTOP, 325, 250, 110, 34, STOP_ALL,
+                    hwnd, "BUTTON", "Stop all", WS_TABSTOP, 325, 320, 110, 34, STOP_ALL,
                 );
                 control(
                     hwnd,
@@ -587,7 +637,7 @@ mod ui {
                     "Restore saved",
                     WS_TABSTOP,
                     445,
-                    250,
+                    320,
                     110,
                     34,
                     RESTORE,
@@ -598,13 +648,18 @@ mod ui {
                     "Choose mpv and a wallpaper file to begin.",
                     0,
                     18,
-                    304,
+                    374,
                     540,
                     50,
                     0,
                 );
-                if monitor.is_null() || battery.is_null() {
+                if monitor.is_null() || battery.is_null() || fit.is_null() {
                     return -1;
+                }
+                for label in ["Fit (whole video)", "Fill (crop edges)", "Stretch"] {
+                    if SendMessageW(fit, CB_ADDSTRING, 0, wide(label).as_ptr() as LPARAM) < 0 {
+                        return -1;
+                    }
                 }
                 let mut saved_monitor = None;
                 let mut saved_assignments = Vec::new();
@@ -671,6 +726,15 @@ mod ui {
                 if SendMessageW(monitor, CB_SETCURSEL, selected, 0) < 0 {
                     return -1;
                 }
+                let initial_fit = saved_assignments
+                    .iter()
+                    .find(|assignment| {
+                        settings::same_target(&assignment.monitor, &choices[selected].device)
+                    })
+                    .map_or(Fit::default(), |assignment| assignment.fit);
+                if SendMessageW(fit, CB_SETCURSEL, initial_fit.index(), 0) < 0 {
+                    return -1;
+                }
                 if !choices[selected].available {
                     set_text(
                         status,
@@ -683,6 +747,7 @@ mod ui {
                         video,
                         monitor,
                         battery,
+                        fit,
                         choices,
                         status,
                         players: Sessions::default(),
@@ -710,12 +775,18 @@ mod ui {
                             .assignments
                             .iter()
                             .find(|a| settings::same_target(&a.monitor, &target))?;
-                        Some((state.video, assignment.media.clone()))
+                        Some((
+                            state.video,
+                            state.fit,
+                            assignment.media.clone(),
+                            assignment.fit,
+                        ))
                     });
-                    if let Some((video, path)) = saved {
+                    if let Some((video, fit, path, scaling)) = saved {
                         let text: Vec<u16> =
                             path.as_os_str().encode_wide().chain(Some(0)).collect();
                         SetWindowTextW(video, text.as_ptr());
+                        SendMessageW(fit, CB_SETCURSEL, scaling.index(), 0);
                     }
                     return 0;
                 }
@@ -893,7 +964,7 @@ mod ui {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 590,
-                415,
+                485,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,

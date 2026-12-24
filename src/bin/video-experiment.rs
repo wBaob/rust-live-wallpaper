@@ -1,4 +1,8 @@
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../fit.rs"]
+mod fit;
+#[cfg(windows)]
 #[path = "../fullscreen.rs"]
 mod fullscreen;
 #[cfg(windows)]
@@ -19,7 +23,7 @@ mod session_lock;
 // Bounded video embedding experiment; this is not the final wallpaper engine.
 #[cfg(windows)]
 mod experiment {
-    use crate::{fullscreen, ipc, job::Job, monitors, power, session_lock};
+    use crate::{fit::Fit, fullscreen, ipc, job::Job, monitors, power, session_lock};
     use std::{
         env,
         path::PathBuf,
@@ -75,6 +79,7 @@ mod experiment {
         pause_fullscreen: bool,
         pause_on_battery: bool,
         notify_ready: bool,
+        fit: Fit,
         monitor: Option<String>,
     }
     fn parse_options(
@@ -87,9 +92,11 @@ mod experiment {
             pause_fullscreen: false,
             pause_on_battery: false,
             notify_ready: false,
+            fit: Fit::default(),
             monitor: None,
         };
         let mut duration_set = false;
+        let mut fit_set = false;
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
             if arg == "--desktop" && !result.desktop {
@@ -102,6 +109,13 @@ mod experiment {
                 result.pause_on_battery = true;
             } else if arg == "--notify-ready" && !result.notify_ready {
                 result.notify_ready = true;
+            } else if arg == "--fit" && !fit_set {
+                let value = iter.next().ok_or("--fit needs a value")?;
+                result.fit = value
+                    .to_str()
+                    .and_then(Fit::parse)
+                    .ok_or("Invalid fit mode")?;
+                fit_set = true;
             } else if arg == "--monitor" && result.monitor.is_none() {
                 let device = iter.next().ok_or("--monitor needs a device name")?;
                 let name = device.into_string().map_err(|_| "Invalid monitor name")?;
@@ -316,11 +330,13 @@ mod experiment {
                     "--no-input-terminal",
                     "--audio=no",
                     "--stop-screensaver=no",
+                    "--keepaspect-window=no",
                     "--loop-file=inf",
                     "--hwdec=auto-safe",
                     "--force-window=yes",
                     "--really-quiet",
                 ])
+                .args(options.fit.mpv_args())
                 .arg(format!("--wid={wid}"))
                 .arg("--")
                 .arg(video)
@@ -443,6 +459,7 @@ mod experiment {
                     pause_fullscreen: false,
                     pause_on_battery: false,
                     notify_ready: false,
+                    fit: Fit::default(),
                     monitor: None
                 }
             );
@@ -455,6 +472,7 @@ mod experiment {
                     pause_fullscreen: false,
                     pause_on_battery: false,
                     notify_ready: false,
+                    fit: Fit::default(),
                     monitor: None
                 }
             );
@@ -476,6 +494,14 @@ mod experiment {
                     .unwrap()
                     .pause_on_battery
             );
+            assert_eq!(
+                parse_options(args(&["--fit", "fill"])).unwrap().fit,
+                Fit::Fill
+            );
+            assert_eq!(
+                parse_options(args(&["--fit", "stretch"])).unwrap().fit,
+                Fit::Stretch
+            );
             for values in [
                 &["--seconds", "0"][..],
                 &["--seconds", "86401"],
@@ -485,6 +511,9 @@ mod experiment {
                 &["--unknown"],
                 &["--pause-on-battery", "--pause-on-battery"],
                 &["--notify-ready", "--notify-ready"],
+                &["--fit", "bad"],
+                &["--fit"],
+                &["--fit", "fit", "--fit", "fill"],
                 &["--monitor"],
                 &["--monitor", "one", "--desktop"],
             ] {
