@@ -40,7 +40,7 @@ The control window's **Fast rendering (next start; may reduce quality)** option 
 
 ## Full-screen detection experiment
 
-`cargo run --release --bin fullscreen-probe` reports whether the foreground window appears to cover its monitor. It prints `Some(true)` for a window covering its monitor, `Some(false)` for other foreground windows, or `None` when detection is inconclusive. This geometry heuristic can misclassify some games, overlays, mixed-DPI layouts, and multi-monitor arrangements. The experimental control window enables this heuristic to request pause while a full-screen window is foreground. The command-line host accepts `--pause-when-fullscreen`; this behavior has not yet been validated against real games.
+`cargo run --release --bin fullscreen-probe` reports whether the foreground window appears to cover its monitor. It prints `Some(true)` for a window covering its monitor, `Some(false)` for other foreground windows, or `None` when detection is inconclusive. This geometry heuristic can misclassify some games, overlays, mixed-DPI layouts, and multi-monitor arrangements. The experimental control window enables this heuristic to request pause while a full-screen window is foreground. The command-line host accepts `--pause-when-fullscreen`. On one isolated GitHub-hosted Windows runner, an active, nearly transparent full-screen test window stopped visible animation, which resumed when the window closed. Real games, hardware, and other display configurations have not yet been validated.
 
 ## Player control diagnostics
 
