@@ -26,6 +26,8 @@ The experiment assigns mpv to a Windows Job Object so Windows terminates it when
 
 Use `--desktop` after the file arguments to size the window to Progman, `--seconds N` for a 1–86400 second run, or `--stay` to run until interrupted with Ctrl+C. Desktop sizing has not been validated for mixed-DPI or multiple monitors. If the host, Progman, or icon window disappears, the experiment stops mpv and retries up to 20 times at 500 ms intervals. The retry count resets when a session remains running for ten seconds after detecting an embedded child; this does not prove video was visible. Actual Explorer restart recovery has not yet been tested.
 
+After exhausting recovery attempts, the host checks existing shell-owned windows without changing them. If it finds the icon view directly under `WorkerW`, it reports that this layout is unsupported rather than implying Explorer is still restarting. This classification is a best-effort diagnostic, not WorkerW playback support; it has been tested with simulated layouts only.
+
 For a safe recovery check, `--simulate-loss-once` destroys only the experiment’s own host window after one second, then attempts to recreate it. This does not restart Explorer or validate all Explorer restart behavior.
 
 ## Experimental control window

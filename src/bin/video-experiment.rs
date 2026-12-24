@@ -1,4 +1,7 @@
 #[cfg(windows)]
+#[path = "../desktop_layout.rs"]
+mod desktop_layout;
+#[cfg(windows)]
 #[path = "../desktop_order.rs"]
 mod desktop_order;
 #[cfg(windows)]
@@ -37,8 +40,8 @@ mod timing;
 #[cfg(windows)]
 mod experiment {
     use crate::{
-        desktop_order, fit::Fit, fullscreen, ipc, job::Job, manual, monitors, power, recovery,
-        session_lock, timing,
+        desktop_layout, desktop_order, fit::Fit, fullscreen, ipc, job::Job, manual, monitors,
+        power, recovery, session_lock, timing,
     };
     use std::{
         env,
@@ -220,7 +223,7 @@ mod experiment {
                 SessionEnd::DesktopLost { stable } => {
                     let attempts = retries
                         .on_loss(stable)
-                        .ok_or("Desktop did not recover after 20 attempts")?;
+                        .ok_or_else(desktop_layout::recovery_error)?;
                     eprintln!("Desktop unavailable; retrying ({attempts}/20)");
                     thread::sleep(Duration::from_millis(500));
                 }
