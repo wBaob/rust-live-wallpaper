@@ -20,6 +20,18 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --locked --release --bins
 
+      - name: Inspect isolated runner desktop availability
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & ./target/release/wallpaper-probe.exe 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output 'Desktop icon view unavailable to this runner; visual validation was not performed.'
+          } else {
+            Write-Output 'Desktop topology was listed; this does not establish visual playback.'
+          }
+          exit 0
+
       - name: Verify experimental archive
         shell: pwsh
         run: ./scripts/package.ps1 -Target x86_64-pc-windows-msvc -OutputPath (Join-Path $env:RUNNER_TEMP 'rust-live-wallpaper-experimental.zip')
