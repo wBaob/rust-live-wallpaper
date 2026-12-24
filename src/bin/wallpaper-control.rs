@@ -22,6 +22,9 @@ mod monitor_choice;
 #[path = "../monitors.rs"]
 mod monitors;
 #[cfg(windows)]
+#[path = "../paths.rs"]
+mod paths;
+#[cfg(windows)]
 #[path = "../ready.rs"]
 mod ready;
 #[cfg(windows)]
@@ -45,7 +48,7 @@ mod ui {
         diagnostics,
         fit::Fit,
         job::Job,
-        manual, monitor_choice, monitors, ready, restore,
+        manual, monitor_choice, monitors, paths, ready, restore,
         sessions::{Sessions, Target},
         settings, single_instance, startup,
     };
@@ -549,8 +552,10 @@ mod ui {
         Ok(())
     }
     fn start(state: &mut State) -> Result<Option<String>, String> {
-        let mpv = PathBuf::from(unsafe { text(state.mpv) });
-        let video = PathBuf::from(unsafe { text(state.video) });
+        let mpv = paths::absolute_input(&PathBuf::from(unsafe { text(state.mpv) }))
+            .map_err(|e| format!("Could not resolve mpv path: {e}"))?;
+        let video = paths::absolute_input(&PathBuf::from(unsafe { text(state.video) }))
+            .map_err(|e| format!("Could not resolve media path: {e}"))?;
         let target = selected_target(state)?;
         let monitor = match &target {
             Target::Desktop => None,
@@ -674,7 +679,10 @@ mod ui {
         if assignments.is_empty() {
             return "No saved wallpaper assignments.".into();
         }
-        let mpv = PathBuf::from(unsafe { text(state.mpv) });
+        let mpv = match paths::absolute_input(&PathBuf::from(unsafe { text(state.mpv) })) {
+            Ok(path) => path,
+            Err(error) => return format!("Could not resolve mpv path: {error}"),
+        };
         if !mpv.is_file() {
             return "Choose a valid mpv executable before restoring.".into();
         }
