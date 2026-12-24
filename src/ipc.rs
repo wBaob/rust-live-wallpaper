@@ -1,4 +1,6 @@
 //! Connected local pipe for mpv's inherited JSON IPC input.
+#[path = "pipe_security.rs"]
+mod pipe_security;
 use std::{
     fs::File,
     io,
@@ -38,6 +40,8 @@ pub fn connected_pair() -> io::Result<(File, File)> {
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    let security = pipe_security::PipeSecurity::new()?;
+    let attributes = security.attributes();
     unsafe {
         let server = CreateNamedPipeW(
             name.as_ptr(),
@@ -47,7 +51,7 @@ pub fn connected_pair() -> io::Result<(File, File)> {
             65536,
             65536,
             0,
-            ptr::null(),
+            &attributes,
         );
         if server == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());

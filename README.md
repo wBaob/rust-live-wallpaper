@@ -38,7 +38,7 @@ Build the binaries with `cargo build --release --bins` on Windows, then run `wal
 
 ## Player control diagnostics
 
-`cargo run --release --bin ipc-probe -- <path-to-mpv.exe>` runs mpv without a window and checks repeated pause/resume acknowledgements over a connected inherited pipe. The full-screen policy retains its previous state when detection is inconclusive. The pipe uses a random name, one instance, and rejects remote clients; local access control and failure behavior still require security review.
+`cargo run --release --bin ipc-probe -- <path-to-mpv.exe>` runs mpv without a window and checks repeated pause/resume acknowledgements over a connected inherited pipe. The full-screen policy retains its previous state when detection is inconclusive. The pipe uses a random name, one instance, rejects remote clients, and has an explicit DACL for the current logon session. Processes in that session and privileged processes are not isolated by this DACL. The created DACL is checked in an automated test; access from another account or session has not been tested.
 
 To verify pause and resume against actual media without showing a window, run `cargo run --release --bin playback-check -- <path-to-mpv.exe> <path-to-video>`. It uses the same pause controller as the experimental wallpaper host, checks that playback position stays nearly constant for 700 ms while paused, and checks that it advances after resuming. This headless check does not validate desktop rendering or full-screen detection.
 
