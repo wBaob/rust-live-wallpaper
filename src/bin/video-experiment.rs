@@ -90,6 +90,7 @@ mod experiment {
         seconds: Option<u64>,
         simulate_loss: bool,
         pause_fullscreen: bool,
+        pause_maximized: bool,
         pause_on_battery: bool,
         notify_ready: bool,
         manual: Option<bool>,
@@ -104,6 +105,7 @@ mod experiment {
             seconds: Some(8),
             simulate_loss: false,
             pause_fullscreen: false,
+            pause_maximized: false,
             pause_on_battery: false,
             notify_ready: false,
             manual: None,
@@ -120,6 +122,8 @@ mod experiment {
                 result.simulate_loss = true;
             } else if arg == "--pause-when-fullscreen" && !result.pause_fullscreen {
                 result.pause_fullscreen = true;
+            } else if arg == "--pause-when-maximized" && !result.pause_maximized {
+                result.pause_maximized = true;
             } else if arg == "--pause-on-battery" && !result.pause_on_battery {
                 result.pause_on_battery = true;
             } else if arg == "--notify-ready" && !result.notify_ready {
@@ -173,6 +177,9 @@ mod experiment {
         }
         if result.desktop && result.monitor.is_some() {
             return Err("Use either --desktop or --monitor".into());
+        }
+        if result.pause_maximized && !result.pause_fullscreen {
+            return Err("--pause-when-maximized requires --pause-when-fullscreen".into());
         }
         Ok(result)
     }
@@ -528,8 +535,11 @@ mod experiment {
                             last.elapsed() >= Duration::from_millis(500)
                         })
                     {
-                        let foreground =
-                            fullscreen::pause_for(fullscreen::observe(), target_monitor);
+                        let foreground = fullscreen::pause_for(
+                            fullscreen::observe(),
+                            target_monitor,
+                            options.pause_maximized,
+                        );
                         let lock = session_monitor
                             .as_ref()
                             .map_or(session_lock::LockState::Unknown, |monitor| monitor.state());
@@ -619,6 +629,7 @@ mod experiment {
                     seconds: Some(8),
                     simulate_loss: false,
                     pause_fullscreen: false,
+                    pause_maximized: false,
                     pause_on_battery: false,
                     notify_ready: false,
                     manual: None,
@@ -633,6 +644,7 @@ mod experiment {
                     seconds: Some(12),
                     simulate_loss: false,
                     pause_fullscreen: false,
+                    pause_maximized: false,
                     pause_on_battery: false,
                     notify_ready: false,
                     manual: None,
@@ -652,6 +664,11 @@ mod experiment {
                 parse_options(args(&["--pause-when-fullscreen"]))
                     .unwrap()
                     .pause_fullscreen
+            );
+            assert!(
+                parse_options(args(&["--pause-when-fullscreen", "--pause-when-maximized"]))
+                    .unwrap()
+                    .pause_maximized
             );
             assert!(
                 parse_options(args(&["--pause-on-battery"]))
@@ -680,6 +697,12 @@ mod experiment {
                 &["--desktop", "--desktop"],
                 &["--unknown"],
                 &["--pause-on-battery", "--pause-on-battery"],
+                &["--pause-when-maximized"],
+                &[
+                    "--pause-when-fullscreen",
+                    "--pause-when-maximized",
+                    "--pause-when-maximized",
+                ],
                 &["--notify-ready", "--notify-ready"],
                 &["--manual-control"],
                 &["--manual-control", "bad"],

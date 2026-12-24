@@ -100,6 +100,7 @@ mod ui {
     const LIBRARY: usize = 115;
     const LIBRARY_ADD: usize = 116;
     const LIBRARY_REMOVE: usize = 117;
+    const MAXIMIZED: usize = 118;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -127,6 +128,7 @@ mod ui {
         mpv: PathBuf,
         media: PathBuf,
         battery: bool,
+        maximized: bool,
         fit: Fit,
     }
     fn poll_exit(player: &mut Player) -> Option<String> {
@@ -162,6 +164,7 @@ mod ui {
         video: HWND,
         monitor: HWND,
         battery: HWND,
+        maximized: HWND,
         fit: HWND,
         pause_button: HWND,
         restore_checkbox: HWND,
@@ -488,8 +491,13 @@ mod ui {
         ]);
         let battery =
             unsafe { SendMessageW(state.battery, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize;
+        let maximized =
+            unsafe { SendMessageW(state.maximized, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize;
         if battery {
             command.arg("--pause-on-battery");
+        }
+        if maximized {
+            command.arg("--pause-when-maximized");
         }
         match &target {
             Target::Monitor(name) => {
@@ -550,6 +558,7 @@ mod ui {
                     mpv: mpv.to_path_buf(),
                     media: video.to_path_buf(),
                     battery,
+                    maximized,
                     fit,
                 }),
             },
@@ -611,6 +620,7 @@ mod ui {
                         assignments: state.assignments.clone(),
                         library: state.library.clone(),
                         pause_on_battery: request.battery,
+                        pause_on_maximized: request.maximized,
                         restore_on_launch: state.restore_on_launch,
                     },
                 )
@@ -908,6 +918,17 @@ mod ui {
                     24,
                     BATTERY,
                 );
+                let maximized = control(
+                    hwnd,
+                    "BUTTON",
+                    "Pause on maximized (next start)",
+                    WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                    320,
+                    215,
+                    235,
+                    24,
+                    MAXIMIZED,
+                );
                 control(
                     hwnd,
                     "STATIC",
@@ -1046,6 +1067,7 @@ mod ui {
                 );
                 if monitor.is_null()
                     || battery.is_null()
+                    || maximized.is_null()
                     || fit.is_null()
                     || pause_button.is_null()
                     || restore_checkbox.is_null()
@@ -1120,6 +1142,16 @@ mod ui {
                             battery,
                             BM_SETCHECK,
                             if saved.pause_on_battery {
+                                BST_CHECKED as usize
+                            } else {
+                                0
+                            },
+                            0,
+                        );
+                        SendMessageW(
+                            maximized,
+                            BM_SETCHECK,
+                            if saved.pause_on_maximized {
                                 BST_CHECKED as usize
                             } else {
                                 0
@@ -1205,6 +1237,7 @@ mod ui {
                         video,
                         monitor,
                         battery,
+                        maximized,
                         fit,
                         pause_button,
                         restore_checkbox,

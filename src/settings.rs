@@ -27,6 +27,7 @@ pub struct Settings {
     pub assignments: Vec<Assignment>,
     pub library: Vec<PathBuf>,
     pub pause_on_battery: bool,
+    pub pause_on_maximized: bool,
     pub restore_on_launch: bool,
 }
 pub fn location() -> io::Result<PathBuf> {
@@ -53,7 +54,11 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
     }
     let value: serde_json::Value =
         serde_json::from_slice(&data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    if value["version"] != 1 && value["version"] != 2 && value["version"] != 3 {
+    if value["version"] != 1
+        && value["version"] != 2
+        && value["version"] != 3
+        && value["version"] != 4
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unsupported settings version",
@@ -146,7 +151,7 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
         }
     }
     let mut library: Vec<PathBuf> = Vec::new();
-    if value["version"] == 3 && value.get("library").is_none() {
+    if (value["version"] == 3 || value["version"] == 4) && value.get("library").is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "missing library",
@@ -187,6 +192,16 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
             ))
         }
     };
+    let pause_on_maximized = match value.get("pause_on_maximized") {
+        None => false,
+        Some(serde_json::Value::Bool(value)) => *value,
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid maximized setting",
+            ))
+        }
+    };
     let restore_on_launch = match value.get("restore_on_launch") {
         None => false,
         Some(serde_json::Value::Bool(value)) => *value,
@@ -204,6 +219,7 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
         assignments,
         library,
         pause_on_battery,
+        pause_on_maximized,
         restore_on_launch,
     }))
 }
@@ -378,7 +394,7 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
         .map(|entry| entry.as_os_str().encode_wide().collect())
         .collect();
     let items: Vec<_> = checked.iter().map(|a| serde_json::json!({"monitor": a.monitor, "media": a.media.as_os_str().encode_wide().collect::<Vec<u16>>(), "fit": a.fit.name() })).collect();
-    let data = serde_json::to_vec(&serde_json::json!({"version":3, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "library":library, "pause_on_battery":settings.pause_on_battery, "restore_on_launch":settings.restore_on_launch})).map_err(io::Error::other)?;
+    let data = serde_json::to_vec(&serde_json::json!({"version":4, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "library":library, "pause_on_battery":settings.pause_on_battery, "pause_on_maximized":settings.pause_on_maximized, "restore_on_launch":settings.restore_on_launch})).map_err(io::Error::other)?;
     if data.len() as u64 > MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -489,6 +505,18 @@ mod tests {
         )
         .unwrap();
         assert!(load(&path).unwrap().unwrap().library.is_empty());
+        fs::write(
+            &path,
+            br#"{"version":3,"mpv":[],"media":[],"assignments":[],"library":[]}"#,
+        )
+        .unwrap();
+        assert!(!load(&path).unwrap().unwrap().pause_on_maximized);
+        fs::write(
+            &path,
+            br#"{"version":4,"mpv":[],"media":[],"assignments":[],"library":[],"pause_on_maximized":null}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
         fs::write(&path, b"{broken").unwrap();
         assert!(matches!(
             set_library(&path, Vec::new()),
@@ -609,6 +637,7 @@ mod tests {
             assignments: Vec::new(),
             library: Vec::new(),
             pause_on_battery: false,
+            pause_on_maximized: false,
             restore_on_launch: false,
         };
         let b = Settings {
@@ -616,6 +645,7 @@ mod tests {
             media: PathBuf::from("D:\\other.mp4"),
             monitor: Some("DISPLAY2".into()),
             pause_on_battery: true,
+            pause_on_maximized: true,
             restore_on_launch: true,
             library: vec![PathBuf::from("C:\\Wallpapers\\夜.mp4")],
             assignments: vec![
@@ -636,7 +666,7 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap()
                 ["version"],
-            3
+            4
         );
         assert_eq!(load(&path).unwrap(), Some(a));
         save(&path, &b).unwrap();
@@ -648,6 +678,7 @@ mod tests {
             assignments: Vec::new(),
             library: Vec::new(),
             pause_on_battery: false,
+            pause_on_maximized: false,
             restore_on_launch: false,
         };
         assert_eq!(
@@ -662,6 +693,7 @@ mod tests {
         assert_eq!(load(&path).unwrap().unwrap().monitor, None);
         assert_eq!(load(&path).unwrap().unwrap().assignments.len(), 1);
         assert!(!load(&path).unwrap().unwrap().pause_on_battery);
+        assert!(!load(&path).unwrap().unwrap().pause_on_maximized);
         assert!(!load(&path).unwrap().unwrap().restore_on_launch);
         assert_eq!(
             load(&path).unwrap().unwrap().assignments[0].fit,

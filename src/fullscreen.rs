@@ -4,7 +4,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL},
     UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible,
+        IsWindowVisible, IsZoomed,
     },
 };
 
@@ -30,6 +30,7 @@ pub enum Foreground {
     Window {
         bounds: Rectangle,
         monitor: Rectangle,
+        maximized: bool,
     },
     Other,
     Unknown,
@@ -46,14 +47,25 @@ fn covers_monitor(window: Rectangle, monitor: Rectangle) -> bool {
         && i64::from(window.bottom) >= i64::from(monitor.bottom) - 1
 }
 /// An unknown foreground leaves the existing pause state unchanged.
-pub fn pause_for(foreground: Foreground, target: Option<Rectangle>) -> Option<bool> {
+pub fn pause_for(
+    foreground: Foreground,
+    target: Option<Rectangle>,
+    pause_maximized: bool,
+) -> Option<bool> {
     match foreground {
-        Foreground::Window { bounds, monitor } => {
+        Foreground::Window {
+            bounds,
+            monitor,
+            maximized,
+        } => {
             let destination = target.unwrap_or(monitor);
-            if !valid(bounds) || !valid(destination) {
+            if !valid(bounds) || !valid(destination) || !valid(monitor) {
                 None
             } else {
-                Some(covers_monitor(bounds, destination))
+                Some(
+                    covers_monitor(bounds, destination)
+                        || (pause_maximized && maximized && destination == monitor),
+                )
             }
         }
         Foreground::Other => Some(false),
@@ -108,6 +120,7 @@ pub fn observe() -> Foreground {
         Foreground::Window {
             bounds: rect.into(),
             monitor: info.rcMonitor.into(),
+            maximized: IsZoomed(hwnd) != 0,
         }
     }
 }
@@ -130,19 +143,41 @@ mod tests {
         let foreground = Foreground::Window {
             bounds: left,
             monitor: left,
+            maximized: false,
         };
-        assert_eq!(pause_for(foreground, None), Some(true));
-        assert_eq!(pause_for(foreground, Some(left)), Some(true));
-        assert_eq!(pause_for(foreground, Some(right)), Some(false));
+        assert_eq!(pause_for(foreground, None, false), Some(true));
+        assert_eq!(pause_for(foreground, Some(left), false), Some(true));
+        assert_eq!(pause_for(foreground, Some(right), false), Some(false));
         let spanning = Foreground::Window {
             bounds: rect(-1920, 0, 1920, 1080),
             monitor: left,
+            maximized: false,
         };
-        assert_eq!(pause_for(spanning, Some(left)), Some(true));
-        assert_eq!(pause_for(spanning, Some(right)), Some(true));
-        assert_eq!(pause_for(Foreground::Other, Some(left)), Some(false));
-        assert_eq!(pause_for(Foreground::Unknown, Some(left)), None);
-        assert_eq!(pause_for(foreground, Some(rect(0, 0, 0, 0))), None);
+        assert_eq!(pause_for(spanning, Some(left), false), Some(true));
+        assert_eq!(pause_for(spanning, Some(right), false), Some(true));
+        assert_eq!(pause_for(Foreground::Other, Some(left), true), Some(false));
+        assert_eq!(pause_for(Foreground::Unknown, Some(left), true), None);
+        assert_eq!(pause_for(foreground, Some(rect(0, 0, 0, 0)), true), None);
+    }
+    #[test]
+    fn maximized_window_only_pauses_its_monitor_when_enabled() {
+        let left = rect(-1920, 0, 0, 1080);
+        let right = rect(0, 0, 1920, 1080);
+        let maximized = Foreground::Window {
+            bounds: rect(-1920, 0, 0, 1040),
+            monitor: left,
+            maximized: true,
+        };
+        assert_eq!(pause_for(maximized, Some(left), false), Some(false));
+        assert_eq!(pause_for(maximized, Some(left), true), Some(true));
+        assert_eq!(pause_for(maximized, Some(right), true), Some(false));
+        assert_eq!(pause_for(maximized, None, true), Some(true));
+        let ordinary = Foreground::Window {
+            bounds: rect(-1920, 0, 0, 1040),
+            monitor: left,
+            maximized: false,
+        };
+        assert_eq!(pause_for(ordinary, Some(left), true), Some(false));
     }
     #[test]
     fn covers_full_monitor_but_not_work_area_or_invalid_bounds() {
