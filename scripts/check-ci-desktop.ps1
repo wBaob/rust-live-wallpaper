@@ -98,12 +98,15 @@ public static class WallpaperWindowProbe {
         Rect original; if (!GetWindowRect(hwnd, out original)) return "window unavailable";
         if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 480, 400, 0x0016)) return "resize failed";
         try {
-            SendMessageW(hwnd, 0x0115, new UIntPtr(7), IntPtr.Zero);
-            SendMessageW(hwnd, 0x0114, new UIntPtr(7), IntPtr.Zero);
-            bool bottom = IsControlInside(hwnd, 120);
-            SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);
-            SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
-            bool top = IsControlInside(hwnd, 101);
+            bool top = true, bottom = true;
+            for (int i=0; i<3; i++) {
+                SendMessageW(hwnd, 0x0115, new UIntPtr(7), IntPtr.Zero);
+                SendMessageW(hwnd, 0x0114, new UIntPtr(7), IntPtr.Zero);
+                bottom = IsControlInside(hwnd, 120) && bottom;
+                SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);
+                SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
+                top = IsControlInside(hwnd, 101) && top;
+            }
             return "top=" + top + "; bottom=" + bottom;
         } finally {
             SetWindowPos(hwnd, IntPtr.Zero, 0, 0, original.Right-original.Left, original.Bottom-original.Top, 0x0016);

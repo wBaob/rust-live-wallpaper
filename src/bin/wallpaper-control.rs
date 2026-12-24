@@ -77,7 +77,7 @@ mod ui {
     };
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::Gdi::{ScreenToClient, COLOR_WINDOW},
+        Graphics::Gdi::{InvalidateRect, MapWindowPoints, ScreenToClient, COLOR_WINDOW},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Controls::Dialogs::{
@@ -220,19 +220,49 @@ mod ui {
         GetScrollInfo(hwnd, bar, &mut info);
         info
     }
+    struct ScrollShift {
+        parent: HWND,
+        dx: i32,
+        dy: i32,
+    }
+    unsafe extern "system" fn shift_child(hwnd: HWND, data: LPARAM) -> i32 {
+        let shift = &*(data as *const ScrollShift);
+        if GetParent(hwnd) != shift.parent {
+            return 1;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect) != 0 {
+            let mut origin = POINT {
+                x: rect.left,
+                y: rect.top,
+            };
+            MapWindowPoints(ptr::null_mut(), shift.parent, &mut origin, 1);
+            SetWindowPos(
+                hwnd,
+                ptr::null_mut(),
+                origin.x + shift.dx,
+                origin.y + shift.dy,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        1
+    }
     unsafe fn move_scroll(hwnd: HWND, bar: i32, previous: i32, next: i32) {
         let delta = previous - next;
         if delta != 0 {
-            ScrollWindowEx(
+            let shift = ScrollShift {
+                parent: hwnd,
+                dx: if bar == SB_HORZ { delta } else { 0 },
+                dy: if bar == SB_VERT { delta } else { 0 },
+            };
+            EnumChildWindows(
                 hwnd,
-                if bar == SB_HORZ { delta } else { 0 },
-                if bar == SB_VERT { delta } else { 0 },
-                ptr::null(),
-                ptr::null(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE,
+                Some(shift_child),
+                (&shift as *const ScrollShift) as LPARAM,
             );
+            InvalidateRect(hwnd, ptr::null(), 1);
         }
     }
     unsafe fn scroll_to(hwnd: HWND, bar: i32, target: i32) {
