@@ -232,6 +232,9 @@ try {
     if (-not $process.WaitForExit(30000)) { throw 'Desktop host did not finish in time.' }
     $output = [System.IO.File]::ReadAllText($stdoutPath)
     $errorOutput = [System.IO.File]::ReadAllText($stderrPath)
+    Start-Sleep -Milliseconds 500
+    $afterExit = Get-SampledColors
+    Write-Output ('After host exit: baselineRGB=' + $baseline.Center + '; centerRGB=' + $afterExit.Center + '; magenta=' + $afterExit.Magenta + '; green=' + $afterExit.Green + '; point=' + [WallpaperWindowProbe]::PointChain(200, 125))
     if ($process.ExitCode -ne 0 -or -not $output.StartsWith('R')) {
         Write-Output ("INCONCLUSIVE: host exit=" + $process.ExitCode + '; output=' + $output + '; error=' + $errorOutput)
     } elseif ($sequence -match 'MGM|GMG') {
