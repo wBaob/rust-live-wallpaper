@@ -52,6 +52,7 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
     [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr SendText(IntPtr hwnd, uint msg, UIntPtr wParam, string text);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int size);
@@ -86,6 +87,11 @@ public static class WallpaperWindowProbe {
         SendMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero); return true;
     }
     public static bool HideControl(IntPtr hwnd) { return ShowWindow(hwnd, 0); }
+    public static bool CloseShellFolderAt(int x, int y, uint shellPid) {
+        IntPtr root = GetAncestor(WindowFromPoint(new Point { X=x, Y=y }), 2);
+        uint pid; GetWindowThreadProcessId(root, out pid);
+        return ClassName(root) == "CabinetWClass" && pid == shellPid && PostMessageW(root, 0x0010, UIntPtr.Zero, IntPtr.Zero);
+    }
     public static string ControlStatus(IntPtr hwnd) {
         IntPtr previous = IntPtr.Zero; string last = "";
         for (int i=0; i<128; i++) {
@@ -442,6 +448,10 @@ try {
                 [void][WallpaperWindowProbe]::HideTerminalAt(200, 125)
                 for ($i = 0; $i -lt 25; $i++) {
                     Start-Sleep -Milliseconds 700
+                    if ([WallpaperWindowProbe]::CloseShellFolderAt(200, 125, $newShellPid)) {
+                        Write-Output 'Closed the restarted isolated shell folder covering the sample.'
+                        Start-Sleep -Milliseconds 500
+                    }
                     $colors = Get-SampledColors
                     $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
                         elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
