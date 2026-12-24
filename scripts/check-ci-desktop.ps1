@@ -75,6 +75,44 @@ try {
     [System.Windows.Forms.Application]::DoEvents()
 }
 Start-Sleep -Milliseconds 500
+$control = [System.Windows.Forms.Form]::new()
+$controlPlayer = $null
+try {
+    $control.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+    $control.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+    $control.Location = [System.Drawing.Point]::new(0, 0)
+    $control.ClientSize = [System.Drawing.Size]::new(400, 250)
+    $control.BackColor = [System.Drawing.Color]::FromArgb(10, 20, 60)
+    $control.TopMost = $true
+    $control.Show()
+    [System.Windows.Forms.Application]::DoEvents()
+    $windowId = $control.Handle.ToInt64()
+    $playerArgs = @('--no-config', '--audio=no', '--loop-file=inf', '--image-display-duration=inf', '--force-window=yes', '--hwdec=auto-safe', "--wid=$windowId", '--', '"' + $fixture + '"')
+    $controlPlayer = Start-Process -FilePath $mpv -ArgumentList $playerArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $work 'control-out.txt') -RedirectStandardError (Join-Path $work 'control-error.txt')
+    $controlSequence = ''
+    for ($i = 0; $i -lt 10; $i++) {
+        [System.Windows.Forms.Application]::DoEvents()
+        if ($controlPlayer.HasExited) { break }
+        Start-Sleep -Milliseconds 700
+        $colors = Get-SampledColors
+        $frame = if ($colors.Magenta -gt 100 -and $colors.Green -lt 100) { 'M' }
+            elseif ($colors.Green -gt 100 -and $colors.Magenta -lt 100) { 'G' }
+            else { '' }
+        if ($frame -and ($controlSequence.Length -eq 0 -or $controlSequence[$controlSequence.Length - 1] -ne $frame[0])) {
+            $controlSequence += $frame
+        }
+    }
+    Write-Output ("Control mpv embedded in ordinary window: sequence=" + $controlSequence + '; exited=' + $controlPlayer.HasExited)
+} finally {
+    if ($null -ne $controlPlayer -and -not $controlPlayer.HasExited) {
+        $controlPlayer.Kill()
+        $controlPlayer.WaitForExit()
+    }
+    $control.Close()
+    $control.Dispose()
+    [System.Windows.Forms.Application]::DoEvents()
+}
+Start-Sleep -Milliseconds 500
 $hostExe = (Resolve-Path -LiteralPath './target/release/video-experiment.exe').Path
 $arguments = @('"' + $mpv + '"', '"' + $fixture + '"', '--seconds', '18', '--notify-ready', '--fit', 'fill')
 $process = Start-Process -FilePath $hostExe -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
