@@ -118,6 +118,16 @@ impl PauseController {
             self.desired = Some(value);
         }
     }
+    /// Preserve in-flight requests but restart their response timeouts after a long interruption.
+    #[allow(dead_code)] // The wallpaper host uses this; standalone probes do not.
+    pub fn after_interruption(&mut self, now: std::time::Instant) {
+        if let Some((_, _, sent)) = &mut self.pending {
+            *sent = now;
+        }
+        if let Some((_, sent)) = &mut self.pending_video {
+            *sent = now;
+        }
+    }
     #[allow(dead_code)] // Used by the standalone IPC diagnostic.
     pub fn confirmed(&self) -> Option<bool> {
         self.confirmed
@@ -266,6 +276,25 @@ fn selected_video(response: &serde_json::Value) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn interruption_extends_pending_timeouts_without_losing_request_ids() {
+        use super::*;
+        use std::time::{Duration, Instant};
+        let (_server, client) = connected_pair().unwrap();
+        let mut controller = PauseController::new(client).unwrap();
+        let old = Instant::now() - Duration::from_secs(6);
+        controller.pending = Some((11, true, old));
+        controller.pending_video = Some((12, old));
+        assert_eq!(
+            controller.poll().unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        let resumed = Instant::now();
+        controller.after_interruption(resumed);
+        assert_eq!(controller.pending, Some((11, true, resumed)));
+        assert_eq!(controller.pending_video, Some((12, resumed)));
+        controller.poll().unwrap();
+    }
     #[test]
     fn reports_only_playback_errors_and_sanitizes_details() {
         use super::media_error;

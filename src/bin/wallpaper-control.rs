@@ -43,6 +43,9 @@ mod single_instance;
 #[path = "../startup.rs"]
 mod startup;
 #[cfg(windows)]
+#[path = "../timing.rs"]
+mod timing;
+#[cfg(windows)]
 mod ui {
     use crate::{
         diagnostics,
@@ -50,7 +53,7 @@ mod ui {
         job::Job,
         manual, monitor_choice, monitors, paths, ready, restore,
         sessions::{Sessions, Target},
-        settings, single_instance, startup,
+        settings, single_instance, startup, timing,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -178,6 +181,7 @@ mod ui {
         status: HWND,
         players: Sessions<Player>,
         pending: Sessions<Pending>,
+        last_timer: Instant,
         reported_running: bool,
         settings_readable: bool,
         settings_warning: Option<String>,
@@ -1263,6 +1267,7 @@ mod ui {
                         status,
                         players: Sessions::default(),
                         pending: Sessions::default(),
+                        last_timer: Instant::now(),
                         reported_running: false,
                         settings_readable,
                         settings_warning,
@@ -1470,6 +1475,14 @@ mod ui {
                 }
                 STATE.with(|s| {
                     if let Some(state) = s.borrow_mut().as_mut() {
+                        let now = Instant::now();
+                        if timing::interrupted(state.last_timer, now) {
+                            state.pending.retain_mut(|_, pending| {
+                                pending.started = now;
+                                true
+                            });
+                        }
+                        state.last_timer = now;
                         let mut failure = None;
                         let completed = state.pending.extract_if(|_, pending| {
                             if let Some(error) = poll_exit(&mut pending.player) {

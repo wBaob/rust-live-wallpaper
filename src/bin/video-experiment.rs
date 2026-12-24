@@ -30,12 +30,15 @@ mod recovery;
 #[cfg(windows)]
 #[path = "../session_lock.rs"]
 mod session_lock;
+#[cfg(windows)]
+#[path = "../timing.rs"]
+mod timing;
 // Bounded video embedding experiment; this is not the final wallpaper engine.
 #[cfg(windows)]
 mod experiment {
     use crate::{
         desktop_order, fit::Fit, fullscreen, ipc, job::Job, manual, monitors, power, recovery,
-        session_lock,
+        session_lock, timing,
     };
     use std::{
         env,
@@ -455,11 +458,23 @@ mod experiment {
                 println!("Video host size: {width}x{height}; press Ctrl+C to stop.");
             }
             let mut msg: MSG = std::mem::zeroed();
+            let mut previous_tick = Instant::now();
             while deadline.is_none_or(|end| Instant::now() < end)
                 && IsWindow(hwnd) != 0
                 && IsWindow(progman) != 0
                 && IsWindow(icons) != 0
             {
+                let now = Instant::now();
+                if timing::interrupted(previous_tick, now) {
+                    if let Some(controller) = pause_controller.as_mut() {
+                        controller.after_interruption(now);
+                    }
+                    display_retry = monitors::DisplayRetry::default();
+                    if saw_child {
+                        child_seen_at = Some(started.elapsed());
+                    }
+                }
+                previous_tick = now;
                 while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -597,7 +612,8 @@ mod experiment {
             }
             if IsWindow(hwnd) == 0 || IsWindow(progman) == 0 || IsWindow(icons) == 0 {
                 return Ok(SessionEnd::DesktopLost {
-                    stable: recovery::stable(child_seen_at, started.elapsed()),
+                    stable: !timing::interrupted(previous_tick, Instant::now())
+                        && recovery::stable(child_seen_at, started.elapsed()),
                 });
             }
             if !saw_child {
