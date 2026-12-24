@@ -315,6 +315,7 @@ mod experiment {
                     "--no-input-default-bindings",
                     "--no-input-terminal",
                     "--audio=no",
+                    "--stop-screensaver=no",
                     "--loop-file=inf",
                     "--hwdec=auto-safe",
                     "--force-window=yes",

@@ -18,7 +18,7 @@ The experiments can start an external player, but a wallpaper library, verified 
 
 ## Temporary video experiment
 
-`cargo run --release --bin video-experiment -- <path-to-mpv.exe> <path-to-local-video>` runs a separate mpv process in a 400 × 250 desktop child window for eight seconds by default. It mutes audio, ignores mpv user configuration, and stops the process when the experiment ends. Install or provide mpv separately; it is not bundled. This is an experiment for the Progman desktop layout, not a finished application. A live child window does not establish that frames are visible or hardware decoding is active.
+`cargo run --release --bin video-experiment -- <path-to-mpv.exe> <path-to-local-video>` runs a separate mpv process in a 400 × 250 desktop child window for eight seconds by default. It mutes audio, ignores mpv user configuration, does not inhibit the system screensaver, and stops the process when the experiment ends. Install or provide mpv separately; it is not bundled. This is an experiment for the Progman desktop layout, not a finished application. A live child window does not establish that frames are visible or hardware decoding is active.
 
 For diagnostics, set `WALLPAPER_MPV_LOG` to a writable path before starting the video experiment. mpv writes detailed logs there, including the media path and system information. Logging is off unless this variable is set.
 
