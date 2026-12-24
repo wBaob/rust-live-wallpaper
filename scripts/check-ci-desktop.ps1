@@ -39,12 +39,21 @@ using System.Text;
 public static class WallpaperWindowProbe {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] public struct GuiThreadInfo {
+        public uint Size, Flags;
+        public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public Rect CaretRect;
+    }
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string name);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string name);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+    [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
@@ -113,6 +122,32 @@ public static class WallpaperWindowProbe {
             }
             return "top=" + top + "; bottom=" + bottom + "; before=" + before + "; afterBottom=" + afterBottom + "; afterTop=" + afterTop;
         } finally {
+            SetWindowPos(hwnd, IntPtr.Zero, 0, 0, original.Right-original.Left, original.Bottom-original.Top, 0x0016);
+        }
+    }
+    public static string CheckKeyboardScroll(IntPtr hwnd) {
+        Rect original; if (!GetWindowRect(hwnd, out original)) return "inconclusive: no window";
+        if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 500, 400, 0x0016)) return "inconclusive: resize failed";
+        try {
+            SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);
+            SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
+            IntPtr from = GetDlgItem(hwnd, 119), to = GetDlgItem(hwnd, 120);
+            uint pid; uint thread = GetWindowThreadProcessId(hwnd, out pid);
+            uint current = GetCurrentThreadId();
+            if (from == IntPtr.Zero || to == IntPtr.Zero || thread == 0 || !SetForegroundWindow(hwnd)) return "inconclusive: activation failed";
+            if (!AttachThreadInput(current, thread, true)) return "inconclusive: input attach failed";
+            try { SetFocus(from); } finally { AttachThreadInput(current, thread, false); }
+            var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+            if (!GetGUIThreadInfo(thread, ref info) || info.Focus != from) return "inconclusive: focus unavailable";
+            if (!PostMessageW(from, 0x0100, new UIntPtr(9), new IntPtr(1))) return "inconclusive: key post failed";
+            System.Threading.Thread.Sleep(750);
+            info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+            bool focused = GetGUIThreadInfo(thread, ref info) && info.Focus == to;
+            bool visible = IsControlInside(hwnd, 120);
+            return "focused=" + focused + "; visible=" + visible;
+        } finally {
+            SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);
+            SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
             SetWindowPos(hwnd, IntPtr.Zero, 0, 0, original.Right-original.Left, original.Bottom-original.Top, 0x0016);
         }
     }
@@ -369,6 +404,11 @@ try {
     $scrollResult = [WallpaperWindowProbe]::CheckScrolling($appWindow)
     Write-Output ('Control window scrolling check: ' + $scrollResult)
     if ($scrollResult -notmatch '^top=True; bottom=True;') { throw 'Controls did not reach the viewport when scrolling.' }
+    $keyboardResult = [WallpaperWindowProbe]::CheckKeyboardScroll($appWindow)
+    Write-Output ('Control window keyboard check: ' + $keyboardResult)
+    if ($keyboardResult -notlike 'inconclusive:*' -and $keyboardResult -ne 'focused=True; visible=True') {
+        throw 'Keyboard focus did not move to a visible volume field.'
+    }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 101, $mpv) -or
         -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture)) {
         throw 'Could not populate the isolated control window.'
