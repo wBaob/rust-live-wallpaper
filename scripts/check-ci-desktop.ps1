@@ -87,7 +87,7 @@ try {
     $control.Show()
     [System.Windows.Forms.Application]::DoEvents()
     $windowId = $control.Handle.ToInt64()
-    $playerArgs = @('--no-config', '--audio=no', '--loop-file=inf', '--image-display-duration=inf', '--force-window=yes', '--hwdec=auto-safe', "--wid=$windowId", '--', '"' + $fixture + '"')
+    $playerArgs = @('--no-config', '--audio=no', '--loop-file=inf', '--image-display-duration=inf', '--force-window=yes', '--hwdec=auto-safe', "--wid=$windowId", '--', ('"' + $fixture + '"'))
     $controlPlayer = Start-Process -FilePath $mpv -ArgumentList $playerArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $work 'control-out.txt') -RedirectStandardError (Join-Path $work 'control-error.txt')
     $controlSequence = ''
     for ($i = 0; $i -lt 10; $i++) {
