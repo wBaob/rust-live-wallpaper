@@ -318,7 +318,7 @@ mod ui {
     }
     unsafe fn choose_file(owner: HWND, target: HWND, exe: bool) {
         let mut buffer = vec![0u16; 32768];
-        let filter: Vec<u16> = if exe { "Executables\0*.exe\0All files\0*.*\0\0" } else { "Video and image files\0*.mp4;*.mkv;*.webm;*.mov;*.avi;*.png;*.jpg;*.jpeg\0All files\0*.*\0\0" }.encode_utf16().collect();
+        let filter: Vec<u16> = if exe { "Executables\0*.exe\0All files\0*.*\0\0" } else { "Video and image files\0*.mp4;*.mkv;*.webm;*.mov;*.avi;*.png;*.jpg;*.jpeg;*.gif\0All files\0*.*\0\0" }.encode_utf16().collect();
         let mut ofn: OPENFILENAMEW = std::mem::zeroed();
         ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
         ofn.hwndOwner = owner;
