@@ -148,6 +148,36 @@ function Get-SampledColors {
     }
 }
 
+function Get-PlaybackSample([int]$controlPid) {
+    try {
+        $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$controlPid AND Name='video-experiment.exe'")
+        if ($hosts.Count -ne 1) { return $null }
+        $players = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($hosts[0].ProcessId) AND Name='mpv.exe'")
+        if ($players.Count -ne 1) { return $null }
+        $hostProcess = Get-Process -Id $hosts[0].ProcessId -ErrorAction Stop
+        $playerProcess = Get-Process -Id $players[0].ProcessId -ErrorAction Stop
+        return @{
+            Time = [DateTime]::UtcNow
+            HostId = $hostProcess.Id
+            PlayerId = $playerProcess.Id
+            CpuSeconds = $hostProcess.CPU + $playerProcess.CPU
+            WorkingSetBytes = $hostProcess.WorkingSet64 + $playerProcess.WorkingSet64
+        }
+    } catch { return $null }
+}
+
+function Write-PlaybackSample($label, $start, $end) {
+    if ($null -eq $start -or $null -eq $end -or $start.HostId -ne $end.HostId -or $start.PlayerId -ne $end.PlayerId) {
+        Write-Output ("Playback resource sample (${label}): unavailable")
+        return
+    }
+    $seconds = ($end.Time - $start.Time).TotalSeconds
+    if ($seconds -le 0) { return }
+    $cpu = 100 * ($end.CpuSeconds - $start.CpuSeconds) / $seconds
+    $mib = $end.WorkingSetBytes / 1MB
+    Write-Output ('Playback resource sample ({0}): duration={1:F2}s; cpu={2:F2}% of one logical CPU; workingSet={3:F1} MiB' -f $label, $seconds, $cpu, $mib)
+}
+
 $baseline = Get-SampledColors
 $calibration = [System.Windows.Forms.Form]::new()
 try {
@@ -253,6 +283,8 @@ try {
         if ($i -eq 4 -or $i -eq 14) {
             $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id)" | Select-Object -ExpandProperty Name)
             Write-Output ('Control window progress: status=' + [WallpaperWindowProbe]::ControlStatus($appWindow) + '; children=' + ($children -join ',') + '; center=' + $colors.Center + '; magenta=' + $colors.Magenta + '; green=' + $colors.Green)
+            if ($i -eq 4) { $runningStart = Get-PlaybackSample $app.Id }
+            else { $runningEnd = Get-PlaybackSample $app.Id }
         }
         $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
             elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
@@ -261,6 +293,7 @@ try {
     }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 112)) { throw 'Pause button is unavailable.' }
     Start-Sleep -Seconds 2
+    $pausedStart = Get-PlaybackSample $app.Id
     $pausedFrames = ''
     for ($i = 0; $i -lt 7; $i++) {
         $colors = Get-SampledColors
@@ -270,6 +303,9 @@ try {
         $pausedFrames += $frame
         Start-Sleep -Milliseconds 350
     }
+    $pausedEnd = Get-PlaybackSample $app.Id
+    Write-PlaybackSample 'running' $runningStart $runningEnd
+    Write-PlaybackSample 'paused' $pausedStart $pausedEnd
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 112)) { throw 'Resume button is unavailable.' }
     $resumedSequence = ''
     for ($i = 0; $i -lt 12; $i++) {
