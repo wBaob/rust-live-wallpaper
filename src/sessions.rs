@@ -39,6 +39,20 @@ impl<T> Sessions<T> {
         self.entries.retain(|(old, _)| !old.same(target));
         before != self.entries.len()
     }
+    pub fn extract_if(
+        &mut self,
+        mut predicate: impl FnMut(&Target, &mut T) -> bool,
+    ) -> Vec<(Target, T)> {
+        let mut extracted = Vec::new();
+        for (target, mut value) in std::mem::take(&mut self.entries) {
+            if predicate(&target, &mut value) {
+                extracted.push((target, value));
+            } else {
+                self.entries.push((target, value));
+            }
+        }
+        extracted
+    }
     pub fn clear(&mut self) {
         self.entries.clear();
     }
@@ -71,6 +85,36 @@ mod tests {
         assert!(!s.remove(&Target::Desktop));
         assert!(s.remove(&Target::Monitor("display2".into())));
         assert_eq!(s.len(), 0);
+    }
+    #[test]
+    fn replacement_preserves_active_session_until_candidate_is_ready() {
+        let mut active = Sessions::default();
+        let mut pending = Sessions::default();
+        let target = Target::Monitor("DISPLAY1".into());
+        active.insert(target.clone(), "old");
+        pending.insert(target.clone(), ("bad", false));
+        let failed = pending.extract_if(|_, candidate| !candidate.1);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(active.entries[0].1, "old");
+        pending.insert(target.clone(), ("new", true));
+        assert_eq!(active.entries[0].1, "old");
+        let ready = pending.extract_if(|_, candidate| candidate.1);
+        for (target, (player, _)) in ready {
+            active.insert(target, player);
+        }
+        assert_eq!(active.entries[0].1, "new");
+        assert_eq!(pending.len(), 0);
+    }
+    #[test]
+    fn pending_desktop_and_monitors_cancel_conflicting_candidates() {
+        let mut pending = Sessions::default();
+        pending.insert(Target::Monitor("A".into()), 1);
+        pending.insert(Target::Monitor("B".into()), 2);
+        pending.insert(Target::Desktop, 3);
+        assert_eq!(pending.len(), 1);
+        assert!(!pending.remove(&Target::Monitor("A".into())));
+        assert!(pending.remove(&Target::Desktop));
+        assert_eq!(pending.len(), 0);
     }
     #[test]
     fn drops_removed_sessions_and_can_prune_failed_ones() {

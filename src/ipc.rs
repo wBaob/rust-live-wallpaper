@@ -77,6 +77,7 @@ pub struct PauseController {
     confirmed: Option<bool>,
     pending: Option<(u64, bool, std::time::Instant)>,
     next_id: u64,
+    file_loaded: bool,
 }
 impl PauseController {
     pub fn new(pipe: File) -> io::Result<Self> {
@@ -87,7 +88,12 @@ impl PauseController {
             confirmed: None,
             pending: None,
             next_id: 1,
+            file_loaded: false,
         })
+    }
+    #[allow(dead_code)]
+    pub fn file_loaded(&self) -> bool {
+        self.file_loaded
     }
     pub fn set_target(&mut self, target: Option<bool>) {
         if let Some(value) = target {
@@ -126,6 +132,11 @@ impl PauseController {
             let line: Vec<u8> = self.incoming.drain(..=end).collect();
             let value: serde_json::Value =
                 serde_json::from_slice(&line).map_err(io::Error::other)?;
+            match value["event"].as_str() {
+                Some("file-loaded") => self.file_loaded = true,
+                Some("start-file" | "end-file") => self.file_loaded = false,
+                _ => {}
+            }
             if let Some((id, desired, _)) = self.pending {
                 if value["request_id"].as_u64() == Some(id) {
                     if value["error"] != "success" {

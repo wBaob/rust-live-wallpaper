@@ -74,6 +74,7 @@ mod experiment {
         simulate_loss: bool,
         pause_fullscreen: bool,
         pause_on_battery: bool,
+        notify_ready: bool,
         monitor: Option<String>,
     }
     fn parse_options(
@@ -85,6 +86,7 @@ mod experiment {
             simulate_loss: false,
             pause_fullscreen: false,
             pause_on_battery: false,
+            notify_ready: false,
             monitor: None,
         };
         let mut duration_set = false;
@@ -98,6 +100,8 @@ mod experiment {
                 result.pause_fullscreen = true;
             } else if arg == "--pause-on-battery" && !result.pause_on_battery {
                 result.pause_on_battery = true;
+            } else if arg == "--notify-ready" && !result.notify_ready {
+                result.notify_ready = true;
             } else if arg == "--monitor" && result.monitor.is_none() {
                 let device = iter.next().ok_or("--monitor needs a device name")?;
                 let name = device.into_string().map_err(|_| "Invalid monitor name")?;
@@ -143,11 +147,19 @@ mod experiment {
             .map(|seconds| Instant::now() + Duration::from_secs(seconds));
         let mut simulate_loss = options.simulate_loss;
         let mut attempts = 0;
+        let mut notified = false;
         loop {
             if deadline.is_some_and(|end| Instant::now() >= end) {
                 return Err("Playback duration expired while waiting for the desktop".into());
             }
-            match session(&mpv, &video, &options, deadline, &mut simulate_loss)? {
+            match session(
+                &mpv,
+                &video,
+                &options,
+                deadline,
+                &mut simulate_loss,
+                &mut notified,
+            )? {
                 SessionEnd::Finished => return Ok(()),
                 SessionEnd::DesktopLost => {
                     attempts += 1;
@@ -171,6 +183,7 @@ mod experiment {
         options: &Options,
         deadline: Option<Instant>,
         simulate_loss: &mut bool,
+        notified: &mut bool,
     ) -> Result<SessionEnd, String> {
         unsafe {
             let progman = FindWindowW(wide("Progman").as_ptr(), ptr::null());
@@ -281,7 +294,7 @@ mod experiment {
                 None
             };
             let mut pause_controller = None;
-            if options.pause_fullscreen || options.pause_on_battery {
+            if options.pause_fullscreen || options.pause_on_battery || options.notify_ready {
                 let (server, client) = ipc::connected_pair()
                     .map_err(|e| format!("Cannot create player control pipe: {e}"))?;
                 pause_controller = Some(
@@ -295,6 +308,7 @@ mod experiment {
                 command.stdin(Stdio::null());
             }
             let child = command
+                .stdout(Stdio::null())
                 .args([
                     "--no-config",
                     "--no-osc",
@@ -327,7 +341,9 @@ mod experiment {
             } else {
                 Some(false)
             };
-            println!("Video host size: {width}x{height}; press Ctrl+C to stop.");
+            if !options.notify_ready {
+                println!("Video host size: {width}x{height}; press Ctrl+C to stop.");
+            }
             let mut msg: MSG = std::mem::zeroed();
             while deadline.is_none_or(|end| Instant::now() < end)
                 && IsWindow(hwnd) != 0
@@ -372,6 +388,15 @@ mod experiment {
                     controller
                         .poll()
                         .map_err(|e| format!("Player pause control failed: {e}"))?;
+                    if options.notify_ready && !*notified && saw_child && controller.file_loaded() {
+                        use std::io::Write;
+                        let mut stdout = std::io::stdout().lock();
+                        stdout
+                            .write_all(b"R")
+                            .and_then(|_| stdout.flush())
+                            .map_err(|e| format!("Could not report readiness: {e}"))?;
+                        *notified = true;
+                    }
                 }
                 if *simulate_loss && started.elapsed() >= Duration::from_secs(1) {
                     *simulate_loss = false;
@@ -416,6 +441,7 @@ mod experiment {
                     simulate_loss: false,
                     pause_fullscreen: false,
                     pause_on_battery: false,
+                    notify_ready: false,
                     monitor: None
                 }
             );
@@ -427,6 +453,7 @@ mod experiment {
                     simulate_loss: false,
                     pause_fullscreen: false,
                     pause_on_battery: false,
+                    notify_ready: false,
                     monitor: None
                 }
             );
@@ -456,6 +483,7 @@ mod experiment {
                 &["--desktop", "--desktop"],
                 &["--unknown"],
                 &["--pause-on-battery", "--pause-on-battery"],
+                &["--notify-ready", "--notify-ready"],
                 &["--monitor"],
                 &["--monitor", "one", "--desktop"],
             ] {

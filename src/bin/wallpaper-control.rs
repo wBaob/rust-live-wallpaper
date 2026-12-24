@@ -14,6 +14,9 @@ mod monitor_choice;
 #[path = "../monitors.rs"]
 mod monitors;
 #[cfg(windows)]
+#[path = "../ready.rs"]
+mod ready;
+#[cfg(windows)]
 #[path = "../restore.rs"]
 mod restore;
 #[cfg(windows)]
@@ -27,7 +30,7 @@ mod ui {
     use crate::{
         diagnostics,
         job::Job,
-        monitor_choice, monitors, restore,
+        monitor_choice, monitors, ready, restore,
         sessions::{Sessions, Target},
         settings,
     };
@@ -81,6 +84,40 @@ mod ui {
         errors: Option<diagnostics::Capture>,
         exited: Option<(ExitStatus, Instant)>,
     }
+    struct Pending {
+        player: Player,
+        signal: ready::Readiness,
+        started: Instant,
+        result: Option<Result<(), String>>,
+        save: Option<SaveRequest>,
+    }
+    struct SaveRequest {
+        mpv: PathBuf,
+        media: PathBuf,
+        battery: bool,
+    }
+    fn poll_exit(player: &mut Player) -> Option<String> {
+        if player.exited.is_none() {
+            match player.child.try_wait() {
+                Ok(Some(status)) => player.exited = Some((status, Instant::now())),
+                Ok(None) => return None,
+                Err(e) => return Some(format!("Could not check player: {e}")),
+            }
+        }
+        let (status, exited_at) = player.exited.as_ref()?;
+        let detail = match player.errors.as_ref().map(|capture| capture.try_finish()) {
+            Some(Ok(message)) => message,
+            Some(Err(TryRecvError::Empty)) if exited_at.elapsed() < Duration::from_secs(2) => {
+                return None
+            }
+            _ => String::new(),
+        };
+        Some(if detail.is_empty() {
+            format!("Player exited: {status}.")
+        } else {
+            format!("Player exited: {detail}")
+        })
+    }
     impl Drop for Player {
         fn drop(&mut self) {
             let _ = self.child.kill();
@@ -95,6 +132,7 @@ mod ui {
         choices: Vec<monitor_choice::Choice>,
         status: HWND,
         players: Sessions<Player>,
+        pending: Sessions<Pending>,
         reported_running: bool,
         settings_readable: bool,
         settings_warning: Option<String>,
@@ -243,6 +281,7 @@ mod ui {
             .map_or(Target::Desktop, |name| Target::Monitor(name.clone())))
     }
     fn stop_all(state: &mut State) {
+        state.pending.clear();
         state.players.clear();
     }
     fn launch_target(
@@ -250,6 +289,7 @@ mod ui {
         mpv: &std::path::Path,
         video: &std::path::Path,
         target: Target,
+        save: bool,
     ) -> Result<(), String> {
         if !mpv.is_file() {
             return Err("Choose a valid mpv executable.".into());
@@ -275,8 +315,10 @@ mod ui {
         command
             .arg(mpv)
             .arg(video)
-            .args(["--stay", "--pause-when-fullscreen"]);
-        if unsafe { SendMessageW(state.battery, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize {
+            .args(["--stay", "--pause-when-fullscreen", "--notify-ready"]);
+        let battery =
+            unsafe { SendMessageW(state.battery, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize;
+        if battery {
             command.arg("--pause-on-battery");
         }
         match &target {
@@ -290,7 +332,7 @@ mod ui {
         let child = command
             .creation_flags(0x08000000)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Could not start player: {e}"))?;
@@ -310,8 +352,27 @@ mod ui {
             diagnostics::Capture::start(stderr)
                 .map_err(|e| format!("Could not capture player errors: {e}"))?,
         );
-        state.players.insert(target, player);
-        state.reported_running = false;
+        let stdout = player
+            .child
+            .stdout
+            .take()
+            .ok_or("Could not monitor player readiness.")?;
+        let signal = ready::Readiness::start(stdout)
+            .map_err(|e| format!("Could not monitor player readiness: {e}"))?;
+        state.pending.insert(
+            target,
+            Pending {
+                player,
+                signal,
+                started: Instant::now(),
+                result: None,
+                save: save.then(|| SaveRequest {
+                    mpv: mpv.to_path_buf(),
+                    media: video.to_path_buf(),
+                    battery,
+                }),
+            },
+        );
         Ok(())
     }
     fn start(state: &mut State) -> Result<Option<String>, String> {
@@ -323,33 +384,41 @@ mod ui {
             Target::Monitor(name) => Some(name.clone()),
         };
         let mut assignments = state.assignments.clone();
-        settings::update_assignment(&mut assignments, monitor.clone(), video.clone())
+        settings::update_assignment(&mut assignments, monitor, video.clone())
             .map_err(|e| format!("Could not update assignments: {e}"))?;
-        launch_target(state, &mpv, &video, target)?;
-        state.assignments = assignments;
-        let warning = if state.settings_readable {
-            settings::location()
-                .and_then(|path| {
-                    settings::save(
-                        &path,
-                        &settings::Settings {
-                            mpv,
-                            media: video,
-                            monitor,
-                            assignments: state.assignments.clone(),
-                            pause_on_battery: unsafe {
-                                SendMessageW(state.battery, BM_GETCHECK, 0, 0)
-                            } == BST_CHECKED as isize,
-                        },
-                    )
-                })
-                .err()
-                .map(|e| format!("Settings not saved: {e}"))
-        } else {
-            Some("Saved settings could not be read; original retained.".to_string())
+        launch_target(state, &mpv, &video, target, true)?;
+        Ok(None)
+    }
+    fn save_ready(state: &mut State, target: &Target, request: SaveRequest) -> Option<String> {
+        let monitor = match target {
+            Target::Desktop => None,
+            Target::Monitor(name) => Some(name.clone()),
         };
-        state.settings_warning = warning.clone();
-        Ok(warning.map(|message| format!("Starting; {message}")))
+        let mut assignments = state.assignments.clone();
+        if let Err(e) =
+            settings::update_assignment(&mut assignments, monitor.clone(), request.media.clone())
+        {
+            return Some(format!("Settings not saved: {e}"));
+        }
+        state.assignments = assignments;
+        if !state.settings_readable {
+            return Some("Saved settings could not be read; original retained.".into());
+        }
+        settings::location()
+            .and_then(|path| {
+                settings::save(
+                    &path,
+                    &settings::Settings {
+                        mpv: request.mpv,
+                        media: request.media,
+                        monitor,
+                        assignments: state.assignments.clone(),
+                        pause_on_battery: request.battery,
+                    },
+                )
+            })
+            .err()
+            .map(|e| format!("Settings not saved: {e}"))
     }
     fn restore_saved(state: &mut State) -> String {
         if !state.settings_readable {
@@ -368,16 +437,16 @@ mod ui {
                 .monitor
                 .as_ref()
                 .map_or(Target::Desktop, |name| Target::Monitor(name.clone()));
-            launch_target(state, &mpv, &assignment.media, target)
+            launch_target(state, &mpv, &assignment.media, target, false)
         });
         state.reported_running = true;
         match report.first_error {
             Some(error) => format!(
-                "Started {} player(s); {} failed. {error}",
+                "Starting {} player(s); {} failed. {error}",
                 report.started, report.failed
             ),
             None => format!(
-                "Started {} player(s). Display not yet verified.",
+                "Starting {} player(s). Display not yet verified.",
                 report.started
             ),
         }
@@ -617,6 +686,7 @@ mod ui {
                         choices,
                         status,
                         players: Sessions::default(),
+                        pending: Sessions::default(),
                         reported_running: false,
                         settings_readable,
                         settings_warning,
@@ -674,10 +744,15 @@ mod ui {
                     STOP => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
                             let message = match selected_target(state) {
-                                Ok(target) if state.players.remove(&target) => {
-                                    "Selected wallpaper stopped.".to_string()
+                                Ok(target) => {
+                                    let stopped_pending = state.pending.remove(&target);
+                                    let stopped_player = state.players.remove(&target);
+                                    if stopped_pending || stopped_player {
+                                        "Selected wallpaper stopped.".to_string()
+                                    } else {
+                                        "No wallpaper is running for this selection.".to_string()
+                                    }
                                 }
-                                Ok(_) => "No wallpaper is running for this selection.".to_string(),
                                 Err(e) => e,
                             };
                             set_text(state.status, &message);
@@ -703,39 +778,53 @@ mod ui {
                 STATE.with(|s| {
                     if let Some(state) = s.borrow_mut().as_mut() {
                         let mut failure = None;
-                        state.players.retain_mut(|target, player| {
-                            if player.exited.is_none() {
-                                match player.child.try_wait() {
-                                    Ok(Some(status)) => {
-                                        player.exited = Some((status, Instant::now()))
+                        let completed = state.pending.extract_if(|_, pending| {
+                            if let Some(error) = poll_exit(&mut pending.player) {
+                                pending.result = Some(Err(error));
+                                return true;
+                            }
+                            if pending.player.exited.is_some() {
+                                return false;
+                            }
+                            let result = match pending.signal.try_read() {
+                                Ok(true) => Some(Ok(())),
+                                Ok(false) | Err(TryRecvError::Disconnected) => {
+                                    Some(Err("Player closed before reporting readiness.".into()))
+                                }
+                                Err(TryRecvError::Empty)
+                                    if pending.started.elapsed() >= Duration::from_secs(20) =>
+                                {
+                                    Some(Err(
+                                        "Player did not become ready within 20 seconds.".into()
+                                    ))
+                                }
+                                Err(TryRecvError::Empty) => None,
+                            };
+                            pending.result = result;
+                            pending.result.is_some()
+                        });
+                        for (target, mut pending) in completed {
+                            match pending.result.take().expect("completion recorded") {
+                                Ok(()) => {
+                                    if let Some(request) = pending.save.take() {
+                                        state.settings_warning =
+                                            save_ready(state, &target, request);
                                     }
-                                    Ok(None) => return true,
-                                    Err(e) => {
-                                        failure = Some(format!(
-                                            "Could not check player for {target:?}: {e}"
-                                        ));
-                                        return true;
-                                    }
+                                    state.players.insert(target, pending.player);
+                                    state.reported_running = false;
+                                }
+                                Err(error) => {
+                                    failure = Some(format!("Player for {target:?}: {error}"))
                                 }
                             }
-                            let (status, exited_at) =
-                                player.exited.as_ref().expect("exit recorded");
-                            let detail =
-                                match player.errors.as_ref().map(|capture| capture.try_finish()) {
-                                    Some(Ok(message)) => message,
-                                    Some(Err(TryRecvError::Empty))
-                                        if exited_at.elapsed() < Duration::from_secs(2) =>
-                                    {
-                                        return true
-                                    }
-                                    _ => String::new(),
-                                };
-                            failure = Some(if detail.is_empty() {
-                                format!("Player for {target:?} exited: {status}.")
+                        }
+                        state.players.retain_mut(|target, player| {
+                            if let Some(error) = poll_exit(player) {
+                                failure = Some(format!("Player for {target:?}: {error}"));
+                                false
                             } else {
-                                format!("Player for {target:?} exited: {detail}")
-                            });
-                            false
+                                true
+                            }
                         });
                         if let Some(error) = failure {
                             set_text(state.status, &error);

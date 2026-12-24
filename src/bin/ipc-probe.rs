@@ -43,11 +43,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .stdin(Stdio::from(server))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    let expect_media = media.is_some();
     if let Some(media) = media {
         command.arg("--").arg(media);
     }
     let child = command.spawn()?;
     let mut player = Player(child);
+    if expect_media {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !controller.file_loaded() {
+            controller.poll()?;
+            if player.0.try_wait()?.is_some() {
+                return Err("mpv exited before loading media".into());
+            }
+            if Instant::now() >= deadline {
+                return Err("Timed out waiting for media to load".into());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        println!("mpv reported file-loaded");
+    }
     for value in [true, false, true, false] {
         controller.set_target(Some(value));
         let deadline = Instant::now() + Duration::from_secs(5);
