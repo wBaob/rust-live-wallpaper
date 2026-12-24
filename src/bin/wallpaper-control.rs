@@ -181,6 +181,7 @@ mod ui {
         reported_running: bool,
         settings_readable: bool,
         settings_warning: Option<String>,
+        playback_status: restore::PlaybackStatus,
         assignments: Vec<settings::Assignment>,
     }
     thread_local! {
@@ -446,6 +447,7 @@ mod ui {
     fn stop_all(state: &mut State) {
         state.pending.clear();
         state.players.clear();
+        state.playback_status.clear();
     }
     fn launch_target(
         state: &mut State,
@@ -758,8 +760,11 @@ mod ui {
         }
     }
     fn restore_saved(state: &mut State) -> String {
+        state.playback_status.clear();
         if !state.settings_readable {
-            return "Saved settings are unavailable; nothing restored.".into();
+            let error = "Saved settings are unavailable; nothing restored.".to_string();
+            state.playback_status.warn(error.clone());
+            return error;
         }
         let assignments = state.assignments.clone();
         if assignments.is_empty() {
@@ -767,10 +772,16 @@ mod ui {
         }
         let mpv = match paths::absolute_input(&PathBuf::from(unsafe { text(state.mpv) })) {
             Ok(path) => path,
-            Err(error) => return format!("Could not resolve mpv path: {error}"),
+            Err(error) => {
+                let error = format!("Could not resolve mpv path: {error}");
+                state.playback_status.warn(error.clone());
+                return error;
+            }
         };
         if !mpv.is_file() {
-            return "Choose a valid mpv executable before restoring.".into();
+            let error = "Choose a valid mpv executable before restoring.".to_string();
+            state.playback_status.warn(error.clone());
+            return error;
         }
         let report = restore::restore_each(&assignments, |assignment| {
             let target = assignment
@@ -788,10 +799,11 @@ mod ui {
         });
         state.reported_running = true;
         match report.first_error {
-            Some(error) => format!(
-                "Starting {} player(s); {} failed. {error}",
-                report.started, report.failed
-            ),
+            Some(error) => {
+                let warning = format!("{} restore(s) failed. {error}", report.failed);
+                state.playback_status.warn(warning.clone());
+                format!("Starting {} player(s). {warning}", report.started)
+            }
             None => format!(
                 "Starting {} player(s). Display not yet verified.",
                 report.started
@@ -1254,6 +1266,7 @@ mod ui {
                         reported_running: false,
                         settings_readable,
                         settings_warning,
+                        playback_status: restore::PlaybackStatus::default(),
                         assignments: saved_assignments,
                     })
                 });
@@ -1392,16 +1405,21 @@ mod ui {
                     }),
                     START => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
+                            state.playback_status.clear();
                             let message = match start(state) {
                                 Ok(None) => "Starting wallpaper...".to_string(),
                                 Ok(Some(warning)) => warning,
-                                Err(e) => e,
+                                Err(e) => {
+                                    state.playback_status.warn(e.clone());
+                                    e
+                                }
                             };
                             set_text(state.status, &message);
                         }
                     }),
                     STOP => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
+                            state.playback_status.clear();
                             let message = match selected_target(state) {
                                 Ok(target) => {
                                     let stopped_pending = state.pending.remove(&target);
@@ -1502,18 +1520,13 @@ mod ui {
                             }
                         });
                         if let Some(error) = failure {
+                            state.playback_status.warn(error.clone());
                             set_text(state.status, &error);
                         } else if state.players.len() > 0 && !state.reported_running {
                             state.reported_running = true;
-                            let message = match &state.settings_warning {
-                                Some(warning) => {
-                                    format!("{} player(s) running. {warning}", state.players.len())
-                                }
-                                None => format!(
-                                    "{} player(s) running. Display not yet verified.",
-                                    state.players.len()
-                                ),
-                            };
+                            let message = state
+                                .playback_status
+                                .running(state.players.len(), state.settings_warning.as_deref());
                             set_text(state.status, &message);
                         }
                     }
