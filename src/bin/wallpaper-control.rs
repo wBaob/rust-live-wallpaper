@@ -37,6 +37,9 @@ mod settings;
 #[path = "../single_instance.rs"]
 mod single_instance;
 #[cfg(windows)]
+#[path = "../startup.rs"]
+mod startup;
+#[cfg(windows)]
 mod ui {
     use crate::{
         diagnostics,
@@ -44,7 +47,7 @@ mod ui {
         job::Job,
         manual, monitor_choice, monitors, ready, restore,
         sessions::{Sessions, Target},
-        settings, single_instance,
+        settings, single_instance, startup,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -69,6 +72,7 @@ mod ui {
                 OFN_PATHMUSTEXIST, OPENFILENAMEW,
             },
             Controls::BST_CHECKED,
+            Input::KeyboardAndMouse::EnableWindow,
             Shell::{
                 Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
                 NOTIFYICONDATAW,
@@ -89,6 +93,7 @@ mod ui {
     const FIT: usize = 111;
     const PAUSE_ALL: usize = 112;
     const AUTO_RESTORE: usize = 113;
+    const START_WITH_WINDOWS: usize = 114;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -155,6 +160,8 @@ mod ui {
         pause_button: HWND,
         restore_checkbox: HWND,
         restore_on_launch: bool,
+        startup_checkbox: HWND,
+        startup_enabled: bool,
         manually_paused: bool,
         choices: Vec<monitor_choice::Choice>,
         status: HWND,
@@ -634,6 +641,31 @@ mod ui {
             }
         }
     }
+    fn set_windows_startup(state: &mut State, enabled: bool) -> String {
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(error) => return format!("Could not locate application: {error}"),
+        };
+        match startup::set(&exe, enabled) {
+            Ok(()) => {
+                state.startup_enabled = enabled;
+                if enabled {
+                    "App registered for sign-in. Enable restore on launch to start wallpapers."
+                        .into()
+                } else {
+                    "Windows startup is off.".into()
+                }
+            }
+            Err(error) => {
+                if matches!(startup::status(&exe), Ok(startup::Status::Conflict)) {
+                    unsafe {
+                        EnableWindow(state.startup_checkbox, 0);
+                    }
+                }
+                format!("Could not change Windows startup: {error}")
+            }
+        }
+    }
     fn restore_saved(state: &mut State) -> String {
         if !state.settings_readable {
             return "Saved settings are unavailable; nothing restored.".into();
@@ -872,13 +904,24 @@ mod ui {
                     24,
                     AUTO_RESTORE,
                 );
+                let startup_checkbox = control(
+                    hwnd,
+                    "BUTTON",
+                    "Start app with Windows (current user)",
+                    WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                    18,
+                    407,
+                    430,
+                    24,
+                    START_WITH_WINDOWS,
+                );
                 let status = control(
                     hwnd,
                     "STATIC",
                     "Choose mpv and a wallpaper file to begin.",
                     0,
                     18,
-                    415,
+                    450,
                     540,
                     50,
                     0,
@@ -888,6 +931,7 @@ mod ui {
                     || fit.is_null()
                     || pause_button.is_null()
                     || restore_checkbox.is_null()
+                    || startup_checkbox.is_null()
                 {
                     return -1;
                 }
@@ -896,6 +940,42 @@ mod ui {
                         return -1;
                     }
                 }
+                let (startup_enabled, startup_warning) = match std::env::current_exe()
+                    .map_err(|error| error.to_string())
+                    .and_then(|exe| startup::status(&exe).map_err(|error| error.to_string()))
+                {
+                    Ok(startup::Status::Enabled) => (true, None),
+                    Ok(startup::Status::Disabled) => (false, None),
+                    Ok(startup::Status::Conflict) => {
+                        set_text(startup_checkbox, "Start with Windows (entry in use)");
+                        EnableWindow(startup_checkbox, 0);
+                        (
+                            false,
+                            Some(
+                                "Windows startup entry belongs to another installation."
+                                    .to_string(),
+                            ),
+                        )
+                    }
+                    Err(error) => {
+                        set_text(startup_checkbox, "Start with Windows (unavailable)");
+                        EnableWindow(startup_checkbox, 0);
+                        (
+                            false,
+                            Some(format!("Could not read Windows startup: {error}")),
+                        )
+                    }
+                };
+                SendMessageW(
+                    startup_checkbox,
+                    BM_SETCHECK,
+                    if startup_enabled {
+                        BST_CHECKED as usize
+                    } else {
+                        0
+                    },
+                    0,
+                );
                 let mut restore_on_launch = false;
                 let mut saved_monitor = None;
                 let mut saved_assignments = Vec::new();
@@ -943,6 +1023,11 @@ mod ui {
                         let warning = format!("Could not load saved paths: {e}");
                         set_text(status, &warning);
                         settings_warning = Some(warning);
+                    }
+                }
+                if settings_warning.is_none() {
+                    if let Some(warning) = startup_warning {
+                        set_text(status, &warning);
                     }
                 }
                 let devices = match monitors::enumerate() {
@@ -998,6 +1083,8 @@ mod ui {
                         pause_button,
                         restore_checkbox,
                         restore_on_launch,
+                        startup_checkbox,
+                        startup_enabled,
                         manually_paused: false,
                         choices,
                         status,
@@ -1058,6 +1145,27 @@ mod ui {
                         if !target.is_null() {
                             choose_file(hwnd, target, id == MPV_BROWSE);
                         }
+                    }
+                    START_WITH_WINDOWS if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow_mut().as_mut() {
+                                let enabled =
+                                    SendMessageW(state.startup_checkbox, BM_GETCHECK, 0, 0)
+                                        == BST_CHECKED as isize;
+                                let message = set_windows_startup(state, enabled);
+                                SendMessageW(
+                                    state.startup_checkbox,
+                                    BM_SETCHECK,
+                                    if state.startup_enabled {
+                                        BST_CHECKED as usize
+                                    } else {
+                                        0
+                                    },
+                                    0,
+                                );
+                                set_text(state.status, &message);
+                            }
+                        });
                     }
                     AUTO_RESTORE if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
                         STATE.with(|s| {
@@ -1244,9 +1352,14 @@ mod ui {
         }
     }
     pub fn run() -> Result<(), String> {
+        let background =
+            startup::parse_background(std::env::args_os().skip(1)).map_err(str::to_string)?;
         let guard = single_instance::Guard::acquire(INSTANCE_NAME)
             .map_err(|e| format!("Could not check for another instance: {e}"))?;
         let Some(_guard) = guard else {
+            if background {
+                return Ok(());
+            }
             unsafe {
                 let mut existing = ptr::null_mut();
                 for _ in 0..10 {
@@ -1299,11 +1412,15 @@ mod ui {
                 0,
                 name.as_ptr(),
                 wide("Rust Live Wallpaper — experimental").as_ptr(),
-                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
+                WS_OVERLAPPED
+                    | WS_CAPTION
+                    | WS_SYSMENU
+                    | WS_MINIMIZEBOX
+                    | if background { 0 } else { WS_VISIBLE },
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 590,
-                535,
+                570,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,
@@ -1318,6 +1435,9 @@ mod ui {
             let tray = taskbar_message != 0 && add_tray(hwnd);
             TRAY_AVAILABLE.with(|flag| flag.set(tray));
             if !tray {
+                if background {
+                    ShowWindow(hwnd, SW_SHOW);
+                }
                 STATE.with(|s| {
                     if let Some(state) = s.borrow().as_ref() {
                         set_text(

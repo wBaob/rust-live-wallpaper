@@ -99,3 +99,9 @@ The control application holds a session-local marker while running. A second lau
 ## Restore on app launch
 
 Enable **Restore saved on app launch** to attempt saved assignments when the control application opens. It is off by default and does not configure Windows startup. The choice is written immediately while preserving saved assignments; unreadable settings are left intact. Missing files or disconnected monitors do not prevent the other restoration attempts. This option and the control window have not yet been tested interactively.
+
+## Start with Windows
+
+**Start app with Windows (current user)** is off unless the current user enables it. It registers the current executable with `--background` in the current user's Windows Run key. Background launch keeps the control window hidden when the tray is available; if the tray cannot be created, the window is shown. To start saved wallpapers at sign-in, enable both this option and **Restore saved on app launch**. Windows can delay or disable a registered startup entry; the checkbox reflects the Run entry only.
+
+The application does not intentionally replace or remove an entry with its name that points to a different command. If the application folder moves, the old startup entry can remain and the checkbox may become unavailable; manage the old entry in Windows before registering the new location. Concurrent changes by another program are not coordinated. Registry behaviour is tested under an isolated temporary key; real sign-in, the control window and tray behaviour are not yet verified.

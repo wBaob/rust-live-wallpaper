@@ -17,8 +17,9 @@ available until you have checked it on your system.
    notification area when available. Use the tray menu to reopen or exit.
    If the tray cannot be created, closing exits and stops playback.
 6. Use Restore saved to restart assignments. Optionally select Restore saved on
-   app launch to try them when the application opens. The option does not add
-   the application to Windows startup.
+   app launch to try them when the application opens. Separately select Start
+   app with Windows to register the app for this user's Windows sign-in. Both
+   options are needed to restore wallpapers after sign-in.
 
 Paths and assignments are stored in
 %LOCALAPPDATA%\RustLiveWallpaper\settings.json. If the application cannot read
