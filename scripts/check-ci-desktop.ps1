@@ -31,6 +31,7 @@ $mpv = $players[0].FullName
 $gif = 'R0lGODlhQABAAIEAAPAQwAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwAAAAAQABAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAAh+QQBMgABACwAAAAAQABAAIEQ4FAAAAAAAAAAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAA7'
 [System.IO.File]::WriteAllBytes($fixture, [Convert]::FromBase64String($gif))
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
 
 function Get-SampledColors {
     $bitmap = [System.Drawing.Bitmap]::new(400, 250)
@@ -54,6 +55,26 @@ function Get-SampledColors {
 }
 
 $baseline = Get-SampledColors
+$calibration = [System.Windows.Forms.Form]::new()
+try {
+    $calibration.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+    $calibration.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+    $calibration.Location = [System.Drawing.Point]::new(0, 0)
+    $calibration.ClientSize = [System.Drawing.Size]::new(400, 250)
+    $calibration.BackColor = [System.Drawing.Color]::FromArgb(240, 16, 192)
+    $calibration.TopMost = $true
+    $calibration.Show()
+    [System.Windows.Forms.Application]::DoEvents()
+    Start-Sleep -Milliseconds 500
+    $controlColors = Get-SampledColors
+    $captureWorks = $controlColors.Magenta -gt ($baseline.Magenta + 100)
+    Write-Output ("Capture calibration: baseline=" + $baseline.Magenta + '; control=' + $controlColors.Magenta + '; works=' + $captureWorks)
+} finally {
+    $calibration.Close()
+    $calibration.Dispose()
+    [System.Windows.Forms.Application]::DoEvents()
+}
+Start-Sleep -Milliseconds 500
 $hostExe = (Resolve-Path -LiteralPath './target/release/video-experiment.exe').Path
 $arguments = @('"' + $mpv + '"', '"' + $fixture + '"', '--seconds', '18', '--notify-ready', '--fit', 'fill')
 $process = Start-Process -FilePath $hostExe -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
@@ -80,6 +101,8 @@ try {
         Write-Output ("INCONCLUSIVE: host exit=" + $process.ExitCode + '; output=' + $output + '; error=' + $errorOutput)
     } elseif ($sequence -match 'MGM|GMG') {
         Write-Output ("OBSERVED: alternating synthetic frame colors on isolated desktop; sequence=" + $sequence)
+    } elseif (-not $captureWorks) {
+        Write-Output 'INCONCLUSIVE: the capture did not detect the independent calibration window.'
     } else {
         Write-Output ("INCONCLUSIVE: ready host but alternating colors not established; sequence=" + $sequence)
     }
