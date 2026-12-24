@@ -81,3 +81,9 @@ In PowerShell 7 on Windows with Rust, Cargo, the matching target toolchain, and 
 ```
 
 For a GNU toolchain, use `x86_64-pc-windows-gnu`. The script builds the control and video host, packages them with startup instructions and Rust dependency notices, and verifies each ZIP entry against its source. It refuses to overwrite an existing archive and checks executables for common local build paths. Path remapping is best effort; inspect artifacts before sharing. The archive does not include mpv, and its binaries and UI have not been validated on another computer. Toolchain and redistribution licensing must be reviewed before publication.
+
+## Headless playback benchmark
+
+`cargo run --release --bin playback-benchmark -- <path-to-mpv.exe> <path-to-video> [seconds-per-phase]` measures the mpv process while playing and paused. Each phase defaults to five seconds; the optional duration is 2–30 seconds. The benchmark disables audio, uses a null video output and software decoding, and reports CPU as a percentage of one core plus the maximum working set and private commit sampled every 200 ms. The reported memory maxima are sample maxima, not OS lifetime peaks.
+
+This diagnostic excludes desktop rendering, GPU use, the wallpaper host, and the control window; it is not a measure of total application load. Results vary with the input, machine, system activity and playback state. A separate `playback-check` verifies that media position pauses and resumes.
