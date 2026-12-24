@@ -36,8 +36,8 @@ mod experiment {
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW,
             GetClientRect, GetParent, GetWindow, IsWindow, PeekMessageW, SetWindowPos,
-            TranslateMessage, GW_HWNDPREV, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-            WS_CHILD, WS_DISABLED, WS_EX_TRANSPARENT,
+            TranslateMessage, GW_HWNDPREV, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER,
+            SWP_SHOWWINDOW, WS_CHILD, WS_DISABLED, WS_EX_TRANSPARENT,
         },
     };
 
@@ -191,6 +191,62 @@ mod experiment {
         Finished,
         DesktopLost,
     }
+    fn current_placement(
+        progman: HWND,
+        options: &Options,
+    ) -> Result<(monitors::Bounds, Option<fullscreen::Rectangle>), String> {
+        if options.monitor.is_none() && !options.desktop {
+            return Ok((
+                monitors::Bounds {
+                    x: 0,
+                    y: 0,
+                    width: 400,
+                    height: 250,
+                },
+                None,
+            ));
+        }
+        let mut client = RECT::default();
+        if unsafe { GetClientRect(progman, &mut client) } == 0 {
+            return Err(format!(
+                "GetClientRect: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if let Some(name) = &options.monitor {
+            let display = monitors::enumerate()
+                .map_err(|e| format!("Monitor enumeration: {e}"))?
+                .into_iter()
+                .find(|m| m.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| format!("Monitor not found: {name}"))?;
+            let bounds = monitors::relative_to(progman, display.rect)
+                .map_err(|e| format!("Monitor coordinates: {e}"))?;
+            if !monitors::inside_parent(bounds, client) {
+                return Err("Selected monitor is outside the desktop host bounds".into());
+            }
+            Ok((bounds, Some(fullscreen::Rectangle::from(display.rect))))
+        } else {
+            let width = client
+                .right
+                .checked_sub(client.left)
+                .filter(|value| *value > 0)
+                .ok_or("Desktop has an invalid width")?;
+            let height = client
+                .bottom
+                .checked_sub(client.top)
+                .filter(|value| *value > 0)
+                .ok_or("Desktop has an invalid height")?;
+            Ok((
+                monitors::Bounds {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                },
+                None,
+            ))
+        }
+    }
     fn session(
         mpv: &std::path::Path,
         video: &std::path::Path,
@@ -213,48 +269,13 @@ mod experiment {
             if icons.is_null() {
                 return Ok(SessionEnd::DesktopLost);
             }
-            let mut target_monitor = None;
-            let (x, y, width, height) = if let Some(name) = &options.monitor {
-                let display = monitors::enumerate()
-                    .map_err(|e| format!("Monitor enumeration: {e}"))?
-                    .into_iter()
-                    .find(|m| m.name.eq_ignore_ascii_case(name))
-                    .ok_or_else(|| format!("Monitor not found: {name}"))?;
-                target_monitor = Some(fullscreen::Rectangle::from(display.rect));
-                let bounds = monitors::relative_to(progman, display.rect)
-                    .map_err(|e| format!("Monitor coordinates: {e}"))?;
-                let mut client = RECT::default();
-                if GetClientRect(progman, &mut client) == 0 {
-                    return Err(format!(
-                        "GetClientRect: {}",
-                        std::io::Error::last_os_error()
-                    ));
-                }
-                if bounds.x < client.left
-                    || bounds.y < client.top
-                    || i64::from(bounds.x) + i64::from(bounds.width) > i64::from(client.right)
-                    || i64::from(bounds.y) + i64::from(bounds.height) > i64::from(client.bottom)
-                {
-                    return Err("Selected monitor is outside the desktop host bounds".into());
-                }
-                (bounds.x, bounds.y, bounds.width, bounds.height)
-            } else if options.desktop {
-                let mut rect = RECT::default();
-                if GetClientRect(progman, &mut rect) == 0 {
-                    return Err(format!(
-                        "GetClientRect: {}",
-                        std::io::Error::last_os_error()
-                    ));
-                }
-                let w = rect.right - rect.left;
-                let h = rect.bottom - rect.top;
-                if w <= 0 || h <= 0 {
-                    return Err("Desktop has an invalid size".into());
-                }
-                (0, 0, w, h)
-            } else {
-                (0, 0, 400, 250)
-            };
+            let (mut placement, mut target_monitor) = current_placement(progman, options)?;
+            let monitors::Bounds {
+                x,
+                y,
+                width,
+                height,
+            } = placement;
             let hwnd = CreateWindowExW(
                 WS_EX_TRANSPARENT,
                 wide("STATIC").as_ptr(),
@@ -354,6 +375,8 @@ mod experiment {
             let started = Instant::now();
             let mut last_foreground_check = None;
             let mut last_power_check = None;
+            let mut last_display_check = Instant::now();
+            let mut display_retry = monitors::DisplayRetry::default();
             let mut foreground_reason = if options.pause_fullscreen {
                 None
             } else {
@@ -377,7 +400,9 @@ mod experiment {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
-                if !FindWindowExW(hwnd, ptr::null_mut(), ptr::null(), ptr::null()).is_null() {
+                if !saw_child
+                    && !FindWindowExW(hwnd, ptr::null_mut(), ptr::null(), ptr::null()).is_null()
+                {
                     saw_child = true;
                 }
                 if let Some(status) = player.0.try_wait().map_err(|e| format!("mpv wait: {e}"))? {
@@ -385,6 +410,40 @@ mod experiment {
                         return Ok(SessionEnd::DesktopLost);
                     }
                     return Err(format!("mpv exited early: {status}"));
+                }
+                if (options.desktop || options.monitor.is_some())
+                    && last_display_check.elapsed() >= Duration::from_secs(2)
+                {
+                    last_display_check = Instant::now();
+                    match current_placement(progman, options) {
+                        Ok((next, next_monitor)) => {
+                            display_retry.observe(true, started.elapsed());
+                            if next != placement {
+                                if SetWindowPos(
+                                    hwnd,
+                                    ptr::null_mut(),
+                                    next.x,
+                                    next.y,
+                                    next.width,
+                                    next.height,
+                                    SWP_NOACTIVATE | SWP_NOZORDER,
+                                ) == 0
+                                {
+                                    return Err(format!(
+                                        "Could not resize wallpaper: {}",
+                                        std::io::Error::last_os_error()
+                                    ));
+                                }
+                                placement = next;
+                            }
+                            target_monitor = next_monitor;
+                        }
+                        Err(error) => {
+                            if display_retry.observe(false, started.elapsed()) {
+                                return Err(format!("Display did not become available: {error}"));
+                            }
+                        }
+                    }
                 }
                 if let Some(controller) = pause_controller.as_mut() {
                     if options.pause_fullscreen

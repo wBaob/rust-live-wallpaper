@@ -58,13 +58,37 @@ pub fn enumerate() -> io::Result<Vec<Monitor>> {
     }
     Ok(state.monitors)
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
     pub x: i32,
     pub y: i32,
     pub width: i32,
     pub height: i32,
 }
+#[derive(Default)]
+pub struct DisplayRetry {
+    unavailable_since: Option<std::time::Duration>,
+}
+impl DisplayRetry {
+    pub fn observe(&mut self, available: bool, now: std::time::Duration) -> bool {
+        if available {
+            self.unavailable_since = None;
+            return false;
+        }
+        let since = *self.unavailable_since.get_or_insert(now);
+        now.saturating_sub(since) >= std::time::Duration::from_secs(10)
+    }
+}
+
+pub fn inside_parent(bounds: Bounds, parent: RECT) -> bool {
+    bounds.width > 0
+        && bounds.height > 0
+        && bounds.x >= parent.left
+        && bounds.y >= parent.top
+        && i64::from(bounds.x) + i64::from(bounds.width) <= i64::from(parent.right)
+        && i64::from(bounds.y) + i64::from(bounds.height) <= i64::from(parent.bottom)
+}
+
 fn points_to_bounds(a: POINT, b: POINT) -> io::Result<Bounds> {
     let width =
         b.x.checked_sub(a.x)
@@ -100,6 +124,63 @@ pub fn relative_to(parent: HWND, rect: RECT) -> io::Result<Bounds> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn display_retry_waits_for_stability_and_resets_after_recovery() {
+        use std::time::Duration;
+        let mut retry = DisplayRetry::default();
+        assert!(!retry.observe(false, Duration::from_secs(2)));
+        assert!(!retry.observe(false, Duration::from_secs(11)));
+        assert!(!retry.observe(true, Duration::from_secs(12)));
+        assert!(!retry.observe(false, Duration::from_secs(13)));
+        assert!(!retry.observe(false, Duration::from_secs(22)));
+        assert!(retry.observe(false, Duration::from_secs(23)));
+        assert!(!retry.observe(true, Duration::from_secs(24)));
+    }
+    #[test]
+    fn placement_rejects_disconnected_or_out_of_bounds_geometry() {
+        let parent = RECT {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+        };
+        assert!(inside_parent(
+            Bounds {
+                x: 1920,
+                y: 0,
+                width: 1920,
+                height: 1080
+            },
+            parent
+        ));
+        assert!(!inside_parent(
+            Bounds {
+                x: -1,
+                y: 0,
+                width: 1920,
+                height: 1080
+            },
+            parent
+        ));
+        assert!(!inside_parent(
+            Bounds {
+                x: i32::MAX,
+                y: 0,
+                width: i32::MAX,
+                height: 1
+            },
+            parent
+        ));
+        assert!(!inside_parent(
+            Bounds {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 1080
+            },
+            parent
+        ));
+    }
     #[test]
     fn bounds_support_negative_origins_and_reject_invalid_dimensions() {
         assert_eq!(

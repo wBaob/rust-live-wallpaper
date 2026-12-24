@@ -44,7 +44,7 @@ To verify pause and resume against actual media without showing a window, run `c
 
 ## Monitor experiment
 
-`cargo run --release --bin monitor-probe` lists monitor device names and bounds without changing display settings. To target one listed display, pass `--monitor <device-name>` to `video-experiment` instead of `--desktop`. The host rejects a monitor outside its parent window bounds. The command-line host targets one monitor per process. The control window can start a separate process for each monitor, but this has not been validated with multiple displays or mixed-DPI layouts, and monitor changes are not handled dynamically. A full-screen foreground window requests a pause for players on covered monitors; a player spanning the entire desktop pauses when the foreground window covers the monitor on which Windows detects it.
+`cargo run --release --bin monitor-probe` lists monitor device names and bounds without changing display settings. To target one listed display, pass `--monitor <device-name>` to `video-experiment` instead of `--desktop`. The host rejects a monitor outside its parent window bounds. The command-line host targets one monitor per process. The control window can start a separate process for each monitor, but this has not been validated with multiple displays or mixed-DPI layouts, and real monitor changes have not been tested. A full-screen foreground window requests a pause for players on covered monitors; a player spanning the entire desktop pauses when the foreground window covers the monitor on which Windows detects it.
 
 ## Session lock handling
 
@@ -65,3 +65,9 @@ The control window keeps existing sessions and saved assignments while a replace
 Choose **Fit (whole video)** to preserve the entire image, **Fill (crop edges)** to fill the target while preserving aspect ratio, or **Stretch** to fill it without preserving aspect ratio. The choice applies on the next start and is saved per monitor with its media assignment. Older settings use Fit. The command-line host accepts `--fit fit`, `--fit fill`, or `--fit stretch`. These options have been checked with mpv without a window; their appearance in the desktop host remains unverified.
 
 Still image files are kept open instead of being reloaded on a timer. A headless mpv check confirmed that a PNG stayed open for seven seconds with one load event. Desktop display and resource use for still images have not been measured.
+
+## Display changes
+
+The host checks desktop or selected-monitor placement every two seconds and attempts to resize its wallpaper window if the geometry changes. If the selected display or usable bounds remain unavailable for ten seconds, it exits with an error; the saved assignment remains and can be restored manually. The control window refreshes its monitor list after a Windows display-change notification and keeps an unavailable selected monitor in the list. Device names may be reassigned by Windows. Monitor connection changes, resizing, mixed DPI, and reconnection have not yet been tested on actual multiple displays.
+
+`cargo run --release --bin monitor-probe -- --benchmark` measures 1,000 read-only monitor enumerations and prints the mean and maximum elapsed time. It does not measure desktop rendering, GPU load, or complete per-player overhead.

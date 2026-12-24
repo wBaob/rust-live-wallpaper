@@ -50,6 +50,15 @@ pub fn choices(devices: &[(String, bool)], saved: Option<&str>) -> (Vec<Choice>,
 mod tests {
     use super::*;
     #[test]
+    fn reconnecting_a_selected_monitor_restores_the_same_choice() {
+        let (disconnected, index) = choices(&[("A".into(), true)], Some("B"));
+        assert!(!disconnected[index].available);
+        let selected = disconnected[index].device.as_deref();
+        let (reconnected, index) = choices(&[("A".into(), true), ("b".into(), false)], selected);
+        assert!(reconnected[index].available);
+        assert_eq!(reconnected[index].device.as_deref(), Some("b"));
+    }
+    #[test]
     fn restores_known_and_preserves_unavailable_monitor() {
         let displays = vec![("DISPLAY1".into(), true), ("DISPLAY2".into(), false)];
         let (a, i) = choices(&displays, Some("display2"));

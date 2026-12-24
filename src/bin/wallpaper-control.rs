@@ -150,6 +150,7 @@ mod ui {
         static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
         static TRAY_AVAILABLE: Cell<bool> = const { Cell::new(false) };
         static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+        static DISPLAY_REFRESH_PENDING: Cell<bool> = const { Cell::new(false) };
     }
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
@@ -287,6 +288,65 @@ mod ui {
             .device
             .as_ref()
             .map_or(Target::Desktop, |name| Target::Monitor(name.clone())))
+    }
+    fn refresh_monitors() -> Result<(), String> {
+        let (combo, status, selected, was_available) = STATE.with(|slot| {
+            let state = slot
+                .try_borrow()
+                .map_err(|_| "Controls are busy".to_string())?;
+            let state = state.as_ref().ok_or("Controls are not ready")?;
+            let index = unsafe { SendMessageW(state.monitor, CB_GETCURSEL, 0, 0) };
+            let choice = usize::try_from(index)
+                .ok()
+                .and_then(|i| state.choices.get(i));
+            let selected = choice.and_then(|choice| choice.device.clone());
+            let was_available = choice.is_none_or(|choice| choice.available);
+            Ok::<_, String>((state.monitor, state.status, selected, was_available))
+        })?;
+        let devices = monitors::enumerate()
+            .map_err(|e| format!("Could not refresh monitors: {e}"))?
+            .into_iter()
+            .map(|monitor| (monitor.name, monitor.primary))
+            .collect::<Vec<_>>();
+        let (choices, selected_index) = monitor_choice::choices(&devices, selected.as_deref());
+        unsafe {
+            SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+            for choice in &choices {
+                if SendMessageW(
+                    combo,
+                    CB_ADDSTRING,
+                    0,
+                    wide(&choice.label).as_ptr() as LPARAM,
+                ) < 0
+                {
+                    return Err("Could not update monitor list.".into());
+                }
+            }
+            if SendMessageW(combo, CB_SETCURSEL, selected_index, 0) < 0 {
+                return Err("Could not select monitor.".into());
+            }
+        }
+        let available = choices[selected_index].available;
+        STATE.with(|slot| {
+            let mut state = slot
+                .try_borrow_mut()
+                .map_err(|_| "Controls are busy".to_string())?;
+            state.as_mut().ok_or("Controls are not ready")?.choices = choices;
+            Ok::<_, String>(())
+        })?;
+        if !available {
+            unsafe {
+                set_text(
+                    status,
+                    "Selected monitor is unavailable. Reconnect it or choose another monitor.",
+                );
+            }
+        } else if !was_available {
+            unsafe {
+                set_text(status, "Selected monitor is available.");
+            }
+        }
+        Ok(())
     }
     fn stop_all(state: &mut State) {
         state.pending.clear();
@@ -845,7 +905,23 @@ mod ui {
                 }
                 0
             }
+            WM_DISPLAYCHANGE => {
+                DISPLAY_REFRESH_PENDING.with(|pending| pending.set(true));
+                0
+            }
             WM_TIMER => {
+                if DISPLAY_REFRESH_PENDING.with(Cell::get) {
+                    match refresh_monitors() {
+                        Ok(()) => DISPLAY_REFRESH_PENDING.with(|pending| pending.set(false)),
+                        Err(error) => STATE.with(|slot| {
+                            if let Ok(state) = slot.try_borrow() {
+                                if let Some(state) = state.as_ref() {
+                                    set_text(state.status, &error);
+                                }
+                            }
+                        }),
+                    }
+                }
                 STATE.with(|s| {
                     if let Some(state) = s.borrow_mut().as_mut() {
                         let mut failure = None;
