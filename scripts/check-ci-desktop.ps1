@@ -106,7 +106,8 @@ try {
     if ($controlPlayer.HasExited) {
         $controlPlayer.WaitForExit()
         $controlError = [System.IO.File]::ReadAllText((Join-Path $work 'control-error.txt'))
-        Write-Output ("Control mpv exit=" + $controlPlayer.ExitCode + '; error=' + $controlError)
+        $controlOutput = [System.IO.File]::ReadAllText((Join-Path $work 'control-out.txt'))
+        Write-Output ("Control mpv exit=" + $controlPlayer.ExitCode + '; output=' + $controlOutput + '; error=' + $controlError)
     }
 } finally {
     if ($null -ne $controlPlayer -and -not $controlPlayer.HasExited) {
