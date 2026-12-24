@@ -259,6 +259,28 @@ try {
             else { '' }
         if ($frame -and ($guiSequence.Length -eq 0 -or $guiSequence[$guiSequence.Length - 1] -ne $frame[0])) { $guiSequence += $frame }
     }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 112)) { throw 'Pause button is unavailable.' }
+    Start-Sleep -Seconds 2
+    $pausedFrames = ''
+    for ($i = 0; $i -lt 7; $i++) {
+        $colors = Get-SampledColors
+        $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
+            elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
+            else { '?' }
+        $pausedFrames += $frame
+        Start-Sleep -Milliseconds 350
+    }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 112)) { throw 'Resume button is unavailable.' }
+    $resumedSequence = ''
+    for ($i = 0; $i -lt 12; $i++) {
+        Start-Sleep -Milliseconds 700
+        $colors = Get-SampledColors
+        $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
+            elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
+            else { '' }
+        if ($frame -and ($resumedSequence.Length -eq 0 -or $resumedSequence[$resumedSequence.Length - 1] -ne $frame[0])) { $resumedSequence += $frame }
+    }
+    Write-Output ('Control window pause check: paused=' + $pausedFrames + '; resumed=' + $resumedSequence)
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
     Start-Sleep -Seconds 2
     $guiAfterStop = Get-SampledColors
@@ -270,6 +292,9 @@ try {
     }
     if ($canAssertVisual -and $guiSequence -notmatch 'MGM|GMG') {
         throw 'Control window did not render alternating frames despite working visual controls.'
+    }
+    if ($canAssertVisual -and ($pausedFrames -notmatch '^(M{7}|G{7})$' -or $resumedSequence -notmatch 'MGM|GMG')) {
+        throw 'Control window did not pause and resume the visible animation.'
     }
     if ($canAssertVisual -and ($guiAfterStop.Magenta -gt ($baseline.Magenta + 100) -or
         $guiAfterStop.Green -gt ($baseline.Green + 100))) {
