@@ -103,6 +103,11 @@ try {
         }
     }
     Write-Output ("Control mpv embedded in ordinary window: sequence=" + $controlSequence + '; exited=' + $controlPlayer.HasExited)
+    if ($controlPlayer.HasExited) {
+        $controlPlayer.WaitForExit()
+        $controlError = [System.IO.File]::ReadAllText((Join-Path $work 'control-error.txt'))
+        Write-Output ("Control mpv exit=" + $controlPlayer.ExitCode + '; error=' + $controlError)
+    }
 } finally {
     if ($null -ne $controlPlayer -and -not $controlPlayer.HasExited) {
         $controlPlayer.Kill()
