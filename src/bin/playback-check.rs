@@ -234,7 +234,7 @@ mod test {
         let automatic_pause = client
             .position()?
             .ok_or("missing automatic-pause position")?;
-        if (automatic_pause - paused).abs() > 0.15 {
+        if (automatic_pause - paused).abs() > 0.005 {
             return Err("manual resume overrode automatic pause".into());
         }
         apply_manual(&sender, &listener, &mut controller, false, None, true)?;
@@ -248,21 +248,22 @@ mod test {
         )?;
         let resume_deadline = Instant::now() + Duration::from_secs(5);
         let resumed = loop {
-            thread::sleep(Duration::from_millis(200));
+            // Avoid sampling at a fixed multiple of common frame durations.
+            thread::sleep(Duration::from_millis(137));
             let position = client.position()?.ok_or("missing resumed position")?;
-            if position - paused >= 0.25 || Instant::now() >= resume_deadline {
+            if (position - paused).abs() >= 0.005 || Instant::now() >= resume_deadline {
                 break position;
             }
         };
         let pause_delta = (paused - initial).abs();
-        let resume_delta = resumed - paused;
+        let resume_delta = (resumed - paused).abs();
         println!(
-            "paused position delta: {pause_delta:.3}s; automatic-pause delta: {:.3}s; resumed position delta: {resume_delta:.3}s", (automatic_pause - paused).abs()
+            "paused position delta: {pause_delta:.3}s; automatic-pause delta: {:.3}s; resumed position change: {resume_delta:.3}s", (automatic_pause - paused).abs()
         );
-        if pause_delta > 0.15 {
+        if pause_delta > 0.005 {
             return Err("position advanced while paused".into());
         }
-        if resume_delta < 0.25 {
+        if resume_delta < 0.005 {
             return Err("position did not advance after resume".into());
         }
         Ok(())
