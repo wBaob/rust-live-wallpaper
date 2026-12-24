@@ -9,7 +9,8 @@ available until you have checked it on your system.
 2. Install or provide mpv separately. It is not included in this archive. See
    https://mpv.io/installation/ for available Windows builds.
 3. Run wallpaper-control.exe, choose mpv.exe and a local video or image, select
-   the display and scaling mode, then choose Start wallpaper.
+   the display and scaling mode, then choose Start wallpaper. A second launch
+   in the same Windows session attempts to reopen the existing control window.
 4. Pause all and Resume all control the current session. Automatic pause rules
    can keep playback paused after a manual resume.
 5. Stop selected or Stop all stops playback. Closing the window hides it to the

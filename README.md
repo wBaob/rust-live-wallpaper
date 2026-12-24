@@ -91,3 +91,7 @@ This diagnostic excludes desktop rendering, GPU use, the wallpaper host, and the
 ## Manual pause
 
 The control window and tray menu offer Pause all and Resume all. The setting applies to existing and pending players and to players started during the current application session. A manual resume still respects automatic pause rules for a full-screen window, session lock, or battery. The control reports that the request was queued; it does not show player acknowledgement or prove that frames are visibly paused. The window and tray actions have not yet been tested interactively.
+
+## One control window per session
+
+The control application holds a session-local marker while running. A second launch in the same Windows session tries to reopen the existing control window instead of starting another set of players. The marker is released when its process exits. Startup errors are shown in a message box. This does not coordinate settings across separate Windows sessions, and reopening the existing window has not been verified interactively.

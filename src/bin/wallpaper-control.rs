@@ -34,6 +34,9 @@ mod sessions;
 #[path = "../settings.rs"]
 mod settings;
 #[cfg(windows)]
+#[path = "../single_instance.rs"]
+mod single_instance;
+#[cfg(windows)]
 mod ui {
     use crate::{
         diagnostics,
@@ -41,7 +44,7 @@ mod ui {
         job::Job,
         manual, monitor_choice, monitors, ready, restore,
         sessions::{Sessions, Target},
-        settings,
+        settings, single_instance,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -86,6 +89,9 @@ mod ui {
     const FIT: usize = 111;
     const PAUSE_ALL: usize = 112;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
+    const SHOW_CONTROLS: u32 = WM_APP + 11;
+    const CLASS_NAME: &str = "RustLiveWallpaperControl";
+    const INSTANCE_NAME: &str = r"Local\RustLiveWallpaper.Control.v1";
     const TRAY_OPEN: u32 = 201;
     const TRAY_STOP: u32 = 202;
     const TRAY_EXIT: u32 = 203;
@@ -641,6 +647,10 @@ mod ui {
             return 0;
         }
         match msg {
+            SHOW_CONTROLS => {
+                show_controls(hwnd);
+                0
+            }
             TRAY_MESSAGE => {
                 match l as u32 {
                     WM_LBUTTONUP | WM_LBUTTONDBLCLK => show_controls(hwnd),
@@ -1112,7 +1122,46 @@ mod ui {
             _ => DefWindowProcW(hwnd, msg, w, l),
         }
     }
+    pub fn report_error(error: &str) {
+        unsafe {
+            MessageBoxW(
+                ptr::null_mut(),
+                wide(error).as_ptr(),
+                wide("Rust Live Wallpaper").as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
     pub fn run() -> Result<(), String> {
+        let guard = single_instance::Guard::acquire(INSTANCE_NAME)
+            .map_err(|e| format!("Could not check for another instance: {e}"))?;
+        let Some(_guard) = guard else {
+            unsafe {
+                let mut existing = ptr::null_mut();
+                for _ in 0..10 {
+                    existing = FindWindowW(wide(CLASS_NAME).as_ptr(), ptr::null());
+                    if !existing.is_null() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                let delivered = if existing.is_null() {
+                    false
+                } else {
+                    let mut process_id = 0u32;
+                    GetWindowThreadProcessId(existing, &mut process_id);
+                    if process_id != 0 {
+                        AllowSetForegroundWindow(process_id);
+                    }
+                    PostMessageW(existing, SHOW_CONTROLS, 0, 0) != 0
+                };
+                if !delivered {
+                    MessageBoxW(ptr::null_mut(), wide("Rust Live Wallpaper is already running. Open it from the notification area.").as_ptr(),
+                        wide("Rust Live Wallpaper").as_ptr(), MB_OK | MB_ICONINFORMATION);
+                }
+            }
+            return Ok(());
+        };
         unsafe {
             let instance = GetModuleHandleW(ptr::null());
             if instance.is_null() {
@@ -1120,7 +1169,7 @@ mod ui {
             }
             let taskbar_message = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
             TASKBAR_CREATED.with(|message| message.set(taskbar_message));
-            let name = wide("RustLiveWallpaperControl");
+            let name = wide(CLASS_NAME);
             let class = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
                 hInstance: instance,
@@ -1187,6 +1236,7 @@ fn main() {
     #[cfg(windows)]
     if let Err(e) = ui::run() {
         eprintln!("{e}");
+        ui::report_error(&e);
         std::process::exit(1);
     }
 }
