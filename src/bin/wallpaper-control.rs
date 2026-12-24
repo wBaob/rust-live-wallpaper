@@ -1,6 +1,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 // Early native control window for the experimental playback host.
 #[cfg(windows)]
+#[path = "../diagnostics.rs"]
+mod diagnostics;
+#[cfg(windows)]
 #[path = "../job.rs"]
 mod job;
 #[cfg(windows)]
@@ -22,6 +25,7 @@ mod settings;
 #[cfg(windows)]
 mod ui {
     use crate::{
+        diagnostics,
         job::Job,
         monitor_choice, monitors, restore,
         sessions::{Sessions, Target},
@@ -35,8 +39,10 @@ mod ui {
             process::CommandExt,
         },
         path::PathBuf,
-        process::{Child, Command, Stdio},
+        process::{Child, Command, ExitStatus, Stdio},
         ptr,
+        sync::mpsc::TryRecvError,
+        time::{Duration, Instant},
     };
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
@@ -72,6 +78,8 @@ mod ui {
     struct Player {
         child: Child,
         _job: Job,
+        errors: Option<diagnostics::Capture>,
+        exited: Option<(ExitStatus, Instant)>,
     }
     impl Drop for Player {
         fn drop(&mut self) {
@@ -283,11 +291,25 @@ mod ui {
             .creation_flags(0x08000000)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Could not start player: {e}"))?;
-        let player = Player { child, _job: job };
+        let mut player = Player {
+            child,
+            _job: job,
+            errors: None,
+            exited: None,
+        };
         player._job.assign(&player.child)?;
+        let stderr = player
+            .child
+            .stderr
+            .take()
+            .ok_or("Could not capture player errors.")?;
+        player.errors = Some(
+            diagnostics::Capture::start(stderr)
+                .map_err(|e| format!("Could not capture player errors: {e}"))?,
+        );
         state.players.insert(target, player);
         state.reported_running = false;
         Ok(())
@@ -681,21 +703,40 @@ mod ui {
                 STATE.with(|s| {
                     if let Some(state) = s.borrow_mut().as_mut() {
                         let mut failure = None;
-                        state
-                            .players
-                            .retain_mut(|target, player| match player.child.try_wait() {
-                                Ok(Some(status)) => {
-                                    failure =
-                                        Some(format!("Player for {target:?} exited: {status}."));
-                                    false
+                        state.players.retain_mut(|target, player| {
+                            if player.exited.is_none() {
+                                match player.child.try_wait() {
+                                    Ok(Some(status)) => {
+                                        player.exited = Some((status, Instant::now()))
+                                    }
+                                    Ok(None) => return true,
+                                    Err(e) => {
+                                        failure = Some(format!(
+                                            "Could not check player for {target:?}: {e}"
+                                        ));
+                                        return true;
+                                    }
                                 }
-                                Ok(None) => true,
-                                Err(e) => {
-                                    failure =
-                                        Some(format!("Could not check player for {target:?}: {e}"));
-                                    true
-                                }
+                            }
+                            let (status, exited_at) =
+                                player.exited.as_ref().expect("exit recorded");
+                            let detail =
+                                match player.errors.as_ref().map(|capture| capture.try_finish()) {
+                                    Some(Ok(message)) => message,
+                                    Some(Err(TryRecvError::Empty))
+                                        if exited_at.elapsed() < Duration::from_secs(2) =>
+                                    {
+                                        return true
+                                    }
+                                    _ => String::new(),
+                                };
+                            failure = Some(if detail.is_empty() {
+                                format!("Player for {target:?} exited: {status}.")
+                            } else {
+                                format!("Player for {target:?} exited: {detail}")
                             });
+                            false
+                        });
                         if let Some(error) = failure {
                             set_text(state.status, &error);
                         } else if state.players.len() > 0 && !state.reported_running {
