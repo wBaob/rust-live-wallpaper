@@ -450,7 +450,13 @@ try {
                 }
             }
             $remainingHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
-            Write-Output ('Explorer restart check: oldPID=' + $oldShellPid + '; newPID=' + $newShellPid + '; restarted=' + $shellRestarted + '; hostCount=' + $remainingHosts.Count + '; sequence=' + $recoverySequence + '; status=' + [WallpaperWindowProbe]::ControlStatus($appWindow))
+            $sameHost = $hosts.Count -eq 1 -and $remainingHosts.Count -eq 1 -and $hosts[0].ProcessId -eq $remainingHosts[0].ProcessId
+            $recoveryPoint = [WallpaperWindowProbe]::PointChain(200, 125)
+            Write-Output ('Explorer restart check: oldPID=' + $oldShellPid + '; newPID=' + $newShellPid + '; restarted=' + $shellRestarted + '; sameHost=' + $sameHost + '; sequence=' + $recoverySequence + '; point=' + $recoveryPoint + '; status=' + [WallpaperWindowProbe]::ControlStatus($appWindow))
+            if ($canAssertVisual -and $shellRestarted -and $recoveryPoint -match 'SHELLDLL_DefView' -and
+                (-not $sameHost -or $recoverySequence -notmatch 'MGM|GMG')) {
+                throw 'Wallpaper did not recover after the isolated Explorer restart.'
+            }
         } finally {
             if ([WallpaperWindowProbe]::ShellProcessId() -eq 0) { Start-Process -FilePath $expectedExplorer | Out-Null }
         }
