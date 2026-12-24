@@ -21,6 +21,7 @@ jobs:
       - run: cargo build --locked --release --bins
 
       - name: Inspect isolated runner desktop availability
+        if: ${{ runner.environment == 'github-hosted' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -29,6 +30,26 @@ jobs:
             Write-Output 'Desktop icon view unavailable to this runner; visual validation was not performed.'
           } else {
             Write-Output 'Desktop topology was listed; this does not establish visual playback.'
+          }
+          exit 0
+
+      - name: Check desktop window ordering on isolated runner
+        if: ${{ runner.environment == 'github-hosted' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & ./target/release/desktop-experiment.exe 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output 'Desktop experiment was inconclusive on this runner.'
+          } else {
+            Write-Output 'Desktop window ordering and cleanup checks passed; visual playback remains unverified.'
+          }
+          foreach ($program in @('mpv', 'ffmpeg')) {
+            if (Get-Command $program -CommandType Application -ErrorAction SilentlyContinue) {
+              Write-Output "$program is available on this runner."
+            } else {
+              Write-Output "$program is unavailable on this runner."
+            }
           }
           exit 0
 
