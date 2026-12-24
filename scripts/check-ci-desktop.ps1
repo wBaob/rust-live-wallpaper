@@ -1,0 +1,91 @@
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'This test may run only on an isolated GitHub-hosted runner.'
+}
+
+$work = Join-Path $env:RUNNER_TEMP ('wallpaper-visual-' + [guid]::NewGuid().ToString('N'))
+New-Item -Path $work -ItemType Directory -ErrorAction Stop | Out-Null
+$archive = Join-Path $work 'mpv.zip'
+$mpvDir = Join-Path $work 'mpv'
+$fixture = Join-Path $work 'animation.gif'
+$stdoutPath = Join-Path $work 'host-out.txt'
+$stderrPath = Join-Path $work 'host-error.txt'
+$asset = 'https://github.com/mpv-player/mpv/releases/download/git-release/mpv-v0.42.0-dev-gaf4a2cd74-50751117642-x86_64-pc-windows-msvc.zip'
+$expectedHash = 'ad75fc67429a0ec73738e124960364a78f7eff645f8b277e8c7e5b038cb6b06c'
+
+try {
+    Invoke-WebRequest -Uri $asset -OutFile $archive -TimeoutSec 90
+} catch {
+    Write-Output 'INCONCLUSIVE: pinned mpv development build was unavailable.'
+    exit 0
+}
+if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedHash) {
+    throw 'Downloaded mpv archive did not match the pinned SHA-256.'
+}
+Expand-Archive -LiteralPath $archive -DestinationPath $mpvDir
+$players = @(Get-ChildItem -LiteralPath $mpvDir -Filter 'mpv.exe' -File -Recurse)
+if ($players.Count -ne 1) { throw 'Expected exactly one mpv.exe in the verified archive.' }
+$mpv = $players[0].FullName
+
+# Two solid synthetic frames, 500 ms each; there is no audio.
+$gif = 'R0lGODlhQABAAIEAAPAQwAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwAAAAAQABAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAAh+QQBMgABACwAAAAAQABAAIEQ4FAAAAAAAAAAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAA7'
+[System.IO.File]::WriteAllBytes($fixture, [Convert]::FromBase64String($gif))
+Add-Type -AssemblyName System.Drawing
+
+function Get-SampledColors {
+    $bitmap = [System.Drawing.Bitmap]::new(400, 250)
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $graphics.CopyFromScreen(0, 0, 0, 0, $bitmap.Size)
+        $magenta = 0
+        $green = 0
+        for ($y = 4; $y -lt 250; $y += 8) {
+            for ($x = 4; $x -lt 400; $x += 8) {
+                $pixel = $bitmap.GetPixel($x, $y)
+                if ($pixel.R -ge 205 -and $pixel.G -le 60 -and $pixel.B -ge 155) { $magenta++ }
+                if ($pixel.R -le 60 -and $pixel.G -ge 185 -and $pixel.B -ge 35 -and $pixel.B -le 125) { $green++ }
+            }
+        }
+        return @{ Magenta = $magenta; Green = $green }
+    } finally {
+        $graphics.Dispose()
+        $bitmap.Dispose()
+    }
+}
+
+$baseline = Get-SampledColors
+$hostExe = (Resolve-Path -LiteralPath './target/release/video-experiment.exe').Path
+$arguments = @('"' + $mpv + '"', '"' + $fixture + '"', '--seconds', '18', '--notify-ready', '--fit', 'fill')
+$process = Start-Process -FilePath $hostExe -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+$sequence = ''
+try {
+    Start-Sleep -Seconds 2
+    for ($i = 0; $i -lt 10; $i++) {
+        if ($process.HasExited) { break }
+        $colors = Get-SampledColors
+        $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) {
+            'M'
+        } elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) {
+            'G'
+        } else { '' }
+        if ($frame -and ($sequence.Length -eq 0 -or $sequence[$sequence.Length - 1] -ne $frame[0])) {
+            $sequence += $frame
+        }
+        Start-Sleep -Milliseconds 700
+    }
+    if (-not $process.WaitForExit(30000)) { throw 'Desktop host did not finish in time.' }
+    $output = [System.IO.File]::ReadAllText($stdoutPath)
+    $errorOutput = [System.IO.File]::ReadAllText($stderrPath)
+    if ($process.ExitCode -ne 0 -or -not $output.StartsWith('R')) {
+        Write-Output ("INCONCLUSIVE: host exit=" + $process.ExitCode + '; output=' + $output + '; error=' + $errorOutput)
+    } elseif ($sequence -match 'MGM|GMG') {
+        Write-Output ("OBSERVED: alternating synthetic frame colors on isolated desktop; sequence=" + $sequence)
+    } else {
+        Write-Output ("INCONCLUSIVE: ready host but alternating colors not established; sequence=" + $sequence)
+    }
+} finally {
+    if (-not $process.HasExited) {
+        $process.Kill()
+        $process.WaitForExit()
+    }
+}

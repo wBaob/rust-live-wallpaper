@@ -3,6 +3,7 @@ name: Rust checks
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -52,6 +53,11 @@ jobs:
             }
           }
           exit 0
+
+      - name: Check animated desktop pixels on isolated runner
+        if: ${{ runner.environment == 'github-hosted' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[desktop-check]')) }}
+        shell: pwsh
+        run: ./scripts/check-ci-desktop.ps1
 
       - name: Verify experimental archive
         shell: pwsh
