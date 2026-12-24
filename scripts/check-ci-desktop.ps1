@@ -49,6 +49,7 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll", SetLastError=true)] static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
     static string ClassName(IntPtr hwnd) {
         if (hwnd == IntPtr.Zero) return "none";
@@ -67,6 +68,13 @@ public static class WallpaperWindowProbe {
         return root;
     }
     public static void RestoreTerminal(IntPtr hwnd) { if (hwnd != IntPtr.Zero) ShowWindow(hwnd, 8); }
+    public static string RequestExperimentalLayer() {
+        IntPtr progman = FindWindowW("Progman", null); UIntPtr result;
+        if (progman == IntPtr.Zero) return "Progman unavailable";
+        IntPtr sent = SendMessageTimeoutW(progman, 0x052c, UIntPtr.Zero, IntPtr.Zero, 2, 1000, out result);
+        IntPtr childWorker = FindWindowExW(progman, IntPtr.Zero, "WorkerW", null);
+        return "messageCompleted=" + (sent != IntPtr.Zero) + "; Progman child WorkerW=" + (childWorker != IntPtr.Zero);
+    }
     public static string Describe(uint hostPid) {
         IntPtr parent = FindWindowW("Progman", null), previous = IntPtr.Zero;
         for (int i=0; i<256; i++) {
@@ -177,6 +185,8 @@ Start-Sleep -Milliseconds 500
 $terminal = [WallpaperWindowProbe]::HideTerminalAt(200, 125)
 Write-Output ('Temporarily hid isolated runner terminal: ' + ($terminal -ne [IntPtr]::Zero))
 try {
+Start-Sleep -Milliseconds 500
+Write-Output ('Isolated experimental shell request: ' + [WallpaperWindowProbe]::RequestExperimentalLayer())
 Start-Sleep -Milliseconds 500
 $baseline = Get-SampledColors
 $hostExe = (Resolve-Path -LiteralPath './target/release/video-experiment.exe').Path
