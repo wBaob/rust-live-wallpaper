@@ -71,3 +71,13 @@ Still image files are kept open instead of being reloaded on a timer. A headless
 The host checks desktop or selected-monitor placement every two seconds and attempts to resize its wallpaper window if the geometry changes. If the selected display or usable bounds remain unavailable for ten seconds, it exits with an error; the saved assignment remains and can be restored manually. The control window refreshes its monitor list after a Windows display-change notification and keeps an unavailable selected monitor in the list. Device names may be reassigned by Windows. Monitor connection changes, resizing, mixed DPI, and reconnection have not yet been tested on actual multiple displays.
 
 `cargo run --release --bin monitor-probe -- --benchmark` measures 1,000 read-only monitor enumerations and prints the mean and maximum elapsed time. It does not measure desktop rendering, GPU load, or complete per-player overhead.
+
+## Build an experimental archive
+
+In PowerShell 7 on Windows with Rust, Cargo, the matching target toolchain, and the `rust-docs` component installed, run:
+
+```powershell
+./scripts/package.ps1 -Target x86_64-pc-windows-msvc -OutputPath ./dist/rust-live-wallpaper-experimental.zip
+```
+
+For a GNU toolchain, use `x86_64-pc-windows-gnu`. The script builds the control and video host, packages them with startup instructions and Rust dependency notices, and verifies each ZIP entry against its source. It refuses to overwrite an existing archive and checks executables for common local build paths. Path remapping is best effort; inspect artifacts before sharing. The archive does not include mpv, and its binaries and UI have not been validated on another computer. Toolchain and redistribution licensing must be reviewed before publication.

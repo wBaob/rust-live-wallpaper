@@ -5,3 +5,5 @@
 !.env.example
 .vscode/
 .idea/
+
+/dist/
