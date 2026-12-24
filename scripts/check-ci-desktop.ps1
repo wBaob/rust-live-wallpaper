@@ -87,7 +87,7 @@ public static class WallpaperWindowProbe {
     public static string RequestExperimentalLayer() {
         IntPtr progman = FindWindowW("Progman", null); UIntPtr result;
         if (progman == IntPtr.Zero) return "Progman unavailable";
-        IntPtr sent = SendMessageTimeoutW(progman, 0x052c, UIntPtr.Zero, IntPtr.Zero, 2, 1000, out result);
+        IntPtr sent = SendMessageTimeoutW(progman, 0x052c, new UIntPtr(13), new IntPtr(1), 2, 1000, out result);
         IntPtr childWorker = FindWindowExW(progman, IntPtr.Zero, "WorkerW", null);
         return "messageCompleted=" + (sent != IntPtr.Zero) + "; Progman child WorkerW=" + (childWorker != IntPtr.Zero);
     }
