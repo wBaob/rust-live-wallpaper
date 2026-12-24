@@ -97,7 +97,7 @@ public static class WallpaperWindowProbe {
     public static bool HideControl(IntPtr hwnd) { return ShowWindow(hwnd, 0); }
     public static string CheckScrolling(IntPtr hwnd) {
         Rect original; if (!GetWindowRect(hwnd, out original)) return "window unavailable";
-        if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 480, 400, 0x0016)) return "resize failed";
+        if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 500, 400, 0x0016)) return "resize failed";
         try {
             bool top = true, bottom = true;
             string before = ControlGeometry(hwnd, 101), afterBottom = "", afterTop = "";
