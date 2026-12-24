@@ -46,6 +46,9 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr hwnd);
@@ -91,6 +94,27 @@ public static class WallpaperWindowProbe {
         SendMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero); return true;
     }
     public static bool HideControl(IntPtr hwnd) { return ShowWindow(hwnd, 0); }
+    public static string CheckScrolling(IntPtr hwnd) {
+        Rect original; if (!GetWindowRect(hwnd, out original)) return "window unavailable";
+        if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 480, 400, 0x0016)) return "resize failed";
+        try {
+            SendMessageW(hwnd, 0x0115, new UIntPtr(7), IntPtr.Zero);
+            SendMessageW(hwnd, 0x0114, new UIntPtr(7), IntPtr.Zero);
+            bool bottom = IsControlInside(hwnd, 120);
+            SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);
+            SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
+            bool top = IsControlInside(hwnd, 101);
+            return "top=" + top + "; bottom=" + bottom;
+        } finally {
+            SetWindowPos(hwnd, IntPtr.Zero, 0, 0, original.Right-original.Left, original.Bottom-original.Top, 0x0016);
+        }
+    }
+    static bool IsControlInside(IntPtr parent, int id) {
+        Rect client, item; IntPtr hwnd = GetDlgItem(parent, id);
+        Point origin = new Point();
+        if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out item) || !GetClientRect(parent, out client) || !ClientToScreen(parent, ref origin)) return false;
+        return item.Left >= origin.X && item.Top >= origin.Y && item.Right <= origin.X + client.Right && item.Bottom <= origin.Y + client.Bottom;
+    }
     public static bool CloseShellFolderAt(int x, int y, uint shellPid) {
         IntPtr root = GetAncestor(WindowFromPoint(new Point { X=x, Y=y }), 2);
         uint pid; GetWindowThreadProcessId(root, out pid);
@@ -330,6 +354,9 @@ try {
         $appWindow = [WallpaperWindowProbe]::ControlWindow()
     }
     if ($appWindow -eq [IntPtr]::Zero) { throw 'Control window did not appear on the isolated runner.' }
+    $scrollResult = [WallpaperWindowProbe]::CheckScrolling($appWindow)
+    Write-Output ('Control window scrolling check: ' + $scrollResult)
+    if ($scrollResult -ne 'top=True; bottom=True') { throw 'Controls did not reach the viewport when scrolling.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 101, $mpv) -or
         -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture)) {
         throw 'Could not populate the isolated control window.'

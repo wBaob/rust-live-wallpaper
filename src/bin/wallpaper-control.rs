@@ -31,6 +31,9 @@ mod ready;
 #[path = "../restore.rs"]
 mod restore;
 #[cfg(windows)]
+#[path = "../scroll.rs"]
+mod scroll;
+#[cfg(windows)]
 #[path = "../sessions.rs"]
 mod sessions;
 #[cfg(windows)]
@@ -55,7 +58,7 @@ mod ui {
         diagnostics,
         fit::Fit,
         job::Job,
-        manual, monitor_choice, monitors, paths, ready, restore,
+        manual, monitor_choice, monitors, paths, ready, restore, scroll,
         sessions::{Sessions, Target},
         settings, single_instance, startup, timing, volume,
     };
@@ -73,16 +76,16 @@ mod ui {
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
-        Graphics::Gdi::COLOR_WINDOW,
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::Gdi::{ScreenToClient, COLOR_WINDOW},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Controls::Dialogs::{
                 GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
                 OFN_PATHMUSTEXIST, OPENFILENAMEW,
             },
-            Controls::BST_CHECKED,
-            Input::KeyboardAndMouse::EnableWindow,
+            Controls::{SetScrollInfo, BST_CHECKED},
+            Input::KeyboardAndMouse::{EnableWindow, GetFocus},
             Shell::{
                 Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
                 NOTIFYICONDATAW,
@@ -203,9 +206,128 @@ mod ui {
         static TRAY_AVAILABLE: Cell<bool> = const { Cell::new(false) };
         static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
         static DISPLAY_REFRESH_PENDING: Cell<bool> = const { Cell::new(false) };
+        static WHEEL_REMAINDER: Cell<i32> = const { Cell::new(0) };
     }
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
+    }
+    unsafe fn scroll_info(hwnd: HWND, bar: i32) -> SCROLLINFO {
+        let mut info = SCROLLINFO {
+            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_ALL,
+            ..Default::default()
+        };
+        GetScrollInfo(hwnd, bar, &mut info);
+        info
+    }
+    unsafe fn move_scroll(hwnd: HWND, bar: i32, previous: i32, next: i32) {
+        let delta = previous - next;
+        if delta != 0 {
+            ScrollWindowEx(
+                hwnd,
+                if bar == SB_HORZ { delta } else { 0 },
+                if bar == SB_VERT { delta } else { 0 },
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE,
+            );
+        }
+    }
+    unsafe fn scroll_to(hwnd: HWND, bar: i32, target: i32) {
+        let old = scroll_info(hwnd, bar);
+        let info = SCROLLINFO {
+            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_POS | SIF_DISABLENOSCROLL,
+            nPos: target,
+            ..Default::default()
+        };
+        let actual = SetScrollInfo(hwnd, bar, &info, 1);
+        move_scroll(hwnd, bar, old.nPos, actual);
+    }
+    unsafe fn update_scrollbars(hwnd: HWND) {
+        let mut client = RECT::default();
+        if GetClientRect(hwnd, &mut client) == 0 {
+            return;
+        }
+        for (bar, content, page) in [
+            (SB_HORZ, scroll::CONTENT_WIDTH, client.right - client.left),
+            (SB_VERT, scroll::CONTENT_HEIGHT, client.bottom - client.top),
+        ] {
+            let old = scroll_info(hwnd, bar).nPos;
+            let info = SCROLLINFO {
+                cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+                fMask: SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL,
+                nMin: 0,
+                nMax: content - 1,
+                nPage: page.max(0) as u32,
+                nPos: scroll::clamp(old, content, page),
+                ..Default::default()
+            };
+            let actual = SetScrollInfo(hwnd, bar, &info, 1);
+            move_scroll(hwnd, bar, old, actual);
+        }
+    }
+    unsafe fn reveal_focused_control(hwnd: HWND) {
+        let focus = GetFocus();
+        if focus.is_null() || GetAncestor(focus, GA_ROOT) != hwnd {
+            return;
+        }
+        let mut rect = RECT::default();
+        let mut client = RECT::default();
+        if GetWindowRect(focus, &mut rect) == 0 || GetClientRect(hwnd, &mut client) == 0 {
+            return;
+        }
+        let mut top_left = POINT {
+            x: rect.left,
+            y: rect.top,
+        };
+        let mut bottom_right = POINT {
+            x: rect.right,
+            y: rect.bottom,
+        };
+        if ScreenToClient(hwnd, &mut top_left) == 0 || ScreenToClient(hwnd, &mut bottom_right) == 0
+        {
+            return;
+        }
+        for (bar, start, end, limit) in [
+            (SB_HORZ, top_left.x, bottom_right.x, client.right),
+            (SB_VERT, top_left.y, bottom_right.y, client.bottom),
+        ] {
+            let offset = if start < 0 {
+                start
+            } else if end > limit {
+                end - limit
+            } else {
+                0
+            };
+            if offset != 0 {
+                let current = scroll_info(hwnd, bar).nPos;
+                scroll_to(hwnd, bar, current.saturating_add(offset));
+            }
+        }
+    }
+    fn initial_window_bounds() -> (i32, i32, i32, i32) {
+        let mut work = RECT::default();
+        if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0) }
+            == 0
+        {
+            return (CW_USEDEFAULT, CW_USEDEFAULT, 615, 700);
+        }
+        let available_width = work.right.saturating_sub(work.left);
+        let available_height = work.bottom.saturating_sub(work.top);
+        if available_width <= 0 || available_height <= 0 {
+            return (CW_USEDEFAULT, CW_USEDEFAULT, 615, 700);
+        }
+        let width = 615.min(available_width);
+        let height = 700.min(available_height);
+        (
+            work.left + (available_width - width) / 2,
+            work.top + (available_height - height) / 2,
+            width,
+            height,
+        )
     }
     unsafe fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
         let mut data = NOTIFYICONDATAW {
@@ -860,6 +982,47 @@ mod ui {
             return 0;
         }
         match msg {
+            WM_SIZE => {
+                if w != SIZE_MINIMIZED as usize {
+                    update_scrollbars(hwnd);
+                }
+                0
+            }
+            WM_VSCROLL | WM_HSCROLL if l == 0 => {
+                let bar = if msg == WM_VSCROLL { SB_VERT } else { SB_HORZ };
+                let info = scroll_info(hwnd, bar);
+                let content = if bar == SB_VERT {
+                    scroll::CONTENT_HEIGHT
+                } else {
+                    scroll::CONTENT_WIDTH
+                };
+                let target = scroll::command(
+                    info.nPos,
+                    content,
+                    info.nPage as i32,
+                    (w & 0xffff) as i32,
+                    info.nTrackPos,
+                );
+                scroll_to(hwnd, bar, target);
+                0
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((w >> 16) as u16 as i16) as i32;
+                let steps = WHEEL_REMAINDER.with(|remainder| {
+                    let total = remainder.get().saturating_add(delta);
+                    remainder.set(total % WHEEL_DELTA as i32);
+                    total / WHEEL_DELTA as i32
+                });
+                if steps != 0 {
+                    let info = scroll_info(hwnd, SB_VERT);
+                    scroll_to(
+                        hwnd,
+                        SB_VERT,
+                        info.nPos.saturating_sub(steps.saturating_mul(96)),
+                    );
+                }
+                0
+            }
             SHOW_CONTROLS => {
                 show_controls(hwnd);
                 0
@@ -1705,6 +1868,7 @@ mod ui {
                     std::io::Error::last_os_error()
                 ));
             }
+            let (x, y, width, height) = initial_window_bounds();
             let hwnd = CreateWindowExW(
                 0,
                 name.as_ptr(),
@@ -1713,11 +1877,15 @@ mod ui {
                     | WS_CAPTION
                     | WS_SYSMENU
                     | WS_MINIMIZEBOX
+                    | WS_MAXIMIZEBOX
+                    | WS_THICKFRAME
+                    | WS_VSCROLL
+                    | WS_HSCROLL
                     | if background { 0 } else { WS_VISIBLE },
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                590,
-                700,
+                x,
+                y,
+                width,
+                height,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,
@@ -1753,8 +1921,12 @@ mod ui {
                 if result == 0 {
                     break;
                 }
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+                if IsDialogMessageW(hwnd, &msg) == 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                } else if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
+                    reveal_focused_control(hwnd);
+                }
             }
             Ok(())
         }
