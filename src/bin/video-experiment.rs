@@ -315,6 +315,11 @@ mod experiment {
                     ipc::PauseController::new(client)
                         .map_err(|e| format!("Cannot initialize player control: {e}"))?,
                 );
+                if options.notify_ready {
+                    if let Some(controller) = pause_controller.as_mut() {
+                        controller.require_video();
+                    }
+                }
                 command
                     .arg("--input-ipc-client=fd://0")
                     .stdin(Stdio::from(server));
@@ -332,6 +337,7 @@ mod experiment {
                     "--stop-screensaver=no",
                     "--keepaspect-window=no",
                     "--loop-file=inf",
+                    "--image-display-duration=inf",
                     "--hwdec=auto-safe",
                     "--force-window=yes",
                     "--really-quiet",
@@ -405,7 +411,18 @@ mod experiment {
                     controller
                         .poll()
                         .map_err(|e| format!("Player pause control failed: {e}"))?;
-                    if options.notify_ready && !*notified && saw_child && controller.file_loaded() {
+                    if options.notify_ready
+                        && !*notified
+                        && controller.video_selected() == Some(false)
+                    {
+                        return Err("Media has no selected video track".into());
+                    }
+                    if options.notify_ready
+                        && !*notified
+                        && saw_child
+                        && controller.file_loaded()
+                        && controller.video_selected() == Some(true)
+                    {
                         use std::io::Write;
                         let mut stdout = std::io::stdout().lock();
                         stdout

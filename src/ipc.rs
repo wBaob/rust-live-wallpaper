@@ -78,6 +78,9 @@ pub struct PauseController {
     pending: Option<(u64, bool, std::time::Instant)>,
     next_id: u64,
     file_loaded: bool,
+    check_video: bool,
+    video_selected: Option<bool>,
+    pending_video: Option<(u64, std::time::Instant)>,
 }
 impl PauseController {
     pub fn new(pipe: File) -> io::Result<Self> {
@@ -89,11 +92,22 @@ impl PauseController {
             pending: None,
             next_id: 1,
             file_loaded: false,
+            check_video: false,
+            video_selected: None,
+            pending_video: None,
         })
     }
     #[allow(dead_code)]
     pub fn file_loaded(&self) -> bool {
         self.file_loaded
+    }
+    #[allow(dead_code)]
+    pub fn require_video(&mut self) {
+        self.check_video = true;
+    }
+    #[allow(dead_code)]
+    pub fn video_selected(&self) -> Option<bool> {
+        self.video_selected
     }
     pub fn set_target(&mut self, target: Option<bool>) {
         if let Some(value) = target {
@@ -134,8 +148,18 @@ impl PauseController {
                 serde_json::from_slice(&line).map_err(io::Error::other)?;
             match value["event"].as_str() {
                 Some("file-loaded") => self.file_loaded = true,
-                Some("start-file" | "end-file") => self.file_loaded = false,
+                Some("start-file" | "end-file") => {
+                    self.file_loaded = false;
+                    self.video_selected = None;
+                    self.pending_video = None;
+                }
                 _ => {}
+            }
+            if let Some((id, _)) = self.pending_video {
+                if value["request_id"].as_u64() == Some(id) {
+                    self.video_selected = Some(selected_video(&value)?);
+                    self.pending_video = None;
+                }
             }
             if let Some((id, desired, _)) = self.pending {
                 if value["request_id"].as_u64() == Some(id) {
@@ -148,6 +172,29 @@ impl PauseController {
                     self.pending = None;
                 }
             }
+        }
+        if self
+            .pending_video
+            .is_some_and(|(_, sent)| sent.elapsed() > std::time::Duration::from_secs(5))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "mpv did not report the video track",
+            ));
+        }
+        if self.check_video
+            && self.file_loaded
+            && self.video_selected.is_none()
+            && self.pending_video.is_none()
+        {
+            let id = self.next_id;
+            self.next_id = self.next_id.wrapping_add(1).max(1);
+            writeln!(
+                self.pipe,
+                "{}",
+                serde_json::json!({"command": ["get_property", "current-tracks/video/type"], "request_id": id})
+            )?;
+            self.pending_video = Some((id, std::time::Instant::now()));
         }
         if self
             .pending
@@ -175,8 +222,28 @@ impl PauseController {
     }
 }
 
+fn selected_video(response: &serde_json::Value) -> io::Result<bool> {
+    match (response["error"].as_str(), response["data"].as_str()) {
+        (Some("success"), Some("video")) => Ok(true),
+        (Some("property unavailable"), _) => Ok(false),
+        (Some("success"), Some(_)) => Ok(false),
+        _ => Err(io::Error::other(
+            "mpv could not report the selected video track",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn selected_video_requires_a_valid_response() {
+        use super::selected_video;
+        assert!(selected_video(&serde_json::json!({"error":"success","data":"video"})).unwrap());
+        assert!(!selected_video(&serde_json::json!({"error":"property unavailable"})).unwrap());
+        assert!(!selected_video(&serde_json::json!({"error":"success","data":"audio"})).unwrap());
+        assert!(selected_video(&serde_json::json!({"error":"error"})).is_err());
+        assert!(selected_video(&serde_json::json!({"error":"success","data":null})).is_err());
+    }
     #[test]
     fn creates_distinct_connected_pipes() {
         let (_server, _client) = super::connected_pair().expect("first pipe");

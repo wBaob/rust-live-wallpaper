@@ -52,14 +52,16 @@ When full-screen pause is enabled, the experimental host registers for Windows s
 
 ## Battery pause
 
-The control window offers **Pause on battery (next start)**. The choice applies when a wallpaper is started or restored; already-running players keep their existing setting. The choice is saved when the player reports that media is loaded and its embedded child window exists. The command-line host also accepts `--pause-on-battery`. When enabled, it checks Windows power status every two seconds. A known battery state requests pause; when power status is unknown, the previous pause state is retained unless another rule requires a pause. Battery transitions and the control window have not yet been verified on physical hardware.
+The control window offers **Pause on battery (next start)**. The choice applies when a wallpaper is started or restored; already-running players keep their existing setting. The choice is saved when the player reports a selected video track and its embedded child window exists. The command-line host also accepts `--pause-on-battery`. When enabled, it checks Windows power status every two seconds. A known battery state requests pause; when power status is unknown, the previous pause state is retained unless another rule requires a pause. Battery transitions and the control window have not yet been verified on physical hardware.
 
 If a wallpaper host exits, the control window attempts to report its last error message; if the output is unavailable, it reports the exit status. Error output is held temporarily in memory, limited to the last 8 KiB, and is not written to a log by the control window. Messages may include file paths.
 
 ## Replacing a running wallpaper
 
-The control window keeps existing sessions and saved assignments while a replacement starts. It switches after the host reports that mpv loaded the file and created an embedded child window, or stops waiting after 20 seconds. These signals do not prove that frames are visible. A failed start leaves the previous sessions and settings in place. Stop selected and Stop all cancel pending starts as well. The transition has not yet been verified in the desktop UI.
+The control window keeps existing sessions and saved assignments while a replacement starts. It switches after the host reports that mpv selected a video track and created an embedded child window, or stops waiting after 20 seconds. These signals do not prove that frames are visible. A failed start leaves the previous sessions and settings in place. Stop selected and Stop all cancel pending starts as well. The transition has not yet been verified in the desktop UI.
 
 ## Video scaling
 
 Choose **Fit (whole video)** to preserve the entire image, **Fill (crop edges)** to fill the target while preserving aspect ratio, or **Stretch** to fill it without preserving aspect ratio. The choice applies on the next start and is saved per monitor with its media assignment. Older settings use Fit. The command-line host accepts `--fit fit`, `--fit fill`, or `--fit stretch`. These options have been checked with mpv without a window; their appearance in the desktop host remains unverified.
+
+Still image files are kept open instead of being reloaded on a timer. A headless mpv check confirmed that a PNG stayed open for seven seconds with one load event. Desktop display and resource use for still images have not been measured.
