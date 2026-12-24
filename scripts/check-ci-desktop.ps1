@@ -160,8 +160,10 @@ function Get-PlaybackSample([int]$controlPid) {
             Time = [DateTime]::UtcNow
             HostId = $hostProcess.Id
             PlayerId = $playerProcess.Id
-            CpuSeconds = $hostProcess.CPU + $playerProcess.CPU
-            WorkingSetBytes = $hostProcess.WorkingSet64 + $playerProcess.WorkingSet64
+            HostCpu = $hostProcess.CPU
+            PlayerCpu = $playerProcess.CPU
+            HostWorkingSet = $hostProcess.WorkingSet64
+            PlayerWorkingSet = $playerProcess.WorkingSet64
         }
     } catch { return $null }
 }
@@ -173,10 +175,14 @@ function Write-PlaybackSample($label, $start, $end) {
     }
     $seconds = ($end.Time - $start.Time).TotalSeconds
     if ($seconds -le 0) { return }
-    $cpu = 100 * ($end.CpuSeconds - $start.CpuSeconds) / $seconds
-    $mib = $end.WorkingSetBytes / 1MB
-    Write-Output ('Playback resource sample ({0}): duration={1:F2}s; cpu={2:F2}% of one logical CPU; workingSet={3:F1} MiB' -f $label, $seconds, $cpu, $mib)
+    $hostCpu = 100 * ($end.HostCpu - $start.HostCpu) / $seconds
+    $playerCpu = 100 * ($end.PlayerCpu - $start.PlayerCpu) / $seconds
+    Write-Output ('Playback resource sample ({0}): duration={1:F2}s; hostCPU={2:F2}%; mpvCPU={3:F2}% of one logical CPU; hostWorkingSet={4:F1} MiB; mpvWorkingSet={5:F1} MiB' -f $label, $seconds, $hostCpu, $playerCpu, ($end.HostWorkingSet / 1MB), ($end.PlayerWorkingSet / 1MB))
 }
+
+Write-Output 'Headless software decoding comparison (same synthetic GIF):'
+& ./target/release/playback-benchmark.exe $mpv $fixture 5
+if ($LASTEXITCODE -ne 0) { Write-Output ('INCONCLUSIVE: headless comparison failed with exit code ' + $LASTEXITCODE) }
 
 $baseline = Get-SampledColors
 $calibration = [System.Windows.Forms.Form]::new()
