@@ -50,8 +50,8 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool SetWindowTextW(IntPtr hwnd, string text);
     [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr SendText(IntPtr hwnd, uint msg, UIntPtr wParam, string text);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int size);
     static string ClassName(IntPtr hwnd) {
@@ -73,7 +73,7 @@ public static class WallpaperWindowProbe {
     public static void RestoreTerminal(IntPtr hwnd) { if (hwnd != IntPtr.Zero) ShowWindow(hwnd, 8); }
     public static IntPtr ControlWindow() { return FindWindowW("RustLiveWallpaperControl", null); }
     public static bool SetControlText(IntPtr hwnd, int id, string text) {
-        IntPtr item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && SetWindowTextW(item, text);
+        IntPtr item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && SendText(item, 0x000c, UIntPtr.Zero, text) != IntPtr.Zero;
     }
     public static bool ClickControl(IntPtr hwnd, int id) {
         IntPtr item = GetDlgItem(hwnd, id); if (item == IntPtr.Zero) return false;
