@@ -22,12 +22,17 @@ mod monitors;
 #[path = "../power.rs"]
 mod power;
 #[cfg(windows)]
+#[path = "../recovery.rs"]
+mod recovery;
+#[cfg(windows)]
 #[path = "../session_lock.rs"]
 mod session_lock;
 // Bounded video embedding experiment; this is not the final wallpaper engine.
 #[cfg(windows)]
 mod experiment {
-    use crate::{fit::Fit, fullscreen, ipc, job::Job, manual, monitors, power, session_lock};
+    use crate::{
+        fit::Fit, fullscreen, ipc, job::Job, manual, monitors, power, recovery, session_lock,
+    };
     use std::{
         env,
         path::PathBuf,
@@ -182,7 +187,7 @@ mod experiment {
             .transpose()
             .map_err(|e| format!("Cannot start manual control: {e}"))?;
         let mut simulate_loss = options.simulate_loss;
-        let mut attempts = 0;
+        let mut retries = recovery::RetryBudget::default();
         let mut notified = false;
         loop {
             if deadline.is_some_and(|end| Instant::now() >= end) {
@@ -198,11 +203,10 @@ mod experiment {
                 manual.as_ref(),
             )? {
                 SessionEnd::Finished => return Ok(()),
-                SessionEnd::DesktopLost => {
-                    attempts += 1;
-                    if attempts > 20 {
-                        return Err("Desktop did not recover after 20 attempts".into());
-                    }
+                SessionEnd::DesktopLost { stable } => {
+                    let attempts = retries
+                        .on_loss(stable)
+                        .ok_or("Desktop did not recover after 20 attempts")?;
                     eprintln!("Desktop unavailable; retrying ({attempts}/20)");
                     thread::sleep(Duration::from_millis(500));
                 }
@@ -212,7 +216,7 @@ mod experiment {
 
     enum SessionEnd {
         Finished,
-        DesktopLost,
+        DesktopLost { stable: bool },
     }
     fn current_placement(
         progman: HWND,
@@ -282,7 +286,7 @@ mod experiment {
         unsafe {
             let progman = FindWindowW(wide("Progman").as_ptr(), ptr::null());
             if progman.is_null() {
-                return Ok(SessionEnd::DesktopLost);
+                return Ok(SessionEnd::DesktopLost { stable: false });
             }
             let icons = FindWindowExW(
                 progman,
@@ -291,9 +295,15 @@ mod experiment {
                 ptr::null(),
             );
             if icons.is_null() {
-                return Ok(SessionEnd::DesktopLost);
+                return Ok(SessionEnd::DesktopLost { stable: false });
             }
-            let (mut placement, mut target_monitor) = current_placement(progman, options)?;
+            let (mut placement, mut target_monitor) = match current_placement(progman, options) {
+                Ok(value) => value,
+                Err(_) if IsWindow(progman) == 0 || IsWindow(icons) == 0 => {
+                    return Ok(SessionEnd::DesktopLost { stable: false });
+                }
+                Err(error) => return Err(error),
+            };
             let monitors::Bounds {
                 x,
                 y,
@@ -331,9 +341,16 @@ mod experiment {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             ) == 0
             {
-                return Err(format!("SetWindowPos: {}", std::io::Error::last_os_error()));
+                let error = std::io::Error::last_os_error();
+                if IsWindow(hwnd) == 0 || IsWindow(progman) == 0 || IsWindow(icons) == 0 {
+                    return Ok(SessionEnd::DesktopLost { stable: false });
+                }
+                return Err(format!("SetWindowPos: {error}"));
             }
             if GetParent(hwnd) != progman || GetWindow(hwnd, GW_HWNDPREV) != icons {
+                if IsWindow(hwnd) == 0 || IsWindow(progman) == 0 || IsWindow(icons) == 0 {
+                    return Ok(SessionEnd::DesktopLost { stable: false });
+                }
                 return Err("Unexpected desktop window order".into());
             }
             let wid = hwnd as usize as u32;
@@ -403,6 +420,7 @@ mod experiment {
             let mut player = Player(child);
             job.assign(&player.0)?;
             let mut saw_child = false;
+            let mut child_seen_at = None;
             let started = Instant::now();
             let mut last_foreground_check = None;
             let mut last_power_check = None;
@@ -435,10 +453,13 @@ mod experiment {
                     && !FindWindowExW(hwnd, ptr::null_mut(), ptr::null(), ptr::null()).is_null()
                 {
                     saw_child = true;
+                    child_seen_at = Some(started.elapsed());
                 }
                 if let Some(status) = player.0.try_wait().map_err(|e| format!("mpv wait: {e}"))? {
                     if IsWindow(hwnd) == 0 || IsWindow(progman) == 0 || IsWindow(icons) == 0 {
-                        return Ok(SessionEnd::DesktopLost);
+                        return Ok(SessionEnd::DesktopLost {
+                            stable: recovery::stable(child_seen_at, started.elapsed()),
+                        });
                     }
                     return Err(format!("mpv exited early: {status}"));
                 }
@@ -460,10 +481,19 @@ mod experiment {
                                     SWP_NOACTIVATE | SWP_NOZORDER,
                                 ) == 0
                                 {
-                                    return Err(format!(
-                                        "Could not resize wallpaper: {}",
-                                        std::io::Error::last_os_error()
-                                    ));
+                                    let error = std::io::Error::last_os_error();
+                                    if IsWindow(hwnd) == 0
+                                        || IsWindow(progman) == 0
+                                        || IsWindow(icons) == 0
+                                    {
+                                        return Ok(SessionEnd::DesktopLost {
+                                            stable: recovery::stable(
+                                                child_seen_at,
+                                                started.elapsed(),
+                                            ),
+                                        });
+                                    }
+                                    return Err(format!("Could not resize wallpaper: {error}"));
                                 }
                                 placement = next;
                             }
@@ -500,9 +530,14 @@ mod experiment {
                     let automatic = power::combine(foreground_reason, battery_reason);
                     let manual_pause = manual.is_some_and(|state| state.paused());
                     controller.set_target(power::combine(automatic, Some(manual_pause)));
-                    controller
-                        .poll()
-                        .map_err(|e| format!("Player pause control failed: {e}"))?;
+                    if let Err(error) = controller.poll() {
+                        if IsWindow(hwnd) == 0 || IsWindow(progman) == 0 || IsWindow(icons) == 0 {
+                            return Ok(SessionEnd::DesktopLost {
+                                stable: recovery::stable(child_seen_at, started.elapsed()),
+                            });
+                        }
+                        return Err(format!("Player pause control failed: {error}"));
+                    }
                     if options.notify_ready
                         && !*notified
                         && controller.video_selected() == Some(false)
@@ -535,7 +570,9 @@ mod experiment {
                 thread::sleep(Duration::from_millis(100));
             }
             if IsWindow(hwnd) == 0 || IsWindow(progman) == 0 || IsWindow(icons) == 0 {
-                return Ok(SessionEnd::DesktopLost);
+                return Ok(SessionEnd::DesktopLost {
+                    stable: recovery::stable(child_seen_at, started.elapsed()),
+                });
             }
             if !saw_child {
                 return Err("mpv did not create an embedded window".into());

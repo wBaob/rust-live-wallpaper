@@ -24,7 +24,7 @@ For diagnostics, set `WALLPAPER_MPV_LOG` to a writable path before starting the 
 
 The experiment assigns mpv to a Windows Job Object so Windows terminates it when the host process exits. Assignment occurs immediately after process creation; an unexpected host termination in that brief interval is not covered.
 
-Use `--desktop` after the file arguments to size the window to Progman, `--seconds N` for a 1–86400 second run, or `--stay` to run until interrupted with Ctrl+C. Desktop sizing has not been validated for mixed-DPI or multiple monitors. If the host, Progman, or icon window disappears, the experiment stops mpv and retries up to 20 times at 500 ms intervals. Actual Explorer restart recovery has not yet been tested.
+Use `--desktop` after the file arguments to size the window to Progman, `--seconds N` for a 1–86400 second run, or `--stay` to run until interrupted with Ctrl+C. Desktop sizing has not been validated for mixed-DPI or multiple monitors. If the host, Progman, or icon window disappears, the experiment stops mpv and retries up to 20 times at 500 ms intervals. The retry count resets when a session remains running for ten seconds after detecting an embedded child; this does not prove video was visible. Actual Explorer restart recovery has not yet been tested.
 
 For a safe recovery check, `--simulate-loss-once` destroys only the experiment’s own host window after one second, then attempts to recreate it. This does not restart Explorer or validate all Explorer restart behavior.
 
