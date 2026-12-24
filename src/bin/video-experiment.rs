@@ -54,8 +54,9 @@ mod experiment {
         Foundation::{HWND, RECT},
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW,
-            GetClientRect, GetParent, GetWindow, IsWindow, PeekMessageW, SetWindowPos,
-            TranslateMessage, GW_HWNDPREV, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER,
+            GetClientRect, GetParent, GetShellWindow, GetWindow, GetWindowThreadProcessId,
+            IsWindow, PeekMessageW, SendMessageTimeoutW, SetWindowPos, TranslateMessage,
+            GW_HWNDPREV, MSG, PM_REMOVE, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOZORDER,
             SWP_SHOWWINDOW, WS_CHILD, WS_DISABLED, WS_EX_TRANSPARENT,
         },
     };
@@ -93,6 +94,7 @@ mod experiment {
     #[derive(Debug, PartialEq)]
     struct Options {
         desktop: bool,
+        prepare_raised_desktop: bool,
         seconds: Option<u64>,
         simulate_loss: bool,
         pause_fullscreen: bool,
@@ -108,6 +110,7 @@ mod experiment {
     ) -> Result<Options, String> {
         let mut result = Options {
             desktop: false,
+            prepare_raised_desktop: false,
             seconds: Some(8),
             simulate_loss: false,
             pause_fullscreen: false,
@@ -124,6 +127,8 @@ mod experiment {
         while let Some(arg) = iter.next() {
             if arg == "--desktop" && !result.desktop {
                 result.desktop = true;
+            } else if arg == "--prepare-raised-desktop" && !result.prepare_raised_desktop {
+                result.prepare_raised_desktop = true;
             } else if arg == "--simulate-loss-once" && !result.simulate_loss {
                 result.simulate_loss = true;
             } else if arg == "--pause-when-fullscreen" && !result.pause_fullscreen {
@@ -313,6 +318,46 @@ mod experiment {
             );
             if icons.is_null() {
                 return Ok(SessionEnd::DesktopLost { stable: false });
+            }
+            if options.prepare_raised_desktop {
+                let mut shell_pid = 0;
+                let mut progman_pid = 0;
+                let mut icons_pid = 0;
+                GetWindowThreadProcessId(GetShellWindow(), &mut shell_pid);
+                GetWindowThreadProcessId(progman, &mut progman_pid);
+                GetWindowThreadProcessId(icons, &mut icons_pid);
+                if shell_pid == 0 || shell_pid != progman_pid || shell_pid != icons_pid {
+                    return Err("Desktop windows do not belong to the shell process".into());
+                }
+                let worker_class = wide("WorkerW");
+                let mut worker =
+                    FindWindowExW(progman, ptr::null_mut(), worker_class.as_ptr(), ptr::null());
+                if worker.is_null() {
+                    let mut result = 0usize;
+                    if SendMessageTimeoutW(
+                        progman,
+                        0x052c,
+                        0x0d,
+                        1,
+                        SMTO_ABORTIFHUNG,
+                        1000,
+                        &mut result,
+                    ) == 0
+                    {
+                        return Err(
+                            "Explorer did not respond to the experimental desktop request".into(),
+                        );
+                    }
+                    worker =
+                        FindWindowExW(progman, ptr::null_mut(), worker_class.as_ptr(), ptr::null());
+                }
+                let mut worker_pid = 0;
+                if !worker.is_null() {
+                    GetWindowThreadProcessId(worker, &mut worker_pid);
+                }
+                if worker_pid != shell_pid {
+                    return Err("Experimental desktop layer is unavailable".into());
+                }
             }
             let (mut placement, mut target_monitor) = match current_placement(progman, options) {
                 Ok(value) => value,
@@ -645,6 +690,7 @@ mod experiment {
                 parse_options(args(&[])).unwrap(),
                 Options {
                     desktop: false,
+                    prepare_raised_desktop: false,
                     seconds: Some(8),
                     simulate_loss: false,
                     pause_fullscreen: false,
@@ -660,6 +706,7 @@ mod experiment {
                 parse_options(args(&["--desktop", "--seconds", "12"])).unwrap(),
                 Options {
                     desktop: true,
+                    prepare_raised_desktop: false,
                     seconds: Some(12),
                     simulate_loss: false,
                     pause_fullscreen: false,
@@ -672,6 +719,11 @@ mod experiment {
                 }
             );
             assert_eq!(parse_options(args(&["--stay"])).unwrap().seconds, None);
+            assert!(
+                parse_options(args(&["--prepare-raised-desktop"]))
+                    .unwrap()
+                    .prepare_raised_desktop
+            );
             assert_eq!(
                 parse_options(args(&["--monitor", "DISPLAY"]))
                     .unwrap()
@@ -714,6 +766,7 @@ mod experiment {
                 &["--seconds"],
                 &["--stay", "--seconds", "2"],
                 &["--desktop", "--desktop"],
+                &["--prepare-raised-desktop", "--prepare-raised-desktop"],
                 &["--unknown"],
                 &["--pause-on-battery", "--pause-on-battery"],
                 &["--pause-when-maximized"],

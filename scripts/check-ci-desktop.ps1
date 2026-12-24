@@ -49,7 +49,6 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
-    [DllImport("user32.dll", SetLastError=true)] static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
     static string ClassName(IntPtr hwnd) {
         if (hwnd == IntPtr.Zero) return "none";
@@ -83,13 +82,6 @@ public static class WallpaperWindowProbe {
             previous = window;
         }
         return String.Join(" | ", rows);
-    }
-    public static string RequestExperimentalLayer() {
-        IntPtr progman = FindWindowW("Progman", null); UIntPtr result;
-        if (progman == IntPtr.Zero) return "Progman unavailable";
-        IntPtr sent = SendMessageTimeoutW(progman, 0x052c, new UIntPtr(13), new IntPtr(1), 2, 1000, out result);
-        IntPtr childWorker = FindWindowExW(progman, IntPtr.Zero, "WorkerW", null);
-        return "messageCompleted=" + (sent != IntPtr.Zero) + "; Progman child WorkerW=" + (childWorker != IntPtr.Zero);
     }
     public static string Describe(uint hostPid) {
         IntPtr parent = FindWindowW("Progman", null), previous = IntPtr.Zero;
@@ -203,12 +195,9 @@ Write-Output ('Temporarily hid isolated runner terminal: ' + ($terminal -ne [Int
 try {
 Start-Sleep -Milliseconds 500
 Write-Output ('Isolated shell topology before request: ' + [WallpaperWindowProbe]::DesktopTopology())
-Write-Output ('Isolated experimental shell request: ' + [WallpaperWindowProbe]::RequestExperimentalLayer())
-Start-Sleep -Milliseconds 500
-Write-Output ('Isolated shell topology after request: ' + [WallpaperWindowProbe]::DesktopTopology())
 $baseline = Get-SampledColors
 $hostExe = (Resolve-Path -LiteralPath './target/release/video-experiment.exe').Path
-$arguments = @('"' + $mpv + '"', '"' + $fixture + '"', '--seconds', '18', '--notify-ready', '--fit', 'fill')
+$arguments = @('"' + $mpv + '"', '"' + $fixture + '"', '--seconds', '18', '--notify-ready', '--fit', 'fill', '--prepare-raised-desktop')
 $process = Start-Process -FilePath $hostExe -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
 $sequence = ''
 try {
