@@ -381,6 +381,34 @@ try {
         $guiAfterStop.Green -gt ($baseline.Green + 100))) {
         throw 'Synthetic wallpaper colors remained after Stop all.'
     }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Fast rendering option is unavailable.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Start button is unavailable.' }
+    $fastGuiSequence = ''
+    $fastHostArgument = $false
+    $fastPlayerArgument = $false
+    for ($i = 0; $i -lt 15; $i++) {
+        Start-Sleep -Milliseconds 700
+        $colors = Get-SampledColors
+        $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
+            elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
+            else { '' }
+        if ($frame -and ($fastGuiSequence.Length -eq 0 -or $fastGuiSequence[$fastGuiSequence.Length - 1] -ne $frame[0])) { $fastGuiSequence += $frame }
+        if ($i -eq 8) {
+            $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+            if ($hosts.Count -eq 1) {
+                $fastHostArgument = $hosts[0].CommandLine -match '(?:^|\s)--fast-rendering(?:\s|$)'
+                $players = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($hosts[0].ProcessId) AND Name='mpv.exe'")
+                if ($players.Count -eq 1) { $fastPlayerArgument = $players[0].CommandLine -match '(?:^|\s)--profile=fast(?:\s|$)' }
+            }
+        }
+    }
+    $settingsPath = Join-Path $work 'control-settings/RustLiveWallpaper/settings.json'
+    $fastSaved = (Test-Path -LiteralPath $settingsPath) -and ((Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $true)
+    Write-Output ('Fast rendering UI check: sequence=' + $fastGuiSequence + '; hostFlag=' + $fastHostArgument + '; playerProfile=' + $fastPlayerArgument + '; saved=' + $fastSaved)
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
+    if ($canAssertVisual -and ($fastGuiSequence -notmatch 'MGM|GMG' -or -not $fastHostArgument -or -not $fastPlayerArgument -or -not $fastSaved)) {
+        throw 'Fast rendering was not applied, saved, and visibly animated.'
+    }
 } finally {
     if ($null -ne $app -and -not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
 }

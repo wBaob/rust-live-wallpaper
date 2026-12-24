@@ -104,6 +104,7 @@ mod ui {
     const LIBRARY_ADD: usize = 116;
     const LIBRARY_REMOVE: usize = 117;
     const MAXIMIZED: usize = 118;
+    const FAST_RENDERING: usize = 119;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -132,6 +133,7 @@ mod ui {
         media: PathBuf,
         battery: bool,
         maximized: bool,
+        fast_rendering: bool,
         fit: Fit,
     }
     fn poll_exit(player: &mut Player) -> Option<String> {
@@ -168,6 +170,7 @@ mod ui {
         monitor: HWND,
         battery: HWND,
         maximized: HWND,
+        fast_rendering: HWND,
         fit: HWND,
         pause_button: HWND,
         restore_checkbox: HWND,
@@ -500,11 +503,16 @@ mod ui {
             unsafe { SendMessageW(state.battery, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize;
         let maximized =
             unsafe { SendMessageW(state.maximized, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize;
+        let fast_rendering = unsafe { SendMessageW(state.fast_rendering, BM_GETCHECK, 0, 0) }
+            == BST_CHECKED as isize;
         if battery {
             command.arg("--pause-on-battery");
         }
         if maximized {
             command.arg("--pause-when-maximized");
+        }
+        if fast_rendering {
+            command.arg("--fast-rendering");
         }
         match &target {
             Target::Monitor(name) => {
@@ -566,6 +574,7 @@ mod ui {
                     media: video.to_path_buf(),
                     battery,
                     maximized,
+                    fast_rendering,
                     fit,
                 }),
             },
@@ -628,6 +637,7 @@ mod ui {
                         library: state.library.clone(),
                         pause_on_battery: request.battery,
                         pause_on_maximized: request.maximized,
+                        fast_rendering: request.fast_rendering,
                         restore_on_launch: state.restore_on_launch,
                     },
                 )
@@ -1071,13 +1081,24 @@ mod ui {
                     30,
                     LIBRARY_REMOVE,
                 );
+                let fast_rendering = control(
+                    hwnd,
+                    "BUTTON",
+                    "Fast rendering (next start; may reduce quality)",
+                    WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                    18,
+                    510,
+                    500,
+                    24,
+                    FAST_RENDERING,
+                );
                 let status = control(
                     hwnd,
                     "STATIC",
                     "Choose mpv and a wallpaper file to begin.",
                     0,
                     18,
-                    510,
+                    545,
                     540,
                     50,
                     0,
@@ -1085,6 +1106,7 @@ mod ui {
                 if monitor.is_null()
                     || battery.is_null()
                     || maximized.is_null()
+                    || fast_rendering.is_null()
                     || fit.is_null()
                     || pause_button.is_null()
                     || restore_checkbox.is_null()
@@ -1175,6 +1197,16 @@ mod ui {
                             },
                             0,
                         );
+                        SendMessageW(
+                            fast_rendering,
+                            BM_SETCHECK,
+                            if saved.fast_rendering {
+                                BST_CHECKED as usize
+                            } else {
+                                0
+                            },
+                            0,
+                        );
                         restore_on_launch = saved.restore_on_launch;
                         SendMessageW(
                             restore_checkbox,
@@ -1255,6 +1287,7 @@ mod ui {
                         monitor,
                         battery,
                         maximized,
+                        fast_rendering,
                         fit,
                         pause_button,
                         restore_checkbox,
@@ -1643,7 +1676,7 @@ mod ui {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 590,
-                630,
+                665,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,

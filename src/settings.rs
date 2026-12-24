@@ -28,6 +28,7 @@ pub struct Settings {
     pub library: Vec<PathBuf>,
     pub pause_on_battery: bool,
     pub pause_on_maximized: bool,
+    pub fast_rendering: bool,
     pub restore_on_launch: bool,
 }
 pub fn location() -> io::Result<PathBuf> {
@@ -202,6 +203,16 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
             ))
         }
     };
+    let fast_rendering = match value.get("fast_rendering") {
+        None => false,
+        Some(serde_json::Value::Bool(value)) => *value,
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid rendering setting",
+            ))
+        }
+    };
     let restore_on_launch = match value.get("restore_on_launch") {
         None => false,
         Some(serde_json::Value::Bool(value)) => *value,
@@ -220,6 +231,7 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
         library,
         pause_on_battery,
         pause_on_maximized,
+        fast_rendering,
         restore_on_launch,
     }))
 }
@@ -394,7 +406,7 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
         .map(|entry| entry.as_os_str().encode_wide().collect())
         .collect();
     let items: Vec<_> = checked.iter().map(|a| serde_json::json!({"monitor": a.monitor, "media": a.media.as_os_str().encode_wide().collect::<Vec<u16>>(), "fit": a.fit.name() })).collect();
-    let data = serde_json::to_vec(&serde_json::json!({"version":4, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "library":library, "pause_on_battery":settings.pause_on_battery, "pause_on_maximized":settings.pause_on_maximized, "restore_on_launch":settings.restore_on_launch})).map_err(io::Error::other)?;
+    let data = serde_json::to_vec(&serde_json::json!({"version":4, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "library":library, "pause_on_battery":settings.pause_on_battery, "pause_on_maximized":settings.pause_on_maximized, "fast_rendering":settings.fast_rendering, "restore_on_launch":settings.restore_on_launch})).map_err(io::Error::other)?;
     if data.len() as u64 > MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -514,6 +526,12 @@ mod tests {
         fs::write(
             &path,
             br#"{"version":4,"mpv":[],"media":[],"assignments":[],"library":[],"pause_on_maximized":null}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        fs::write(
+            &path,
+            br#"{"version":4,"mpv":[],"media":[],"assignments":[],"library":[],"fast_rendering":null}"#,
         )
         .unwrap();
         assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
@@ -638,6 +656,7 @@ mod tests {
             library: Vec::new(),
             pause_on_battery: false,
             pause_on_maximized: false,
+            fast_rendering: false,
             restore_on_launch: false,
         };
         let b = Settings {
@@ -646,6 +665,7 @@ mod tests {
             monitor: Some("DISPLAY2".into()),
             pause_on_battery: true,
             pause_on_maximized: true,
+            fast_rendering: true,
             restore_on_launch: true,
             library: vec![PathBuf::from("C:\\Wallpapers\\夜.mp4")],
             assignments: vec![
@@ -679,6 +699,7 @@ mod tests {
             library: Vec::new(),
             pause_on_battery: false,
             pause_on_maximized: false,
+            fast_rendering: false,
             restore_on_launch: false,
         };
         assert_eq!(
@@ -694,6 +715,7 @@ mod tests {
         assert_eq!(load(&path).unwrap().unwrap().assignments.len(), 1);
         assert!(!load(&path).unwrap().unwrap().pause_on_battery);
         assert!(!load(&path).unwrap().unwrap().pause_on_maximized);
+        assert!(!load(&path).unwrap().unwrap().fast_rendering);
         assert!(!load(&path).unwrap().unwrap().restore_on_launch);
         assert_eq!(
             load(&path).unwrap().unwrap().assignments[0].fit,

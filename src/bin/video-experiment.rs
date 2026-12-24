@@ -100,6 +100,7 @@ mod experiment {
         pause_fullscreen: bool,
         pause_maximized: bool,
         pause_on_battery: bool,
+        fast_rendering: bool,
         notify_ready: bool,
         manual: Option<bool>,
         fit: Fit,
@@ -116,6 +117,7 @@ mod experiment {
             pause_fullscreen: false,
             pause_maximized: false,
             pause_on_battery: false,
+            fast_rendering: false,
             notify_ready: false,
             manual: None,
             fit: Fit::default(),
@@ -137,6 +139,8 @@ mod experiment {
                 result.pause_maximized = true;
             } else if arg == "--pause-on-battery" && !result.pause_on_battery {
                 result.pause_on_battery = true;
+            } else if arg == "--fast-rendering" && !result.fast_rendering {
+                result.fast_rendering = true;
             } else if arg == "--notify-ready" && !result.notify_ready {
                 result.notify_ready = true;
             } else if arg == "--manual-control" && result.manual.is_none() {
@@ -461,6 +465,9 @@ mod experiment {
             if manual.is_some_and(|state| state.paused()) {
                 command.arg("--pause=yes");
             }
+            if options.fast_rendering {
+                command.arg("--profile=fast");
+            }
             let child = command
                 .stdout(Stdio::null())
                 .args([
@@ -696,6 +703,7 @@ mod experiment {
                     pause_fullscreen: false,
                     pause_maximized: false,
                     pause_on_battery: false,
+                    fast_rendering: false,
                     notify_ready: false,
                     manual: None,
                     fit: Fit::default(),
@@ -712,6 +720,7 @@ mod experiment {
                     pause_fullscreen: false,
                     pause_maximized: false,
                     pause_on_battery: false,
+                    fast_rendering: false,
                     notify_ready: false,
                     manual: None,
                     fit: Fit::default(),
@@ -746,6 +755,11 @@ mod experiment {
                     .unwrap()
                     .pause_on_battery
             );
+            assert!(
+                parse_options(args(&["--fast-rendering"]))
+                    .unwrap()
+                    .fast_rendering
+            );
             assert_eq!(
                 parse_options(args(&["--manual-control", "paused"]))
                     .unwrap()
@@ -769,6 +783,7 @@ mod experiment {
                 &["--prepare-raised-desktop", "--prepare-raised-desktop"],
                 &["--unknown"],
                 &["--pause-on-battery", "--pause-on-battery"],
+                &["--fast-rendering", "--fast-rendering"],
                 &["--pause-when-maximized"],
                 &[
                     "--pause-when-fullscreen",
