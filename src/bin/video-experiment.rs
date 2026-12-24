@@ -1,4 +1,7 @@
 #[cfg(windows)]
+#[path = "../desktop_order.rs"]
+mod desktop_order;
+#[cfg(windows)]
 #[allow(dead_code)]
 #[path = "../fit.rs"]
 mod fit;
@@ -31,7 +34,8 @@ mod session_lock;
 #[cfg(windows)]
 mod experiment {
     use crate::{
-        fit::Fit, fullscreen, ipc, job::Job, manual, monitors, power, recovery, session_lock,
+        desktop_order, fit::Fit, fullscreen, ipc, job::Job, manual, monitors, power, recovery,
+        session_lock,
     };
     use std::{
         env,
@@ -347,7 +351,11 @@ mod experiment {
                 }
                 return Err(format!("SetWindowPos: {error}"));
             }
-            if GetParent(hwnd) != progman || GetWindow(hwnd, GW_HWNDPREV) != icons {
+            let icons_above = desktop_order::is_above(hwnd, icons, |window| {
+                let previous = GetWindow(window, GW_HWNDPREV);
+                (!previous.is_null()).then_some(previous)
+            });
+            if GetParent(hwnd) != progman || !icons_above {
                 if IsWindow(hwnd) == 0 || IsWindow(progman) == 0 || IsWindow(icons) == 0 {
                     return Ok(SessionEnd::DesktopLost { stable: false });
                 }
