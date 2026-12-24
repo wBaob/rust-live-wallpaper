@@ -10,7 +10,7 @@ The diagnostic lists descendant windows flat, so indentation does not represent 
 
 ## Status
 
-The experiments can start an external player, but a wallpaper library, verified visual playback, validated multi-monitor support, and production performance testing are not yet available. The Windows desktop layout varies between releases and must be validated on actual systems.
+The experimental controls can start an external player and retain a basic list of local wallpaper files. An isolated GitHub-hosted Windows runner has shown alternating synthetic frames behind desktop icons when started from the control window, and the sampled area no longer contained those frames after Stop all. This covers one virtual environment, not physical hardware or all Windows configurations. Multi-monitor support and production performance remain unvalidated.
 
 ## Temporary desktop experiment
 

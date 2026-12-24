@@ -219,6 +219,9 @@ try {
 Start-Sleep -Milliseconds 500
 Write-Output ('Isolated shell topology before request: ' + [WallpaperWindowProbe]::DesktopTopology())
 $baseline = Get-SampledColors
+$canAssertVisual = $captureWorks -and $controlSequence -match 'MGM|GMG' -and
+    $terminal -ne [IntPtr]::Zero -and $baseline.Magenta -lt 100 -and $baseline.Green -lt 100
+Write-Output ('Visual assertions enabled: ' + $canAssertVisual)
 $controlExe = (Resolve-Path -LiteralPath './target/release/wallpaper-control.exe').Path
 $originalLocalAppData = $env:LOCALAPPDATA
 $env:LOCALAPPDATA = Join-Path $work 'control-settings'
@@ -265,6 +268,13 @@ try {
     } else {
         Write-Output 'INCONCLUSIVE: control window did not establish alternating frames on the isolated desktop.'
     }
+    if ($canAssertVisual -and $guiSequence -notmatch 'MGM|GMG') {
+        throw 'Control window did not render alternating frames despite working visual controls.'
+    }
+    if ($canAssertVisual -and ($guiAfterStop.Magenta -gt ($baseline.Magenta + 100) -or
+        $guiAfterStop.Green -gt ($baseline.Green + 100))) {
+        throw 'Synthetic wallpaper colors remained after Stop all.'
+    }
 } finally {
     if ($null -ne $app -and -not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
 }
@@ -304,6 +314,13 @@ try {
         Write-Output 'INCONCLUSIVE: the capture did not detect the independent calibration window.'
     } else {
         Write-Output ("INCONCLUSIVE: ready host but alternating colors not established; sequence=" + $sequence)
+    }
+    if ($canAssertVisual -and ($process.ExitCode -ne 0 -or -not $output.StartsWith('R') -or $sequence -notmatch 'MGM|GMG')) {
+        throw 'Desktop host did not render alternating frames despite working visual controls.'
+    }
+    if ($canAssertVisual -and ($afterExit.Magenta -gt ($baseline.Magenta + 100) -or
+        $afterExit.Green -gt ($baseline.Green + 100))) {
+        throw 'Synthetic wallpaper colors remained after host exit.'
     }
 } finally {
     if (-not $process.HasExited) {
