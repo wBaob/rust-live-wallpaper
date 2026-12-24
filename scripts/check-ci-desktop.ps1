@@ -43,6 +43,8 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string name);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
@@ -74,6 +76,8 @@ public static class WallpaperWindowProbe {
     }
     public static void RestoreTerminal(IntPtr hwnd) { if (hwnd != IntPtr.Zero) ShowWindow(hwnd, 8); }
     public static IntPtr ControlWindow() { return FindWindowW("RustLiveWallpaperControl", null); }
+    public static bool Activate(IntPtr hwnd) { return SetForegroundWindow(hwnd); }
+    public static bool IsForeground(IntPtr hwnd) { return hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd; }
     public static uint ShellProcessId() {
         uint pid; IntPtr hwnd = GetShellWindow();
         if (hwnd == IntPtr.Zero) return 0;
@@ -374,6 +378,51 @@ try {
         if ($frame -and ($resumedSequence.Length -eq 0 -or $resumedSequence[$resumedSequence.Length - 1] -ne $frame[0])) { $resumedSequence += $frame }
     }
     Write-Output ('Control window pause check: paused=' + $pausedFrames + '; resumed=' + $resumedSequence)
+    # A nearly transparent full-screen foreground window lets the test sample
+    # the wallpaper beneath it while exercising real foreground detection.
+    $cover = [System.Windows.Forms.Form]::new()
+    $fullscreenForeground = $false
+    $fullscreenProbe = ''
+    $autoPausedFrames = ''
+    try {
+        $cover.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+        $cover.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+        $cover.Bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $cover.BackColor = [System.Drawing.Color]::Black
+        $cover.Opacity = 0.05
+        $cover.TopMost = $true
+        $cover.Show()
+        $cover.Activate()
+        [void][WallpaperWindowProbe]::Activate($cover.Handle)
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Seconds 3
+        $fullscreenForeground = [WallpaperWindowProbe]::IsForeground($cover.Handle)
+        $fullscreenProbe = (& ./target/release/fullscreen-probe.exe | Out-String).Trim()
+        for ($i = 0; $i -lt 7; $i++) {
+            [System.Windows.Forms.Application]::DoEvents()
+            $colors = Get-SampledColors
+            $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
+                elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
+                else { '?' }
+            $autoPausedFrames += $frame
+            Start-Sleep -Milliseconds 350
+        }
+        $fullscreenForeground = $fullscreenForeground -and [WallpaperWindowProbe]::IsForeground($cover.Handle)
+    } finally {
+        $cover.Close()
+        $cover.Dispose()
+        [System.Windows.Forms.Application]::DoEvents()
+    }
+    $autoResumedSequence = ''
+    for ($i = 0; $i -lt 12; $i++) {
+        Start-Sleep -Milliseconds 700
+        $colors = Get-SampledColors
+        $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
+            elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
+            else { '' }
+        if ($frame -and ($autoResumedSequence.Length -eq 0 -or $autoResumedSequence[$autoResumedSequence.Length - 1] -ne $frame[0])) { $autoResumedSequence += $frame }
+    }
+    Write-Output ('Fullscreen automatic pause check: foreground=' + $fullscreenForeground + '; probe=' + $fullscreenProbe + '; paused=' + $autoPausedFrames + '; resumed=' + $autoResumedSequence)
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
     Start-Sleep -Seconds 2
     $guiAfterStop = Get-SampledColors
@@ -388,6 +437,10 @@ try {
     }
     if ($canAssertVisual -and ($pausedFrames -notmatch '^(M{7}|G{7})$' -or $resumedSequence -notmatch 'MGM|GMG')) {
         throw 'Control window did not pause and resume the visible animation.'
+    }
+    if ($canAssertVisual -and $fullscreenForeground -and $fullscreenProbe -eq 'Some(true)' -and
+        ($autoPausedFrames -notmatch '^(M{7}|G{7})$' -or $autoResumedSequence -notmatch 'MGM|GMG')) {
+        throw 'Wallpaper did not pause for and resume after the full-screen foreground window.'
     }
     if ($canAssertVisual -and ($guiAfterStop.Magenta -gt ($baseline.Magenta + 100) -or
         $guiAfterStop.Green -gt ($baseline.Green + 100))) {
