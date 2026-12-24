@@ -42,6 +42,7 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string name);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string name);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
@@ -72,6 +73,11 @@ public static class WallpaperWindowProbe {
     }
     public static void RestoreTerminal(IntPtr hwnd) { if (hwnd != IntPtr.Zero) ShowWindow(hwnd, 8); }
     public static IntPtr ControlWindow() { return FindWindowW("RustLiveWallpaperControl", null); }
+    public static uint ShellProcessId() {
+        uint pid; IntPtr hwnd = GetShellWindow();
+        if (hwnd == IntPtr.Zero) return 0;
+        GetWindowThreadProcessId(hwnd, out pid); return pid;
+    }
     public static bool SetControlText(IntPtr hwnd, int id, string text) {
         IntPtr item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && SendText(item, 0x000c, UIntPtr.Zero, text) != IntPtr.Zero;
     }
@@ -405,10 +411,51 @@ try {
     $settingsPath = Join-Path $work 'control-settings/RustLiveWallpaper/settings.json'
     $fastSaved = (Test-Path -LiteralPath $settingsPath) -and ((Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $true)
     Write-Output ('Fast rendering UI check: sequence=' + $fastGuiSequence + '; hostFlag=' + $fastHostArgument + '; playerProfile=' + $fastPlayerArgument + '; saved=' + $fastSaved)
-    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
     if ($canAssertVisual -and ($fastGuiSequence -notmatch 'MGM|GMG' -or -not $fastHostArgument -or -not $fastPlayerArgument -or -not $fastSaved)) {
         throw 'Fast rendering was not applied, saved, and visibly animated.'
     }
+    # This entire script is guarded to run only on a disposable GitHub-hosted runner.
+    # Restart only the verified Explorer process that owns this session's shell window.
+    $oldShellPid = [WallpaperWindowProbe]::ShellProcessId()
+    $shell = if ($oldShellPid -ne 0) { Get-Process -Id $oldShellPid -ErrorAction SilentlyContinue } else { $null }
+    $expectedExplorer = Join-Path $env:WINDIR 'explorer.exe'
+    if ($null -eq $shell -or $shell.SessionId -ne (Get-Process -Id $PID).SessionId -or
+        $shell.Path -ine $expectedExplorer) {
+        Write-Output 'INCONCLUSIVE: isolated runner shell process could not be verified for restart.'
+    } else {
+        $shellRestarted = $false
+        try {
+            Stop-Process -Id $oldShellPid -Force -ErrorAction Stop
+            if (-not $shell.WaitForExit(10000)) { throw 'Isolated runner Explorer did not exit.' }
+            if ([WallpaperWindowProbe]::ShellProcessId() -eq 0) {
+                Start-Process -FilePath $expectedExplorer | Out-Null
+            }
+            $newShellPid = 0
+            for ($i = 0; $i -lt 40; $i++) {
+                Start-Sleep -Milliseconds 500
+                $newShellPid = [WallpaperWindowProbe]::ShellProcessId()
+                if ($newShellPid -ne 0 -and $newShellPid -ne $oldShellPid) { break }
+            }
+            $shellRestarted = $newShellPid -ne 0 -and $newShellPid -ne $oldShellPid
+            $recoverySequence = ''
+            if ($shellRestarted) {
+                [void][WallpaperWindowProbe]::HideTerminalAt(200, 125)
+                for ($i = 0; $i -lt 25; $i++) {
+                    Start-Sleep -Milliseconds 700
+                    $colors = Get-SampledColors
+                    $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
+                        elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
+                        else { '' }
+                    if ($frame -and ($recoverySequence.Length -eq 0 -or $recoverySequence[$recoverySequence.Length - 1] -ne $frame[0])) { $recoverySequence += $frame }
+                }
+            }
+            $remainingHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+            Write-Output ('Explorer restart check: oldPID=' + $oldShellPid + '; newPID=' + $newShellPid + '; restarted=' + $shellRestarted + '; hostCount=' + $remainingHosts.Count + '; sequence=' + $recoverySequence + '; status=' + [WallpaperWindowProbe]::ControlStatus($appWindow))
+        } finally {
+            if ([WallpaperWindowProbe]::ShellProcessId() -eq 0) { Start-Process -FilePath $expectedExplorer | Out-Null }
+        }
+    }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
 } finally {
     if ($null -ne $app -and -not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
 }
