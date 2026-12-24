@@ -188,10 +188,11 @@ mod test {
                 "--no-config",
                 "--pause=yes",
                 "--vo=null",
-                "--ao=null",
+                "--audio=no",
                 "--input-ipc-client=fd://0",
                 "--no-input-terminal",
                 "--loop-file=inf",
+                "--image-display-duration=inf",
                 "--really-quiet",
             ])
             .arg("--")
@@ -245,8 +246,14 @@ mod test {
             Some(false),
             false,
         )?;
-        thread::sleep(Duration::from_millis(700));
-        let resumed = client.position()?.ok_or("missing resumed position")?;
+        let resume_deadline = Instant::now() + Duration::from_secs(5);
+        let resumed = loop {
+            thread::sleep(Duration::from_millis(200));
+            let position = client.position()?.ok_or("missing resumed position")?;
+            if position - paused >= 0.25 || Instant::now() >= resume_deadline {
+                break position;
+            }
+        };
         let pause_delta = (paused - initial).abs();
         let resume_delta = resumed - paused;
         println!(
