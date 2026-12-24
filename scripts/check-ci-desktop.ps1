@@ -220,11 +220,19 @@ try {
     $playerArgs = @('--no-config', '--audio=no', '--loop-file=inf', '--image-display-duration=inf', '--force-window=yes', '--hwdec=auto-safe', "--wid=$windowId", '--', ('"' + $fixture + '"'))
     $controlPlayer = Start-Process -FilePath $mpv -ArgumentList $playerArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $work 'control-out.txt') -RedirectStandardError (Join-Path $work 'control-error.txt')
     $controlSequence = ''
+    $ordinaryStart = $null
+    $ordinaryEnd = $null
     for ($i = 0; $i -lt 10; $i++) {
         [System.Windows.Forms.Application]::DoEvents()
         if ($controlPlayer.HasExited) { break }
         Start-Sleep -Milliseconds 700
         $colors = Get-SampledColors
+        if ($i -eq 2 -or $i -eq 9) {
+            try {
+                $sample = @{ Time = [DateTime]::UtcNow; Cpu = (Get-Process -Id $controlPlayer.Id -ErrorAction Stop).CPU }
+                if ($i -eq 2) { $ordinaryStart = $sample } else { $ordinaryEnd = $sample }
+            } catch { }
+        }
         $frame = if ($colors.Magenta -gt 100 -and $colors.Green -lt 100) { 'M' }
             elseif ($colors.Green -gt 100 -and $colors.Magenta -lt 100) { 'G' }
             else { '' }
@@ -238,6 +246,37 @@ try {
         $controlError = [System.IO.File]::ReadAllText((Join-Path $work 'control-error.txt'))
         $controlOutput = [System.IO.File]::ReadAllText((Join-Path $work 'control-out.txt'))
         Write-Output ("Control mpv exit=" + $controlPlayer.ExitCode + '; output=' + $controlOutput + '; error=' + $controlError)
+    }
+    if (-not $controlPlayer.HasExited) { $controlPlayer.Kill(); $controlPlayer.WaitForExit() }
+    $fastArgs = @('--profile=fast') + $playerArgs
+    $controlPlayer = Start-Process -FilePath $mpv -ArgumentList $fastArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $work 'fast-out.txt') -RedirectStandardError (Join-Path $work 'fast-error.txt')
+    $fastSequence = ''
+    $fastStart = $null
+    $fastEnd = $null
+    for ($i = 0; $i -lt 10; $i++) {
+        [System.Windows.Forms.Application]::DoEvents()
+        if ($controlPlayer.HasExited) { break }
+        Start-Sleep -Milliseconds 700
+        $colors = Get-SampledColors
+        if ($i -eq 2 -or $i -eq 9) {
+            try {
+                $sample = @{ Time = [DateTime]::UtcNow; Cpu = (Get-Process -Id $controlPlayer.Id -ErrorAction Stop).CPU }
+                if ($i -eq 2) { $fastStart = $sample } else { $fastEnd = $sample }
+            } catch { }
+        }
+        $frame = if ($colors.Magenta -gt 100 -and $colors.Green -lt 100) { 'M' }
+            elseif ($colors.Green -gt 100 -and $colors.Magenta -lt 100) { 'G' }
+            else { '' }
+        if ($frame -and ($fastSequence.Length -eq 0 -or $fastSequence[$fastSequence.Length - 1] -ne $frame[0])) { $fastSequence += $frame }
+    }
+    Write-Output ('Fast profile control sequence=' + $fastSequence + '; exited=' + $controlPlayer.HasExited)
+    foreach ($pair in @(@('default', $ordinaryStart, $ordinaryEnd), @('fast', $fastStart, $fastEnd))) {
+        if ($null -eq $pair[1] -or $null -eq $pair[2]) { Write-Output ('Window profile sample (' + $pair[0] + '): unavailable'); continue }
+        $duration = ($pair[2].Time - $pair[1].Time).TotalSeconds
+        if ($duration -gt 0) {
+            $cpu = 100 * ($pair[2].Cpu - $pair[1].Cpu) / $duration
+            Write-Output ('Window profile sample ({0}): duration={1:F2}s; mpvCPU={2:F2}% of one logical CPU' -f $pair[0], $duration, $cpu)
+        }
     }
 } finally {
     if ($null -ne $controlPlayer -and -not $controlPlayer.HasExited) {
