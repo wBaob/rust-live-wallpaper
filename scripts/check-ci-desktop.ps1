@@ -35,13 +35,28 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class WallpaperWindowProbe {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string name);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string name);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
+    static string ClassName(IntPtr hwnd) {
+        if (hwnd == IntPtr.Zero) return "none";
+        var name = new StringBuilder(256); return GetClassNameW(hwnd, name, name.Capacity) > 0 ? name.ToString() : "unknown";
+    }
+    public static string PointChain(int x, int y) {
+        var current = WindowFromPoint(new Point { X=x, Y=y }); var result = "";
+        for (int i=0; i<8 && current != IntPtr.Zero; i++) { if (i>0) result += " > "; result += ClassName(current); current = GetParent(current); }
+        return result;
+    }
     public static string Describe(uint hostPid) {
         IntPtr parent = FindWindowW("Progman", null), previous = IntPtr.Zero;
         for (int i=0; i<256; i++) {
@@ -53,7 +68,7 @@ public static class WallpaperWindowProbe {
                 IntPtr child = FindWindowExW(window, IntPtr.Zero, null, null);
                 bool childValid = child != IntPtr.Zero && GetWindowRect(child, out childRect);
                 if (!childValid) childRect = new Rect();
-                return String.Format("hostRect={0}:{1},{2},{3},{4} hostVisible={5} childFound={6} childRect={7}:{8},{9},{10},{11} childVisible={12}", hostRect, host.Left, host.Top, host.Right, host.Bottom, IsWindowVisible(window), child != IntPtr.Zero, childValid, childRect.Left, childRect.Top, childRect.Right, childRect.Bottom, child != IntPtr.Zero && IsWindowVisible(child));
+                return String.Format("hostRect={0}:{1},{2},{3},{4} hostVisible={5} childFound={6} childRect={7}:{8},{9},{10},{11} childVisible={12} childClass={13} previous={14} next={15}", hostRect, host.Left, host.Top, host.Right, host.Bottom, IsWindowVisible(window), child != IntPtr.Zero, childValid, childRect.Left, childRect.Top, childRect.Right, childRect.Bottom, child != IntPtr.Zero && IsWindowVisible(child), ClassName(child), ClassName(GetWindow(window, 3)), ClassName(GetWindow(window, 2)));
             }
             previous = window;
         }
@@ -76,7 +91,8 @@ function Get-SampledColors {
                 if ($pixel.R -le 60 -and $pixel.G -ge 185 -and $pixel.B -ge 35 -and $pixel.B -le 125) { $green++ }
             }
         }
-        return @{ Magenta = $magenta; Green = $green }
+        $center = $bitmap.GetPixel(200, 125)
+        return @{ Magenta = $magenta; Green = $green; Center = ("{0},{1},{2}" -f $center.R, $center.G, $center.B) }
     } finally {
         $graphics.Dispose()
         $bitmap.Dispose()
@@ -155,9 +171,11 @@ $sequence = ''
 try {
     Start-Sleep -Seconds 2
     Write-Output ('Desktop window probe: ' + [WallpaperWindowProbe]::Describe([uint32]$process.Id))
+    Write-Output ('Window at sample center: ' + [WallpaperWindowProbe]::PointChain(200, 125))
     for ($i = 0; $i -lt 10; $i++) {
         if ($process.HasExited) { break }
         $colors = Get-SampledColors
+        if ($i -eq 0) { Write-Output ('Sample center RGB: baseline=' + $baseline.Center + '; desktop=' + $colors.Center) }
         $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) {
             'M'
         } elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) {
