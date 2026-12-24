@@ -36,12 +36,15 @@ mod session_lock;
 #[cfg(windows)]
 #[path = "../timing.rs"]
 mod timing;
+#[cfg(windows)]
+#[path = "../volume.rs"]
+mod volume;
 // Bounded video embedding experiment; this is not the final wallpaper engine.
 #[cfg(windows)]
 mod experiment {
     use crate::{
         desktop_layout, desktop_order, fit::Fit, fullscreen, ipc, job::Job, manual, monitors,
-        power, recovery, session_lock, timing,
+        power, recovery, session_lock, timing, volume,
     };
     use std::{
         env,
@@ -101,6 +104,7 @@ mod experiment {
         pause_maximized: bool,
         pause_on_battery: bool,
         fast_rendering: bool,
+        audio_volume: u8,
         notify_ready: bool,
         manual: Option<bool>,
         fit: Fit,
@@ -118,6 +122,7 @@ mod experiment {
             pause_maximized: false,
             pause_on_battery: false,
             fast_rendering: false,
+            audio_volume: 0,
             notify_ready: false,
             manual: None,
             fit: Fit::default(),
@@ -125,6 +130,7 @@ mod experiment {
         };
         let mut duration_set = false;
         let mut fit_set = false;
+        let mut volume_set = false;
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
             if arg == "--desktop" && !result.desktop {
@@ -141,6 +147,13 @@ mod experiment {
                 result.pause_on_battery = true;
             } else if arg == "--fast-rendering" && !result.fast_rendering {
                 result.fast_rendering = true;
+            } else if arg == "--volume" && !volume_set {
+                let value = iter.next().ok_or("--volume needs a value")?;
+                result.audio_volume = value
+                    .to_str()
+                    .and_then(volume::parse)
+                    .ok_or("Volume must be 0 to 100")?;
+                volume_set = true;
             } else if arg == "--notify-ready" && !result.notify_ready {
                 result.notify_ready = true;
             } else if arg == "--manual-control" && result.manual.is_none() {
@@ -475,7 +488,6 @@ mod experiment {
                     "--no-osc",
                     "--no-input-default-bindings",
                     "--no-input-terminal",
-                    "--audio=no",
                     "--stop-screensaver=no",
                     "--keepaspect-window=no",
                     "--loop-file=inf",
@@ -484,6 +496,7 @@ mod experiment {
                     "--force-window=yes",
                     "--really-quiet",
                 ])
+                .args(volume::mpv_args(options.audio_volume))
                 .args(options.fit.mpv_args())
                 .arg(format!("--wid={wid}"))
                 .arg("--")
@@ -704,6 +717,7 @@ mod experiment {
                     pause_maximized: false,
                     pause_on_battery: false,
                     fast_rendering: false,
+                    audio_volume: 0,
                     notify_ready: false,
                     manual: None,
                     fit: Fit::default(),
@@ -721,6 +735,7 @@ mod experiment {
                     pause_maximized: false,
                     pause_on_battery: false,
                     fast_rendering: false,
+                    audio_volume: 0,
                     notify_ready: false,
                     manual: None,
                     fit: Fit::default(),
@@ -761,6 +776,12 @@ mod experiment {
                     .fast_rendering
             );
             assert_eq!(
+                parse_options(args(&["--volume", "25"]))
+                    .unwrap()
+                    .audio_volume,
+                25
+            );
+            assert_eq!(
                 parse_options(args(&["--manual-control", "paused"]))
                     .unwrap()
                     .manual,
@@ -784,6 +805,9 @@ mod experiment {
                 &["--unknown"],
                 &["--pause-on-battery", "--pause-on-battery"],
                 &["--fast-rendering", "--fast-rendering"],
+                &["--volume"],
+                &["--volume", "101"],
+                &["--volume", "0", "--volume", "1"],
                 &["--pause-when-maximized"],
                 &[
                     "--pause-when-fullscreen",

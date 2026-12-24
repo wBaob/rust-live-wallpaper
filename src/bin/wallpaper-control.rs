@@ -46,6 +46,10 @@ mod startup;
 #[path = "../timing.rs"]
 mod timing;
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../volume.rs"]
+mod volume;
+#[cfg(windows)]
 mod ui {
     use crate::{
         diagnostics,
@@ -53,7 +57,7 @@ mod ui {
         job::Job,
         manual, monitor_choice, monitors, paths, ready, restore,
         sessions::{Sessions, Target},
-        settings, single_instance, startup, timing,
+        settings, single_instance, startup, timing, volume,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -105,6 +109,7 @@ mod ui {
     const LIBRARY_REMOVE: usize = 117;
     const MAXIMIZED: usize = 118;
     const FAST_RENDERING: usize = 119;
+    const VOLUME: usize = 120;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -134,6 +139,7 @@ mod ui {
         battery: bool,
         maximized: bool,
         fast_rendering: bool,
+        audio_volume: u8,
         fit: Fit,
     }
     fn poll_exit(player: &mut Player) -> Option<String> {
@@ -171,6 +177,7 @@ mod ui {
         battery: HWND,
         maximized: HWND,
         fast_rendering: HWND,
+        volume: HWND,
         fit: HWND,
         pause_button: HWND,
         restore_checkbox: HWND,
@@ -470,6 +477,11 @@ mod ui {
         if !video.is_file() {
             return Err(format!("Media file is missing: {}", video.display()));
         }
+        let volume_text = unsafe { text(state.volume) };
+        let audio_volume = volume_text
+            .to_str()
+            .and_then(volume::parse)
+            .ok_or("Audio volume must be a whole number from 0 to 100.")?;
         if let Target::Monitor(name) = &target {
             let connected =
                 monitors::enumerate().map_err(|e| format!("Could not list monitors: {e}"))?;
@@ -492,6 +504,8 @@ mod ui {
             "--prepare-raised-desktop",
             "--fit",
             fit.name(),
+            "--volume",
+            &audio_volume.to_string(),
             "--manual-control",
             if state.manually_paused {
                 "paused"
@@ -575,6 +589,7 @@ mod ui {
                     battery,
                     maximized,
                     fast_rendering,
+                    audio_volume,
                     fit,
                 }),
             },
@@ -638,6 +653,7 @@ mod ui {
                         pause_on_battery: request.battery,
                         pause_on_maximized: request.maximized,
                         fast_rendering: request.fast_rendering,
+                        audio_volume: request.audio_volume,
                         restore_on_launch: state.restore_on_launch,
                     },
                 )
@@ -1092,13 +1108,35 @@ mod ui {
                     24,
                     FAST_RENDERING,
                 );
+                control(
+                    hwnd,
+                    "STATIC",
+                    "Audio volume (0–100, 0 mutes; next start)",
+                    0,
+                    18,
+                    545,
+                    430,
+                    20,
+                    0,
+                );
+                let volume = control(
+                    hwnd,
+                    "EDIT",
+                    "0",
+                    WS_BORDER | WS_TABSTOP | ES_NUMBER as u32,
+                    460,
+                    541,
+                    95,
+                    26,
+                    VOLUME,
+                );
                 let status = control(
                     hwnd,
                     "STATIC",
                     "Choose mpv and a wallpaper file to begin.",
                     0,
                     18,
-                    545,
+                    580,
                     540,
                     50,
                     0,
@@ -1107,6 +1145,7 @@ mod ui {
                     || battery.is_null()
                     || maximized.is_null()
                     || fast_rendering.is_null()
+                    || volume.is_null()
                     || fit.is_null()
                     || pause_button.is_null()
                     || restore_checkbox.is_null()
@@ -1207,6 +1246,7 @@ mod ui {
                             },
                             0,
                         );
+                        set_text(volume, &saved.audio_volume.to_string());
                         restore_on_launch = saved.restore_on_launch;
                         SendMessageW(
                             restore_checkbox,
@@ -1288,6 +1328,7 @@ mod ui {
                         battery,
                         maximized,
                         fast_rendering,
+                        volume,
                         fit,
                         pause_button,
                         restore_checkbox,
@@ -1676,7 +1717,7 @@ mod ui {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 590,
-                665,
+                700,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,

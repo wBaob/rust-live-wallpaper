@@ -29,6 +29,7 @@ pub struct Settings {
     pub pause_on_battery: bool,
     pub pause_on_maximized: bool,
     pub fast_rendering: bool,
+    pub audio_volume: u8,
     pub restore_on_launch: bool,
 }
 pub fn location() -> io::Result<PathBuf> {
@@ -213,6 +214,14 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
             ))
         }
     };
+    let audio_volume = match value.get("audio_volume") {
+        None => 0,
+        Some(value) => value
+            .as_u64()
+            .filter(|level| *level <= 100)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid audio volume"))?
+            as u8,
+    };
     let restore_on_launch = match value.get("restore_on_launch") {
         None => false,
         Some(serde_json::Value::Bool(value)) => *value,
@@ -232,6 +241,7 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
         pause_on_battery,
         pause_on_maximized,
         fast_rendering,
+        audio_volume,
         restore_on_launch,
     }))
 }
@@ -406,7 +416,13 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
         .map(|entry| entry.as_os_str().encode_wide().collect())
         .collect();
     let items: Vec<_> = checked.iter().map(|a| serde_json::json!({"monitor": a.monitor, "media": a.media.as_os_str().encode_wide().collect::<Vec<u16>>(), "fit": a.fit.name() })).collect();
-    let data = serde_json::to_vec(&serde_json::json!({"version":4, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "library":library, "pause_on_battery":settings.pause_on_battery, "pause_on_maximized":settings.pause_on_maximized, "fast_rendering":settings.fast_rendering, "restore_on_launch":settings.restore_on_launch})).map_err(io::Error::other)?;
+    if settings.audio_volume > 100 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid audio volume",
+        ));
+    }
+    let data = serde_json::to_vec(&serde_json::json!({"version":4, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "library":library, "pause_on_battery":settings.pause_on_battery, "pause_on_maximized":settings.pause_on_maximized, "fast_rendering":settings.fast_rendering, "audio_volume":settings.audio_volume, "restore_on_launch":settings.restore_on_launch})).map_err(io::Error::other)?;
     if data.len() as u64 > MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -535,6 +551,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        fs::write(
+            &path,
+            br#"{"version":4,"mpv":[],"media":[],"assignments":[],"library":[],"audio_volume":101}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
         fs::write(&path, b"{broken").unwrap();
         assert!(matches!(
             set_library(&path, Vec::new()),
@@ -657,6 +679,7 @@ mod tests {
             pause_on_battery: false,
             pause_on_maximized: false,
             fast_rendering: false,
+            audio_volume: 0,
             restore_on_launch: false,
         };
         let b = Settings {
@@ -666,6 +689,7 @@ mod tests {
             pause_on_battery: true,
             pause_on_maximized: true,
             fast_rendering: true,
+            audio_volume: 25,
             restore_on_launch: true,
             library: vec![PathBuf::from("C:\\Wallpapers\\夜.mp4")],
             assignments: vec![
@@ -700,6 +724,7 @@ mod tests {
             pause_on_battery: false,
             pause_on_maximized: false,
             fast_rendering: false,
+            audio_volume: 0,
             restore_on_launch: false,
         };
         assert_eq!(
@@ -716,6 +741,7 @@ mod tests {
         assert!(!load(&path).unwrap().unwrap().pause_on_battery);
         assert!(!load(&path).unwrap().unwrap().pause_on_maximized);
         assert!(!load(&path).unwrap().unwrap().fast_rendering);
+        assert_eq!(load(&path).unwrap().unwrap().audio_volume, 0);
         assert!(!load(&path).unwrap().unwrap().restore_on_launch);
         assert_eq!(
             load(&path).unwrap().unwrap().assignments[0].fit,

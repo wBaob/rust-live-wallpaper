@@ -447,10 +447,12 @@ try {
         throw 'Synthetic wallpaper colors remained after Stop all.'
     }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Fast rendering option is unavailable.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 120, '25')) { throw 'Volume field is unavailable.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Start button is unavailable.' }
     $fastGuiSequence = ''
     $fastHostArgument = $false
     $fastPlayerArgument = $false
+    $playerVolume = $false
     for ($i = 0; $i -lt 15; $i++) {
         Start-Sleep -Milliseconds 700
         $colors = Get-SampledColors
@@ -463,15 +465,19 @@ try {
             if ($hosts.Count -eq 1) {
                 $fastHostArgument = $hosts[0].CommandLine -match '(?:^|\s)--fast-rendering(?:\s|$)'
                 $players = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($hosts[0].ProcessId) AND Name='mpv.exe'")
-                if ($players.Count -eq 1) { $fastPlayerArgument = $players[0].CommandLine -match '(?:^|\s)--profile=fast(?:\s|$)' }
+                if ($players.Count -eq 1) {
+                    $fastPlayerArgument = $players[0].CommandLine -match '(?:^|\s)--profile=fast(?:\s|$)'
+                    $playerVolume = $players[0].CommandLine -match '(?:^|\s)--volume=25(?:\s|$)' -and $players[0].CommandLine -notmatch '(?:^|\s)--audio=no(?:\s|$)'
+                }
             }
         }
     }
     $settingsPath = Join-Path $work 'control-settings/RustLiveWallpaper/settings.json'
     $fastSaved = (Test-Path -LiteralPath $settingsPath) -and ((Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $true)
-    Write-Output ('Fast rendering UI check: sequence=' + $fastGuiSequence + '; hostFlag=' + $fastHostArgument + '; playerProfile=' + $fastPlayerArgument + '; saved=' + $fastSaved)
-    if ($canAssertVisual -and ($fastGuiSequence -notmatch 'MGM|GMG' -or -not $fastHostArgument -or -not $fastPlayerArgument -or -not $fastSaved)) {
-        throw 'Fast rendering was not applied, saved, and visibly animated.'
+    $volumeSaved = (Test-Path -LiteralPath $settingsPath) -and ((Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).audio_volume -eq 25)
+    Write-Output ('Fast rendering UI check: sequence=' + $fastGuiSequence + '; hostFlag=' + $fastHostArgument + '; playerProfile=' + $fastPlayerArgument + '; saved=' + $fastSaved + '; playerVolume25=' + $playerVolume + '; volumeSaved=' + $volumeSaved)
+    if ($canAssertVisual -and ($fastGuiSequence -notmatch 'MGM|GMG' -or -not $fastHostArgument -or -not $fastPlayerArgument -or -not $fastSaved -or -not $playerVolume -or -not $volumeSaved)) {
+        throw 'Fast rendering or audio volume was not applied, saved, and visibly animated.'
     }
     # This entire script is guarded to run only on a disposable GitHub-hosted runner.
     # Restart only the verified Explorer process that owns this session's shell window.
