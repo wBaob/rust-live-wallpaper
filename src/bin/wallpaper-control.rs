@@ -486,6 +486,7 @@ mod ui {
             "--stay",
             "--pause-when-fullscreen",
             "--notify-ready",
+            "--prepare-raised-desktop",
             "--fit",
             fit.name(),
             "--manual-control",

@@ -49,6 +49,9 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool SetWindowTextW(IntPtr hwnd, string text);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
     static string ClassName(IntPtr hwnd) {
         if (hwnd == IntPtr.Zero) return "none";
@@ -67,6 +70,15 @@ public static class WallpaperWindowProbe {
         return root;
     }
     public static void RestoreTerminal(IntPtr hwnd) { if (hwnd != IntPtr.Zero) ShowWindow(hwnd, 8); }
+    public static IntPtr ControlWindow() { return FindWindowW("RustLiveWallpaperControl", null); }
+    public static bool SetControlText(IntPtr hwnd, int id, string text) {
+        IntPtr item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && SetWindowTextW(item, text);
+    }
+    public static bool ClickControl(IntPtr hwnd, int id) {
+        IntPtr item = GetDlgItem(hwnd, id); if (item == IntPtr.Zero) return false;
+        SendMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero); return true;
+    }
+    public static bool HideControl(IntPtr hwnd) { return ShowWindow(hwnd, 0); }
     public static string DesktopTopology() {
         IntPtr previous = IntPtr.Zero; var rows = new System.Collections.Generic.List<string>();
         for (int i=0; i<512; i++) {
@@ -196,6 +208,51 @@ try {
 Start-Sleep -Milliseconds 500
 Write-Output ('Isolated shell topology before request: ' + [WallpaperWindowProbe]::DesktopTopology())
 $baseline = Get-SampledColors
+$controlExe = (Resolve-Path -LiteralPath './target/release/wallpaper-control.exe').Path
+$originalLocalAppData = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = Join-Path $work 'control-settings'
+$app = $null
+try {
+    $app = Start-Process -FilePath $controlExe -PassThru
+} finally {
+    $env:LOCALAPPDATA = $originalLocalAppData
+}
+try {
+    $appWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $appWindow -eq [IntPtr]::Zero; $i++) {
+        if ($app.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+        $appWindow = [WallpaperWindowProbe]::ControlWindow()
+    }
+    if ($appWindow -eq [IntPtr]::Zero) { throw 'Control window did not appear on the isolated runner.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 101, $mpv) -or
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture)) {
+        throw 'Could not populate the isolated control window.'
+    }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Start button is unavailable.' }
+    [void][WallpaperWindowProbe]::HideControl($appWindow)
+    $guiSequence = ''
+    for ($i = 0; $i -lt 18; $i++) {
+        if ($app.HasExited) { break }
+        Start-Sleep -Milliseconds 700
+        $colors = Get-SampledColors
+        $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
+            elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
+            else { '' }
+        if ($frame -and ($guiSequence.Length -eq 0 -or $guiSequence[$guiSequence.Length - 1] -ne $frame[0])) { $guiSequence += $frame }
+    }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
+    Start-Sleep -Seconds 2
+    $guiAfterStop = Get-SampledColors
+    Write-Output ('Control window visual check: sequence=' + $guiSequence + '; afterStopRGB=' + $guiAfterStop.Center + '; baselineRGB=' + $baseline.Center + '; magenta=' + $guiAfterStop.Magenta + '; green=' + $guiAfterStop.Green)
+    if ($guiSequence -match 'MGM|GMG') {
+        Write-Output 'OBSERVED: control window started alternating frames on the isolated desktop.'
+    } else {
+        Write-Output 'INCONCLUSIVE: control window did not establish alternating frames on the isolated desktop.'
+    }
+} finally {
+    if ($null -ne $app -and -not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
+}
 $hostExe = (Resolve-Path -LiteralPath './target/release/video-experiment.exe').Path
 $arguments = @('"' + $mpv + '"', '"' + $fixture + '"', '--seconds', '18', '--notify-ready', '--fit', 'fill', '--prepare-raised-desktop')
 $process = Start-Process -FilePath $hostExe -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
