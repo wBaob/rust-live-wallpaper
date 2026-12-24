@@ -11,12 +11,15 @@ mod job;
 #[path = "../monitors.rs"]
 mod monitors;
 #[cfg(windows)]
+#[path = "../power.rs"]
+mod power;
+#[cfg(windows)]
 #[path = "../session_lock.rs"]
 mod session_lock;
 // Bounded video embedding experiment; this is not the final wallpaper engine.
 #[cfg(windows)]
 mod experiment {
-    use crate::{fullscreen, ipc, job::Job, monitors, session_lock};
+    use crate::{fullscreen, ipc, job::Job, monitors, power, session_lock};
     use std::{
         env,
         path::PathBuf,
@@ -70,6 +73,7 @@ mod experiment {
         seconds: Option<u64>,
         simulate_loss: bool,
         pause_fullscreen: bool,
+        pause_on_battery: bool,
         monitor: Option<String>,
     }
     fn parse_options(
@@ -80,6 +84,7 @@ mod experiment {
             seconds: Some(8),
             simulate_loss: false,
             pause_fullscreen: false,
+            pause_on_battery: false,
             monitor: None,
         };
         let mut duration_set = false;
@@ -91,6 +96,8 @@ mod experiment {
                 result.simulate_loss = true;
             } else if arg == "--pause-when-fullscreen" && !result.pause_fullscreen {
                 result.pause_fullscreen = true;
+            } else if arg == "--pause-on-battery" && !result.pause_on_battery {
+                result.pause_on_battery = true;
             } else if arg == "--monitor" && result.monitor.is_none() {
                 let device = iter.next().ok_or("--monitor needs a device name")?;
                 let name = device.into_string().map_err(|_| "Invalid monitor name")?;
@@ -274,7 +281,7 @@ mod experiment {
                 None
             };
             let mut pause_controller = None;
-            if options.pause_fullscreen {
+            if options.pause_fullscreen || options.pause_on_battery {
                 let (server, client) = ipc::connected_pair()
                     .map_err(|e| format!("Cannot create player control pipe: {e}"))?;
                 pause_controller = Some(
@@ -309,6 +316,17 @@ mod experiment {
             let mut saw_child = false;
             let started = Instant::now();
             let mut last_foreground_check = None;
+            let mut last_power_check = None;
+            let mut foreground_reason = if options.pause_fullscreen {
+                None
+            } else {
+                Some(false)
+            };
+            let mut battery_reason = if options.pause_on_battery {
+                None
+            } else {
+                Some(false)
+            };
             println!("Video host size: {width}x{height}; press Ctrl+C to stop.");
             let mut msg: MSG = std::mem::zeroed();
             while deadline.is_none_or(|end| Instant::now() < end)
@@ -330,17 +348,27 @@ mod experiment {
                     return Err(format!("mpv exited early: {status}"));
                 }
                 if let Some(controller) = pause_controller.as_mut() {
-                    if last_foreground_check
-                        .is_none_or(|last: Instant| last.elapsed() >= Duration::from_millis(500))
+                    if options.pause_fullscreen
+                        && last_foreground_check.is_none_or(|last: Instant| {
+                            last.elapsed() >= Duration::from_millis(500)
+                        })
                     {
                         let foreground =
                             fullscreen::pause_for(fullscreen::observe(), target_monitor);
                         let lock = session_monitor
                             .as_ref()
                             .map_or(session_lock::LockState::Unknown, |monitor| monitor.state());
-                        controller.set_target(session_lock::pause_target(lock, foreground));
+                        foreground_reason = session_lock::pause_target(lock, foreground);
                         last_foreground_check = Some(Instant::now());
                     }
+                    if options.pause_on_battery
+                        && last_power_check
+                            .is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(2))
+                    {
+                        battery_reason = power::battery_pause(power::observe());
+                        last_power_check = Some(Instant::now());
+                    }
+                    controller.set_target(power::combine(foreground_reason, battery_reason));
                     controller
                         .poll()
                         .map_err(|e| format!("Player pause control failed: {e}"))?;
@@ -387,6 +415,7 @@ mod experiment {
                     seconds: Some(8),
                     simulate_loss: false,
                     pause_fullscreen: false,
+                    pause_on_battery: false,
                     monitor: None
                 }
             );
@@ -397,6 +426,7 @@ mod experiment {
                     seconds: Some(12),
                     simulate_loss: false,
                     pause_fullscreen: false,
+                    pause_on_battery: false,
                     monitor: None
                 }
             );
@@ -413,6 +443,11 @@ mod experiment {
                     .unwrap()
                     .pause_fullscreen
             );
+            assert!(
+                parse_options(args(&["--pause-on-battery"]))
+                    .unwrap()
+                    .pause_on_battery
+            );
             for values in [
                 &["--seconds", "0"][..],
                 &["--seconds", "86401"],
@@ -420,6 +455,7 @@ mod experiment {
                 &["--stay", "--seconds", "2"],
                 &["--desktop", "--desktop"],
                 &["--unknown"],
+                &["--pause-on-battery", "--pause-on-battery"],
                 &["--monitor"],
                 &["--monitor", "one", "--desktop"],
             ] {

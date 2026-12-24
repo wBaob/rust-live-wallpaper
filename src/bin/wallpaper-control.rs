@@ -47,6 +47,7 @@ mod ui {
                 GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
                 OFN_PATHMUSTEXIST, OPENFILENAMEW,
             },
+            Controls::BST_CHECKED,
             Shell::{
                 Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
                 NOTIFYICONDATAW,
@@ -63,6 +64,7 @@ mod ui {
     const MONITOR: usize = 107;
     const STOP_ALL: usize = 108;
     const RESTORE: usize = 109;
+    const BATTERY: usize = 110;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const TRAY_OPEN: u32 = 201;
     const TRAY_STOP: u32 = 202;
@@ -81,6 +83,7 @@ mod ui {
         mpv: HWND,
         video: HWND,
         monitor: HWND,
+        battery: HWND,
         choices: Vec<monitor_choice::Choice>,
         status: HWND,
         players: Sessions<Player>,
@@ -265,6 +268,9 @@ mod ui {
             .arg(mpv)
             .arg(video)
             .args(["--stay", "--pause-when-fullscreen"]);
+        if unsafe { SendMessageW(state.battery, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize {
+            command.arg("--pause-on-battery");
+        }
         match &target {
             Target::Monitor(name) => {
                 command.arg("--monitor").arg(name);
@@ -309,6 +315,9 @@ mod ui {
                             media: video,
                             monitor,
                             assignments: state.assignments.clone(),
+                            pause_on_battery: unsafe {
+                                SendMessageW(state.battery, BM_GETCHECK, 0, 0)
+                            } == BST_CHECKED as isize,
                         },
                     )
                 })
@@ -445,13 +454,24 @@ mod ui {
                     220,
                     MONITOR,
                 );
+                let battery = control(
+                    hwnd,
+                    "BUTTON",
+                    "Pause on battery (next start)",
+                    WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                    18,
+                    215,
+                    300,
+                    24,
+                    BATTERY,
+                );
                 control(
                     hwnd,
                     "BUTTON",
                     "Start wallpaper",
                     WS_TABSTOP,
                     18,
-                    225,
+                    250,
                     150,
                     34,
                     START,
@@ -462,13 +482,13 @@ mod ui {
                     "Stop selected",
                     WS_TABSTOP,
                     180,
-                    225,
+                    250,
                     135,
                     34,
                     STOP,
                 );
                 control(
-                    hwnd, "BUTTON", "Stop all", WS_TABSTOP, 325, 225, 110, 34, STOP_ALL,
+                    hwnd, "BUTTON", "Stop all", WS_TABSTOP, 325, 250, 110, 34, STOP_ALL,
                 );
                 control(
                     hwnd,
@@ -476,7 +496,7 @@ mod ui {
                     "Restore saved",
                     WS_TABSTOP,
                     445,
-                    225,
+                    250,
                     110,
                     34,
                     RESTORE,
@@ -487,12 +507,12 @@ mod ui {
                     "Choose mpv and a wallpaper file to begin.",
                     0,
                     18,
-                    279,
+                    304,
                     540,
                     50,
                     0,
                 );
-                if monitor.is_null() {
+                if monitor.is_null() || battery.is_null() {
                     return -1;
                 }
                 let mut saved_monitor = None;
@@ -509,6 +529,16 @@ mod ui {
                             .encode_wide()
                             .chain(Some(0))
                             .collect();
+                        SendMessageW(
+                            battery,
+                            BM_SETCHECK,
+                            if saved.pause_on_battery {
+                                BST_CHECKED as usize
+                            } else {
+                                0
+                            },
+                            0,
+                        );
                         saved_monitor = saved.monitor;
                         saved_assignments = saved.assignments;
                         SetWindowTextW(mpv, mpv_path.as_ptr());
@@ -561,6 +591,7 @@ mod ui {
                         mpv,
                         video,
                         monitor,
+                        battery,
                         choices,
                         status,
                         players: Sessions::default(),
@@ -732,7 +763,7 @@ mod ui {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 590,
-                390,
+                415,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,

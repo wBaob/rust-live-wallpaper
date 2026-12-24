@@ -49,3 +49,7 @@ To verify pause and resume against actual media without showing a window, run `c
 ## Session lock handling
 
 When full-screen pause is enabled, the experimental host registers for Windows session lock and unlock notifications and requests pause while the session is locked. `cargo run --release --bin session-probe` checks registration and reports the initial lock state without locking the PC. If the initial state cannot be queried, the host follows the foreground-window rule until a notification arrives. The initial lock-state interpretation targets Windows 10 and 11; Windows 7 uses reversed flags and is not supported by this implementation. Actual lock/unlock behavior and unusual session configurations remain untested.
+
+## Battery pause
+
+The control window offers **Pause on battery (next start)**. The choice applies when a wallpaper is started or restored; already-running players keep their existing setting. The choice is saved when Start wallpaper succeeds. The command-line host also accepts `--pause-on-battery`. When enabled, it checks Windows power status every two seconds. A known battery state requests pause; when power status is unknown, the previous pause state is retained unless another rule requires a pause. Battery transitions and the control window have not yet been verified on physical hardware.

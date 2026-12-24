@@ -23,6 +23,7 @@ pub struct Settings {
     pub media: PathBuf,
     pub monitor: Option<String>,
     pub assignments: Vec<Assignment>,
+    pub pause_on_battery: bool,
 }
 pub fn location() -> io::Result<PathBuf> {
     let root = std::env::var_os("LOCALAPPDATA")
@@ -126,11 +127,22 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
             });
         }
     }
+    let pause_on_battery = match value.get("pause_on_battery") {
+        None => false,
+        Some(serde_json::Value::Bool(value)) => *value,
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid battery setting",
+            ))
+        }
+    };
     Ok(Some(Settings {
         mpv,
         media,
         monitor,
         assignments,
+        pause_on_battery,
     }))
 }
 fn valid_monitor(name: &str) -> bool {
@@ -223,7 +235,7 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
         )?;
     }
     let items: Vec<_> = checked.iter().map(|a| serde_json::json!({"monitor": a.monitor, "media": a.media.as_os_str().encode_wide().collect::<Vec<u16>>() })).collect();
-    let data = serde_json::to_vec(&serde_json::json!({"version":2, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items})).map_err(io::Error::other)?;
+    let data = serde_json::to_vec(&serde_json::json!({"version":2, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "pause_on_battery":settings.pause_on_battery})).map_err(io::Error::other)?;
     if data.len() as u64 > MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -310,11 +322,13 @@ mod tests {
             media: PathBuf::from("C:\\Обои\\夜.mp4"),
             monitor: None,
             assignments: Vec::new(),
+            pause_on_battery: false,
         };
         let b = Settings {
             mpv: a.mpv.clone(),
             media: PathBuf::from("D:\\other.mp4"),
             monitor: Some("DISPLAY2".into()),
+            pause_on_battery: true,
             assignments: vec![
                 Assignment {
                     monitor: Some("DISPLAY1".into()),
@@ -336,6 +350,7 @@ mod tests {
             media: PathBuf::from("x"),
             monitor: None,
             assignments: Vec::new(),
+            pause_on_battery: false,
         };
         assert_eq!(
             save(&path, &invalid).unwrap_err().kind(),
@@ -348,6 +363,13 @@ mod tests {
         fs::write(&path, br#"{"version":1,"mpv":[65],"media":[66]}"#).unwrap();
         assert_eq!(load(&path).unwrap().unwrap().monitor, None);
         assert_eq!(load(&path).unwrap().unwrap().assignments.len(), 1);
+        assert!(!load(&path).unwrap().unwrap().pause_on_battery);
+        fs::write(
+            &path,
+            br#"{"version":1,"mpv":[65],"media":[66],"pause_on_battery":null}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
         fs::write(
             &path,
             br#"{"version":1,"mpv":[65],"media":[66],"monitor":42}"#,
