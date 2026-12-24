@@ -46,7 +46,9 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
     static string ClassName(IntPtr hwnd) {
         if (hwnd == IntPtr.Zero) return "none";
@@ -57,6 +59,14 @@ public static class WallpaperWindowProbe {
         for (int i=0; i<8 && current != IntPtr.Zero; i++) { if (i>0) result += " > "; result += ClassName(current); current = GetParent(current); }
         return result;
     }
+    public static IntPtr HideTerminalAt(int x, int y) {
+        IntPtr hit = WindowFromPoint(new Point { X=x, Y=y });
+        IntPtr root = GetAncestor(hit, 2);
+        if (ClassName(root) != "CASCADIA_HOSTING_WINDOW_CLASS") return IntPtr.Zero;
+        ShowWindow(root, 0);
+        return root;
+    }
+    public static void RestoreTerminal(IntPtr hwnd) { if (hwnd != IntPtr.Zero) ShowWindow(hwnd, 8); }
     public static string Describe(uint hostPid) {
         IntPtr parent = FindWindowW("Progman", null), previous = IntPtr.Zero;
         for (int i=0; i<256; i++) {
@@ -164,6 +174,11 @@ try {
     [System.Windows.Forms.Application]::DoEvents()
 }
 Start-Sleep -Milliseconds 500
+$terminal = [WallpaperWindowProbe]::HideTerminalAt(200, 125)
+Write-Output ('Temporarily hid isolated runner terminal: ' + ($terminal -ne [IntPtr]::Zero))
+try {
+Start-Sleep -Milliseconds 500
+$baseline = Get-SampledColors
 $hostExe = (Resolve-Path -LiteralPath './target/release/video-experiment.exe').Path
 $arguments = @('"' + $mpv + '"', '"' + $fixture + '"', '--seconds', '18', '--notify-ready', '--fit', 'fill')
 $process = Start-Process -FilePath $hostExe -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
@@ -203,4 +218,7 @@ try {
         $process.Kill()
         $process.WaitForExit()
     }
+}
+} finally {
+    [WallpaperWindowProbe]::RestoreTerminal($terminal)
 }
