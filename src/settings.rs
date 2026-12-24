@@ -19,13 +19,14 @@ pub struct Assignment {
     pub media: PathBuf,
     pub fit: Fit,
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub mpv: PathBuf,
     pub media: PathBuf,
     pub monitor: Option<String>,
     pub assignments: Vec<Assignment>,
     pub pause_on_battery: bool,
+    pub restore_on_launch: bool,
 }
 pub fn location() -> io::Result<PathBuf> {
     let root = std::env::var_os("LOCALAPPDATA")
@@ -153,12 +154,23 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
             ))
         }
     };
+    let restore_on_launch = match value.get("restore_on_launch") {
+        None => false,
+        Some(serde_json::Value::Bool(value)) => *value,
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid restore setting",
+            ))
+        }
+    };
     Ok(Some(Settings {
         mpv,
         media,
         monitor,
         assignments,
         pause_on_battery,
+        restore_on_launch,
     }))
 }
 fn valid_monitor(name: &str) -> bool {
@@ -213,6 +225,25 @@ pub fn update_assignment(
     });
     Ok(())
 }
+#[derive(Debug)]
+pub enum PreferenceError {
+    Read(io::Error),
+    Save(io::Error),
+}
+impl std::fmt::Display for PreferenceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read(error) | Self::Save(error) => write!(f, "{error}"),
+        }
+    }
+}
+pub fn set_restore_on_launch(path: &Path, enabled: bool) -> Result<(), PreferenceError> {
+    let mut settings = load(path)
+        .map_err(PreferenceError::Read)?
+        .unwrap_or_default();
+    settings.restore_on_launch = enabled;
+    save(path, &settings).map_err(PreferenceError::Save)
+}
 pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
     if settings
         .monitor
@@ -257,7 +288,7 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
         )?;
     }
     let items: Vec<_> = checked.iter().map(|a| serde_json::json!({"monitor": a.monitor, "media": a.media.as_os_str().encode_wide().collect::<Vec<u16>>(), "fit": a.fit.name() })).collect();
-    let data = serde_json::to_vec(&serde_json::json!({"version":2, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "pause_on_battery":settings.pause_on_battery})).map_err(io::Error::other)?;
+    let data = serde_json::to_vec(&serde_json::json!({"version":2, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "pause_on_battery":settings.pause_on_battery, "restore_on_launch":settings.restore_on_launch})).map_err(io::Error::other)?;
     if data.len() as u64 > MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -317,6 +348,51 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn restore_preference_preserves_assignments_and_rejects_corrupt_files() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-wallpaper-preference-{}-{}.json",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        set_restore_on_launch(&path, true).unwrap();
+        let mut saved = load(&path).unwrap().unwrap();
+        assert!(saved.restore_on_launch);
+        saved.mpv = PathBuf::from("mpv.exe");
+        saved.media = PathBuf::from("clip.mp4");
+        update_assignment(
+            &mut saved.assignments,
+            Some("DISPLAY1".into()),
+            saved.media.clone(),
+            Fit::Fill,
+        )
+        .unwrap();
+        save(&path, &saved).unwrap();
+        set_restore_on_launch(&path, false).unwrap();
+        saved.restore_on_launch = false;
+        assert_eq!(load(&path).unwrap(), Some(saved));
+        fs::write(&path, b"{broken").unwrap();
+        assert!(matches!(
+            set_restore_on_launch(&path, true),
+            Err(PreferenceError::Read(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"{broken");
+        fs::write(
+            &path,
+            br#"{"version":2,"mpv":[],"media":[],"assignments":[],"restore_on_launch":null}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        fs::remove_file(&path).unwrap();
+        let blocked_parent = path.with_extension("file");
+        fs::write(&blocked_parent, b"sentinel").unwrap();
+        assert!(matches!(
+            set_restore_on_launch(&blocked_parent.join("settings.json"), true),
+            Err(PreferenceError::Save(_))
+        ));
+        assert_eq!(fs::read(&blocked_parent).unwrap(), b"sentinel");
+        fs::remove_file(blocked_parent).unwrap();
+    }
+    #[test]
     fn assignment_updates_keep_monitors_independent_and_desktop_exclusive() {
         let mut a = Vec::new();
         update_assignment(
@@ -369,12 +445,14 @@ mod tests {
             monitor: None,
             assignments: Vec::new(),
             pause_on_battery: false,
+            restore_on_launch: false,
         };
         let b = Settings {
             mpv: a.mpv.clone(),
             media: PathBuf::from("D:\\other.mp4"),
             monitor: Some("DISPLAY2".into()),
             pause_on_battery: true,
+            restore_on_launch: true,
             assignments: vec![
                 Assignment {
                     monitor: Some("DISPLAY1".into()),
@@ -399,6 +477,7 @@ mod tests {
             monitor: None,
             assignments: Vec::new(),
             pause_on_battery: false,
+            restore_on_launch: false,
         };
         assert_eq!(
             save(&path, &invalid).unwrap_err().kind(),
@@ -412,11 +491,13 @@ mod tests {
         assert_eq!(load(&path).unwrap().unwrap().monitor, None);
         assert_eq!(load(&path).unwrap().unwrap().assignments.len(), 1);
         assert!(!load(&path).unwrap().unwrap().pause_on_battery);
+        assert!(!load(&path).unwrap().unwrap().restore_on_launch);
         assert_eq!(
             load(&path).unwrap().unwrap().assignments[0].fit,
             Fit::Contain
         );
         fs::write(&path, br#"{"version":2,"mpv":[65],"media":[66],"assignments":[{"monitor":"A","media":[66]}]}"#).unwrap();
+        assert!(!load(&path).unwrap().unwrap().restore_on_launch);
         assert_eq!(
             load(&path).unwrap().unwrap().assignments[0].fit,
             Fit::Contain

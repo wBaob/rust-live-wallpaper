@@ -88,8 +88,10 @@ mod ui {
     const BATTERY: usize = 110;
     const FIT: usize = 111;
     const PAUSE_ALL: usize = 112;
+    const AUTO_RESTORE: usize = 113;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
+    const RESTORE_ON_OPEN: u32 = WM_APP + 12;
     const CLASS_NAME: &str = "RustLiveWallpaperControl";
     const INSTANCE_NAME: &str = r"Local\RustLiveWallpaper.Control.v1";
     const TRAY_OPEN: u32 = 201;
@@ -151,6 +153,8 @@ mod ui {
         battery: HWND,
         fit: HWND,
         pause_button: HWND,
+        restore_checkbox: HWND,
+        restore_on_launch: bool,
         manually_paused: bool,
         choices: Vec<monitor_choice::Choice>,
         status: HWND,
@@ -572,7 +576,12 @@ mod ui {
         }
         state.assignments = assignments;
         if !state.settings_readable {
-            return Some("Saved settings could not be read; original retained.".into());
+            return Some(
+                state
+                    .settings_warning
+                    .clone()
+                    .unwrap_or_else(|| "Saved settings are unavailable; original retained.".into()),
+            );
         }
         settings::location()
             .and_then(|path| {
@@ -584,23 +593,58 @@ mod ui {
                         monitor,
                         assignments: state.assignments.clone(),
                         pause_on_battery: request.battery,
+                        restore_on_launch: state.restore_on_launch,
                     },
                 )
             })
             .err()
             .map(|e| format!("Settings not saved: {e}"))
     }
+    fn set_restore_preference(state: &mut State, enabled: bool) -> String {
+        if !state.settings_readable {
+            return "Settings are unavailable; the previous choice was retained.".into();
+        }
+        let path = match settings::location() {
+            Ok(path) => path,
+            Err(error) => return format!("Could not update settings: {error}"),
+        };
+        match settings::set_restore_on_launch(&path, enabled) {
+            Ok(()) => {
+                state.restore_on_launch = enabled;
+                if state
+                    .settings_warning
+                    .as_deref()
+                    .is_some_and(|warning| warning.starts_with("Could not update settings:"))
+                {
+                    state.settings_warning = None;
+                }
+                if enabled {
+                    "Saved wallpapers will be restored when this app opens.".into()
+                } else {
+                    "Automatic restore on app launch is off.".into()
+                }
+            }
+            Err(error) => {
+                if matches!(error, settings::PreferenceError::Read(_)) {
+                    state.settings_readable = false;
+                }
+                let warning = format!("Could not update settings: {error}");
+                state.settings_warning = Some(warning.clone());
+                warning
+            }
+        }
+    }
     fn restore_saved(state: &mut State) -> String {
         if !state.settings_readable {
-            return "Saved settings could not be read; nothing restored.".into();
-        }
-        let mpv = PathBuf::from(unsafe { text(state.mpv) });
-        if !mpv.is_file() {
-            return "Choose a valid mpv executable before restoring.".into();
+            return "Saved settings are unavailable; nothing restored.".into();
         }
         let assignments = state.assignments.clone();
         if assignments.is_empty() {
             return "No saved wallpaper assignments.".into();
+        }
+        let mpv = PathBuf::from(unsafe { text(state.mpv) });
+        if !mpv.is_file() {
+            return "Choose a valid mpv executable before restoring.".into();
         }
         let report = restore::restore_each(&assignments, |assignment| {
             let target = assignment
@@ -649,6 +693,17 @@ mod ui {
         match msg {
             SHOW_CONTROLS => {
                 show_controls(hwnd);
+                0
+            }
+            RESTORE_ON_OPEN => {
+                STATE.with(|slot| {
+                    if let Some(state) = slot.borrow_mut().as_mut() {
+                        if state.restore_on_launch {
+                            let message = restore_saved(state);
+                            set_text(state.status, &message);
+                        }
+                    }
+                });
                 0
             }
             TRAY_MESSAGE => {
@@ -806,6 +861,17 @@ mod ui {
                     34,
                     PAUSE_ALL,
                 );
+                let restore_checkbox = control(
+                    hwnd,
+                    "BUTTON",
+                    "Restore saved on app launch",
+                    WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                    190,
+                    370,
+                    315,
+                    24,
+                    AUTO_RESTORE,
+                );
                 let status = control(
                     hwnd,
                     "STATIC",
@@ -817,7 +883,11 @@ mod ui {
                     50,
                     0,
                 );
-                if monitor.is_null() || battery.is_null() || fit.is_null() || pause_button.is_null()
+                if monitor.is_null()
+                    || battery.is_null()
+                    || fit.is_null()
+                    || pause_button.is_null()
+                    || restore_checkbox.is_null()
                 {
                     return -1;
                 }
@@ -826,6 +896,7 @@ mod ui {
                         return -1;
                     }
                 }
+                let mut restore_on_launch = false;
                 let mut saved_monitor = None;
                 let mut saved_assignments = Vec::new();
                 let mut settings_readable = true;
@@ -844,6 +915,17 @@ mod ui {
                             battery,
                             BM_SETCHECK,
                             if saved.pause_on_battery {
+                                BST_CHECKED as usize
+                            } else {
+                                0
+                            },
+                            0,
+                        );
+                        restore_on_launch = saved.restore_on_launch;
+                        SendMessageW(
+                            restore_checkbox,
+                            BM_SETCHECK,
+                            if restore_on_launch {
                                 BST_CHECKED as usize
                             } else {
                                 0
@@ -914,6 +996,8 @@ mod ui {
                         battery,
                         fit,
                         pause_button,
+                        restore_checkbox,
+                        restore_on_launch,
                         manually_paused: false,
                         choices,
                         status,
@@ -926,6 +1010,12 @@ mod ui {
                     })
                 });
                 SetTimer(hwnd, 1, 500, None);
+                if restore_on_launch && PostMessageW(hwnd, RESTORE_ON_OPEN, 0, 0) == 0 {
+                    set_text(
+                        status,
+                        "Could not start automatic restore. Use Restore saved.",
+                    );
+                }
                 0
             }
             WM_COMMAND => {
@@ -968,6 +1058,27 @@ mod ui {
                         if !target.is_null() {
                             choose_file(hwnd, target, id == MPV_BROWSE);
                         }
+                    }
+                    AUTO_RESTORE if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        STATE.with(|s| {
+                            if let Some(state) = s.borrow_mut().as_mut() {
+                                let enabled =
+                                    SendMessageW(state.restore_checkbox, BM_GETCHECK, 0, 0)
+                                        == BST_CHECKED as isize;
+                                let message = set_restore_preference(state, enabled);
+                                SendMessageW(
+                                    state.restore_checkbox,
+                                    BM_SETCHECK,
+                                    if state.restore_on_launch {
+                                        BST_CHECKED as usize
+                                    } else {
+                                        0
+                                    },
+                                    0,
+                                );
+                                set_text(state.status, &message);
+                            }
+                        })
                     }
                     PAUSE_ALL => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {

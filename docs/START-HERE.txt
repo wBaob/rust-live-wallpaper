@@ -16,8 +16,9 @@ available until you have checked it on your system.
 5. Stop selected or Stop all stops playback. Closing the window hides it to the
    notification area when available. Use the tray menu to reopen or exit.
    If the tray cannot be created, closing exits and stops playback.
-6. Saved assignments can be restarted with Restore saved. They do not start
-   automatically when the application opens.
+6. Use Restore saved to restart assignments. Optionally select Restore saved on
+   app launch to try them when the application opens. The option does not add
+   the application to Windows startup.
 
 Paths and assignments are stored in
 %LOCALAPPDATA%\RustLiveWallpaper\settings.json. If the application cannot read
