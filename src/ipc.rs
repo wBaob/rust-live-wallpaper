@@ -150,6 +150,9 @@ impl PauseController {
             let line: Vec<u8> = self.incoming.drain(..=end).collect();
             let value: serde_json::Value =
                 serde_json::from_slice(&line).map_err(io::Error::other)?;
+            if let Some(error) = media_error(&value) {
+                return Err(io::Error::other(error));
+            }
             match value["event"].as_str() {
                 Some("file-loaded") => self.file_loaded = true,
                 Some("start-file" | "end-file") => {
@@ -226,6 +229,30 @@ impl PauseController {
     }
 }
 
+fn media_error(event: &serde_json::Value) -> Option<String> {
+    if event["event"] != "end-file" || event["reason"] != "error" {
+        return None;
+    }
+    let detail: String = event["file_error"]
+        .as_str()
+        .unwrap_or("unknown playback error")
+        .chars()
+        .take(200)
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    if detail.trim().is_empty() {
+        Some("mpv could not play media: unknown playback error".into())
+    } else {
+        Some(format!("mpv could not play media: {detail}"))
+    }
+}
+
 fn selected_video(response: &serde_json::Value) -> io::Result<bool> {
     match (response["error"].as_str(), response["data"].as_str()) {
         (Some("success"), Some("video")) => Ok(true),
@@ -239,6 +266,40 @@ fn selected_video(response: &serde_json::Value) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reports_only_playback_errors_and_sanitizes_details() {
+        use super::media_error;
+        assert_eq!(media_error(&serde_json::json!({"event":"end-file","reason":"error","file_error":"unrecognized file format"})).as_deref(), Some("mpv could not play media: unrecognized file format"));
+        assert_eq!(
+            media_error(&serde_json::json!({"event":"end-file","reason":"error"})).as_deref(),
+            Some("mpv could not play media: unknown playback error")
+        );
+        assert_eq!(
+            media_error(
+                &serde_json::json!({"event":"end-file","reason":"error","file_error":"bad\nfile"})
+            )
+            .as_deref(),
+            Some("mpv could not play media: bad file")
+        );
+        assert_eq!(
+            media_error(&serde_json::json!({"event":"end-file","reason":"eof"})),
+            None
+        );
+        assert_eq!(
+            media_error(&serde_json::json!({"event":"file-loaded","reason":"error"})),
+            None
+        );
+        let long = "x".repeat(250);
+        assert_eq!(
+            media_error(
+                &serde_json::json!({"event":"end-file","reason":"error","file_error":long})
+            )
+            .unwrap()
+            .chars()
+            .count(),
+            "mpv could not play media: ".len() + 200
+        );
+    }
     #[test]
     fn selected_video_requires_a_valid_response() {
         use super::selected_video;

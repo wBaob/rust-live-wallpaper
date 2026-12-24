@@ -21,10 +21,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let mpv = args
         .next()
-        .ok_or("Usage: ipc-probe <mpv.exe> [media-file]")?;
+        .ok_or("Usage: ipc-probe <mpv.exe> [media-file [--exit-on-error]]")?;
     let media = args.next();
+    let exit_on_error = match args.next() {
+        None => false,
+        Some(option) if option == "--exit-on-error" && media.is_some() => true,
+        _ => return Err("Usage: ipc-probe <mpv.exe> [media-file [--exit-on-error]]".into()),
+    };
     if args.next().is_some() {
-        return Err("Usage: ipc-probe <mpv.exe> [media-file]".into());
+        return Err("Usage: ipc-probe <mpv.exe> [media-file [--exit-on-error]]".into());
     }
     let (server, client) = ipc::connected_pair()?;
     let mut controller = ipc::PauseController::new(client)?;
@@ -32,7 +37,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     command
         .args([
             "--no-config",
-            "--idle=yes",
+            if exit_on_error {
+                "--idle=no"
+            } else {
+                "--idle=yes"
+            },
             "--vo=null",
             "--ao=null",
             "--input-ipc-client=fd://0",

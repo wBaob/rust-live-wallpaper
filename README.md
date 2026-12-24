@@ -54,7 +54,7 @@ When full-screen pause is enabled, the experimental host registers for Windows s
 
 The control window offers **Pause on battery (next start)**. The choice applies when a wallpaper is started or restored; already-running players keep their existing setting. The choice is saved when the player reports a selected video track and its embedded child window exists. The command-line host also accepts `--pause-on-battery`. When enabled, it checks Windows power status every two seconds. A known battery state requests pause; when power status is unknown, the previous pause state is retained unless another rule requires a pause. Battery transitions and the control window have not yet been verified on physical hardware.
 
-If a wallpaper host exits, the control window attempts to report its last error message; if the output is unavailable, it reports the exit status. Error output is held temporarily in memory, limited to the last 8 KiB, and is not written to a log by the control window. Messages may include file paths.
+The host reports mpv playback failures when they arrive as an `end-file` error event; ordinary end-of-file events are not treated as errors. If a wallpaper host exits, the control window attempts to report its last error message; if the output is unavailable, it reports the exit status. Error output is held temporarily in memory, limited to the last 8 KiB, and is not written to a log by the control window. Messages may include file paths.
 
 ## Replacing a running wallpaper
 

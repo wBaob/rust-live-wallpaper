@@ -469,7 +469,15 @@ mod experiment {
                             stable: recovery::stable(child_seen_at, started.elapsed()),
                         });
                     }
-                    return Err(format!("mpv exited early: {status}"));
+                    let detail = pause_controller
+                        .as_mut()
+                        .and_then(|controller| controller.poll().err());
+                    return Err(match detail {
+                        Some(error) => {
+                            format!("mpv exited early: {status}; player control: {error}")
+                        }
+                        None => format!("mpv exited early: {status}"),
+                    });
                 }
                 if (options.desktop || options.monitor.is_some())
                     && last_display_check.elapsed() >= Duration::from_secs(2)
