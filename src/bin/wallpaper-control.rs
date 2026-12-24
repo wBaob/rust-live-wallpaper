@@ -97,6 +97,9 @@ mod ui {
     const PAUSE_ALL: usize = 112;
     const AUTO_RESTORE: usize = 113;
     const START_WITH_WINDOWS: usize = 114;
+    const LIBRARY: usize = 115;
+    const LIBRARY_ADD: usize = 116;
+    const LIBRARY_REMOVE: usize = 117;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -165,6 +168,8 @@ mod ui {
         restore_on_launch: bool,
         startup_checkbox: HWND,
         startup_enabled: bool,
+        library_control: HWND,
+        library: Vec<PathBuf>,
         manually_paused: bool,
         choices: Vec<monitor_choice::Choice>,
         status: HWND,
@@ -604,6 +609,7 @@ mod ui {
                         media: request.media,
                         monitor,
                         assignments: state.assignments.clone(),
+                        library: state.library.clone(),
                         pause_on_battery: request.battery,
                         restore_on_launch: state.restore_on_launch,
                     },
@@ -669,6 +675,76 @@ mod ui {
                 }
                 format!("Could not change Windows startup: {error}")
             }
+        }
+    }
+    unsafe fn refresh_library(state: &State, selected: Option<usize>) -> Result<(), String> {
+        SendMessageW(state.library_control, CB_RESETCONTENT, 0, 0);
+        for entry in &state.library {
+            let text: Vec<u16> = entry.as_os_str().encode_wide().chain(Some(0)).collect();
+            if SendMessageW(
+                state.library_control,
+                CB_ADDSTRING,
+                0,
+                text.as_ptr() as LPARAM,
+            ) < 0
+            {
+                return Err("Could not update wallpaper library.".into());
+            }
+        }
+        if let Some(index) = selected {
+            if SendMessageW(state.library_control, CB_SETCURSEL, index, 0) < 0 {
+                return Err("Could not select library item.".into());
+            }
+        }
+        Ok(())
+    }
+    fn change_library(state: &mut State, add: bool) -> String {
+        if !state.settings_readable {
+            return "Settings are unavailable; library was not changed.".into();
+        }
+        let mut next = state.library.clone();
+        let selected = if add {
+            let path = match paths::absolute_input(&PathBuf::from(unsafe { text(state.video) })) {
+                Ok(path) => path,
+                Err(error) => return format!("Could not resolve media path: {error}"),
+            };
+            if !path.is_file() {
+                return "Choose an existing wallpaper file first.".into();
+            }
+            match settings::add_to_library(&mut next, path) {
+                Ok(true) => Some(next.len() - 1),
+                Ok(false) => return "That file is already in the library.".into(),
+                Err(error) => return format!("Could not add to library: {error}"),
+            }
+        } else {
+            let index = unsafe { SendMessageW(state.library_control, CB_GETCURSEL, 0, 0) };
+            let Ok(index) = usize::try_from(index) else {
+                return "Choose a library item to remove.".into();
+            };
+            if index >= next.len() {
+                return "Choose a library item to remove.".into();
+            }
+            next.remove(index);
+            None
+        };
+        let path = match settings::location() {
+            Ok(path) => path,
+            Err(error) => return format!("Could not save library: {error}"),
+        };
+        if let Err(error) = settings::set_library(&path, next.clone()) {
+            if matches!(error, settings::PreferenceError::Read(_)) {
+                state.settings_readable = false;
+            }
+            return format!("Could not save library: {error}");
+        }
+        state.library = next;
+        if let Err(error) = unsafe { refresh_library(state, selected) } {
+            return error;
+        }
+        if add {
+            "Added to library.".into()
+        } else {
+            "Removed from library; the file was not deleted.".into()
         }
     }
     fn restore_saved(state: &mut State) -> String {
@@ -923,13 +999,47 @@ mod ui {
                     24,
                     START_WITH_WINDOWS,
                 );
+                control(hwnd, "STATIC", "Wallpaper library", 0, 18, 441, 430, 20, 0);
+                let library_control = control(
+                    hwnd,
+                    "COMBOBOX",
+                    "",
+                    WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+                    18,
+                    464,
+                    315,
+                    220,
+                    LIBRARY,
+                );
+                let library_add = control(
+                    hwnd,
+                    "BUTTON",
+                    "Add file",
+                    WS_TABSTOP,
+                    343,
+                    462,
+                    100,
+                    30,
+                    LIBRARY_ADD,
+                );
+                let library_remove = control(
+                    hwnd,
+                    "BUTTON",
+                    "Remove",
+                    WS_TABSTOP,
+                    453,
+                    462,
+                    102,
+                    30,
+                    LIBRARY_REMOVE,
+                );
                 let status = control(
                     hwnd,
                     "STATIC",
                     "Choose mpv and a wallpaper file to begin.",
                     0,
                     18,
-                    450,
+                    510,
                     540,
                     50,
                     0,
@@ -940,6 +1050,12 @@ mod ui {
                     || pause_button.is_null()
                     || restore_checkbox.is_null()
                     || startup_checkbox.is_null()
+                    || mpv.is_null()
+                    || video.is_null()
+                    || status.is_null()
+                    || library_control.is_null()
+                    || library_add.is_null()
+                    || library_remove.is_null()
                 {
                     return -1;
                 }
@@ -987,6 +1103,7 @@ mod ui {
                 let mut restore_on_launch = false;
                 let mut saved_monitor = None;
                 let mut saved_assignments = Vec::new();
+                let mut saved_library = Vec::new();
                 let mut settings_readable = true;
                 let mut settings_warning = None;
                 match settings::location().and_then(|path| settings::load(&path)) {
@@ -1022,6 +1139,7 @@ mod ui {
                         );
                         saved_monitor = saved.monitor;
                         saved_assignments = saved.assignments;
+                        saved_library = saved.library;
                         SetWindowTextW(mpv, mpv_path.as_ptr());
                         SetWindowTextW(video, media_path.as_ptr());
                     }
@@ -1093,6 +1211,8 @@ mod ui {
                         restore_on_launch,
                         startup_checkbox,
                         startup_enabled,
+                        library_control,
+                        library: saved_library,
                         manually_paused: false,
                         choices,
                         status,
@@ -1103,6 +1223,13 @@ mod ui {
                         settings_warning,
                         assignments: saved_assignments,
                     })
+                });
+                STATE.with(|slot| {
+                    if let Some(state) = slot.borrow().as_ref() {
+                        if let Err(error) = refresh_library(state, None) {
+                            set_text(status, &error);
+                        }
+                    }
                 });
                 SetTimer(hwnd, 1, 500, None);
                 if restore_on_launch && PostMessageW(hwnd, RESTORE_ON_OPEN, 0, 0) == 0 {
@@ -1115,6 +1242,26 @@ mod ui {
             }
             WM_COMMAND => {
                 let id = w & 0xffff;
+                if id == LIBRARY && ((w >> 16) & 0xffff) == CBN_SELCHANGE as usize {
+                    let chosen = STATE.with(|slot| {
+                        let state = slot.borrow();
+                        let state = state.as_ref()?;
+                        let index = usize::try_from(SendMessageW(
+                            state.library_control,
+                            CB_GETCURSEL,
+                            0,
+                            0,
+                        ))
+                        .ok()?;
+                        Some((state.video, state.library.get(index)?.clone()))
+                    });
+                    if let Some((video, path)) = chosen {
+                        let text: Vec<u16> =
+                            path.as_os_str().encode_wide().chain(Some(0)).collect();
+                        SetWindowTextW(video, text.as_ptr());
+                    }
+                    return 0;
+                }
                 if id == MONITOR && ((w >> 16) & 0xffff) == CBN_SELCHANGE as usize {
                     let saved = STATE.with(|s| {
                         let state = s.borrow();
@@ -1143,6 +1290,14 @@ mod ui {
                     return 0;
                 }
                 match id {
+                    LIBRARY_ADD | LIBRARY_REMOVE if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow_mut().as_mut() {
+                                let message = change_library(state, id == LIBRARY_ADD);
+                                set_text(state.status, &message);
+                            }
+                        });
+                    }
                     MPV_BROWSE | VIDEO_BROWSE => {
                         let target = STATE.with(|s| {
                             s.borrow()
@@ -1428,7 +1583,7 @@ mod ui {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 590,
-                570,
+                630,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,

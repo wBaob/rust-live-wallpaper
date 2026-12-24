@@ -25,6 +25,7 @@ pub struct Settings {
     pub media: PathBuf,
     pub monitor: Option<String>,
     pub assignments: Vec<Assignment>,
+    pub library: Vec<PathBuf>,
     pub pause_on_battery: bool,
     pub restore_on_launch: bool,
 }
@@ -52,7 +53,7 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
     }
     let value: serde_json::Value =
         serde_json::from_slice(&data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    if value["version"] != 1 && value["version"] != 2 {
+    if value["version"] != 1 && value["version"] != 2 && value["version"] != 3 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unsupported settings version",
@@ -144,6 +145,38 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
             });
         }
     }
+    let mut library: Vec<PathBuf> = Vec::new();
+    if value["version"] == 3 && value.get("library").is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "missing library",
+        ));
+    }
+    if let Some(raw) = value.get("library") {
+        let items = raw
+            .as_array()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid library"))?;
+        if items.len() > 256 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "library is too large",
+            ));
+        }
+        for item in items {
+            let units: Vec<u16> = serde_json::from_value(item.clone())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let entry = PathBuf::from(OsString::from_wide(&units));
+            if !valid_library_entry(&entry)
+                || library.iter().any(|old| same_library_entry(old, &entry))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid library entry",
+                ));
+            }
+            library.push(entry);
+        }
+    }
     let pause_on_battery = match value.get("pause_on_battery") {
         None => false,
         Some(serde_json::Value::Bool(value)) => *value,
@@ -169,9 +202,46 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
         media,
         monitor,
         assignments,
+        library,
         pause_on_battery,
         restore_on_launch,
     }))
+}
+fn valid_library_entry(path: &Path) -> bool {
+    let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+    path.is_absolute() && !units.is_empty() && units.len() <= 32767 && !units.contains(&0)
+}
+pub fn same_library_entry(a: &Path, b: &Path) -> bool {
+    fn fold(c: u16) -> u16 {
+        if (b'A' as u16..=b'Z' as u16).contains(&c) {
+            c + 32
+        } else {
+            c
+        }
+    }
+    a.as_os_str()
+        .encode_wide()
+        .map(fold)
+        .eq(b.as_os_str().encode_wide().map(fold))
+}
+pub fn add_to_library(library: &mut Vec<PathBuf>, path: PathBuf) -> io::Result<bool> {
+    if !valid_library_entry(&path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid library path",
+        ));
+    }
+    if library.iter().any(|old| same_library_entry(old, &path)) {
+        return Ok(false);
+    }
+    if library.len() >= 256 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "library is full",
+        ));
+    }
+    library.push(path);
+    Ok(true)
 }
 fn valid_monitor(name: &str) -> bool {
     !name.is_empty() && name.len() <= 128 && !name.contains('\0')
@@ -244,6 +314,13 @@ pub fn set_restore_on_launch(path: &Path, enabled: bool) -> Result<(), Preferenc
     settings.restore_on_launch = enabled;
     save(path, &settings).map_err(PreferenceError::Save)
 }
+pub fn set_library(path: &Path, library: Vec<PathBuf>) -> Result<(), PreferenceError> {
+    let mut settings = load(path)
+        .map_err(PreferenceError::Read)?
+        .unwrap_or_default();
+    settings.library = library;
+    save(path, &settings).map_err(PreferenceError::Save)
+}
 pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
     if settings
         .monitor
@@ -287,8 +364,21 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
             assignment.fit,
         )?;
     }
+    let mut library: Vec<PathBuf> = Vec::new();
+    for entry in &settings.library {
+        if !add_to_library(&mut library, entry.clone())? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "duplicate library entry",
+            ));
+        }
+    }
+    let library: Vec<Vec<u16>> = library
+        .iter()
+        .map(|entry| entry.as_os_str().encode_wide().collect())
+        .collect();
     let items: Vec<_> = checked.iter().map(|a| serde_json::json!({"monitor": a.monitor, "media": a.media.as_os_str().encode_wide().collect::<Vec<u16>>(), "fit": a.fit.name() })).collect();
-    let data = serde_json::to_vec(&serde_json::json!({"version":2, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "pause_on_battery":settings.pause_on_battery, "restore_on_launch":settings.restore_on_launch})).map_err(io::Error::other)?;
+    let data = serde_json::to_vec(&serde_json::json!({"version":3, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "library":library, "pause_on_battery":settings.pause_on_battery, "restore_on_launch":settings.restore_on_launch})).map_err(io::Error::other)?;
     if data.len() as u64 > MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -347,6 +437,79 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn library_updates_preserve_settings_and_refuse_invalid_or_corrupt_data() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-wallpaper-library-{}-{}.json",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut saved = Settings {
+            mpv: PathBuf::from(r"C:\mpv.exe"),
+            restore_on_launch: true,
+            ..Settings::default()
+        };
+        update_assignment(
+            &mut saved.assignments,
+            None,
+            PathBuf::from(r"C:\wallpaper.mp4"),
+            Fit::Fill,
+        )
+        .unwrap();
+        save(&path, &saved).unwrap();
+        let mut library = Vec::new();
+        assert!(add_to_library(&mut library, PathBuf::from(r"C:\Wallpapers\one.mp4")).unwrap());
+        assert!(!add_to_library(&mut library, PathBuf::from(r"c:\wallpapers\ONE.mp4")).unwrap());
+        assert!(add_to_library(&mut library, PathBuf::from(r"C:\Wallpapers\夜.png")).unwrap());
+        assert!(add_to_library(&mut library, PathBuf::from("relative.mp4")).is_err());
+        set_library(&path, library.clone()).unwrap();
+        saved.library = library.clone();
+        assert_eq!(load(&path).unwrap(), Some(saved));
+        set_restore_on_launch(&path, false).unwrap();
+        assert_eq!(load(&path).unwrap().unwrap().library, library);
+        library.remove(0);
+        set_library(&path, library.clone()).unwrap();
+        assert_eq!(load(&path).unwrap().unwrap().library, library);
+        let before = fs::read(&path).unwrap();
+        library.push(library[0].clone());
+        assert!(matches!(
+            set_library(&path, library),
+            Err(PreferenceError::Save(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        fs::write(
+            &path,
+            br#"{"version":3,"mpv":[],"media":[],"assignments":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        fs::write(
+            &path,
+            br#"{"version":2,"mpv":[],"media":[],"assignments":[]}"#,
+        )
+        .unwrap();
+        assert!(load(&path).unwrap().unwrap().library.is_empty());
+        fs::write(&path, b"{broken").unwrap();
+        assert!(matches!(
+            set_library(&path, Vec::new()),
+            Err(PreferenceError::Read(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"{broken");
+        fs::remove_file(&path).unwrap();
+    }
+    #[test]
+    fn library_limit_is_checked_without_removing_existing_entries() {
+        let mut entries = Vec::new();
+        for n in 0..256 {
+            assert!(add_to_library(
+                &mut entries,
+                PathBuf::from(format!(r"C:\wallpapers\{n}.mp4"))
+            )
+            .unwrap());
+        }
+        assert!(add_to_library(&mut entries, PathBuf::from(r"C:\wallpapers\extra.mp4")).is_err());
+        assert_eq!(entries.len(), 256);
+    }
     #[test]
     fn restore_preference_preserves_assignments_and_rejects_corrupt_files() {
         let path = std::env::temp_dir().join(format!(
@@ -444,6 +607,7 @@ mod tests {
             media: PathBuf::from("C:\\Обои\\夜.mp4"),
             monitor: None,
             assignments: Vec::new(),
+            library: Vec::new(),
             pause_on_battery: false,
             restore_on_launch: false,
         };
@@ -453,6 +617,7 @@ mod tests {
             monitor: Some("DISPLAY2".into()),
             pause_on_battery: true,
             restore_on_launch: true,
+            library: vec![PathBuf::from("C:\\Wallpapers\\夜.mp4")],
             assignments: vec![
                 Assignment {
                     monitor: Some("DISPLAY1".into()),
@@ -468,6 +633,11 @@ mod tests {
         };
         assert!(load(&path).unwrap().is_none());
         save(&path, &a).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap()
+                ["version"],
+            3
+        );
         assert_eq!(load(&path).unwrap(), Some(a));
         save(&path, &b).unwrap();
         assert_eq!(load(&path).unwrap(), Some(b));
@@ -476,6 +646,7 @@ mod tests {
             media: PathBuf::from("x"),
             monitor: None,
             assignments: Vec::new(),
+            library: Vec::new(),
             pause_on_battery: false,
             restore_on_launch: false,
         };

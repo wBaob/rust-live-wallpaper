@@ -107,3 +107,7 @@ Enable **Restore saved on app launch** to attempt saved assignments when the con
 The application does not intentionally replace or remove an entry with its name that points to a different command. If the application folder moves, the old startup entry can remain and the checkbox may become unavailable; manage the old entry in Windows before registering the new location. Concurrent changes by another program are not coordinated. Registry behaviour is tested under an isolated temporary key; real sign-in, the control window and tray behaviour are not yet verified.
 
 Paths entered when starting a wallpaper are converted to absolute paths before they are saved, so new assignments do not depend on the working directory at the next launch. Assignments saved by older versions may still contain relative paths; select those files again to update them.
+
+## Wallpaper library
+
+Choose a local video or image and select **Add file** to keep its path in the library. Select an entry to put it in the wallpaper field, then choose a display and start it. **Remove** removes the selected entry from the list; it does not delete the file or change saved monitor assignments. Entries can be kept when files are temporarily unavailable. The library holds up to 256 paths and is stored in the same local settings file as assignments. Existing version 1 and 2 settings can be read. After this build saves settings in version 3, older builds refuse to update that file; keep a backup before downgrading. The controls have not yet been tested interactively.

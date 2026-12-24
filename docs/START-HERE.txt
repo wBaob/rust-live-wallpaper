@@ -21,8 +21,14 @@ available until you have checked it on your system.
    app with Windows to register the app for this user's Windows sign-in. Both
    options are needed to restore wallpapers after sign-in.
 
-Paths and assignments are stored in
+Use Add file to keep the current wallpaper path in the library. Choose an entry
+from the list to put it in the wallpaper field. Remove only removes the entry;
+it does not delete the original file or stop a running wallpaper.
+
+Paths, library entries, and assignments are stored in
 %LOCALAPPDATA%\RustLiveWallpaper\settings.json. If the application cannot read
 that file, it reports the problem and does not overwrite it in that session.
+Once this build saves settings, older builds cannot update the new format.
+Keep a backup of settings.json if you may need to downgrade.
 The executable files and included notices can be checked with SHA256SUMS.txt.
 The archive is unsigned and requires a separately supplied compatible mpv build.
