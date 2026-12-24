@@ -53,6 +53,7 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool SetWindowTextW(IntPtr hwnd, string text);
     [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int size);
     static string ClassName(IntPtr hwnd) {
         if (hwnd == IntPtr.Zero) return "none";
         var name = new StringBuilder(256); return GetClassNameW(hwnd, name, name.Capacity) > 0 ? name.ToString() : "unknown";
@@ -79,6 +80,16 @@ public static class WallpaperWindowProbe {
         SendMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero); return true;
     }
     public static bool HideControl(IntPtr hwnd) { return ShowWindow(hwnd, 0); }
+    public static string ControlStatus(IntPtr hwnd) {
+        IntPtr previous = IntPtr.Zero; string last = "";
+        for (int i=0; i<128; i++) {
+            IntPtr item = FindWindowExW(hwnd, previous, "Static", null);
+            if (item == IntPtr.Zero || item == previous) break;
+            var value = new StringBuilder(1024); GetWindowTextW(item, value, value.Capacity);
+            last = value.ToString(); previous = item;
+        }
+        return last;
+    }
     public static string DesktopTopology() {
         IntPtr previous = IntPtr.Zero; var rows = new System.Collections.Generic.List<string>();
         for (int i=0; i<512; i++) {
@@ -236,6 +247,10 @@ try {
         if ($app.HasExited) { break }
         Start-Sleep -Milliseconds 700
         $colors = Get-SampledColors
+        if ($i -eq 4 -or $i -eq 14) {
+            $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id)" | Select-Object -ExpandProperty Name)
+            Write-Output ('Control window progress: status=' + [WallpaperWindowProbe]::ControlStatus($appWindow) + '; children=' + ($children -join ',') + '; center=' + $colors.Center + '; magenta=' + $colors.Magenta + '; green=' + $colors.Green)
+        }
         $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
             elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
             else { '' }
