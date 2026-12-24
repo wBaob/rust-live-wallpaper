@@ -32,6 +32,35 @@ $gif = 'R0lGODlhQABAAIEAAPAQwAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwA
 [System.IO.File]::WriteAllBytes($fixture, [Convert]::FromBase64String($gif))
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WallpaperWindowProbe {
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string name);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string name);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    public static string Describe(uint hostPid) {
+        IntPtr parent = FindWindowW("Progman", null), previous = IntPtr.Zero;
+        for (int i=0; i<256; i++) {
+            IntPtr window = FindWindowExW(parent, previous, null, null);
+            if (window == IntPtr.Zero || window == previous) break;
+            uint pid; GetWindowThreadProcessId(window, out pid);
+            if (pid == hostPid) {
+                Rect host, childRect = new Rect(); bool hostRect = GetWindowRect(window, out host);
+                IntPtr child = FindWindowExW(window, IntPtr.Zero, null, null);
+                bool childValid = child != IntPtr.Zero && GetWindowRect(child, out childRect);
+                if (!childValid) childRect = new Rect();
+                return String.Format("hostRect={0}:{1},{2},{3},{4} hostVisible={5} childFound={6} childRect={7}:{8},{9},{10},{11} childVisible={12}", hostRect, host.Left, host.Top, host.Right, host.Bottom, IsWindowVisible(window), child != IntPtr.Zero, childValid, childRect.Left, childRect.Top, childRect.Right, childRect.Bottom, child != IntPtr.Zero && IsWindowVisible(child));
+            }
+            previous = window;
+        }
+        return "Host window not found under Progman.";
+    }
+}
+'@
 
 function Get-SampledColors {
     $bitmap = [System.Drawing.Bitmap]::new(400, 250)
@@ -125,6 +154,7 @@ $process = Start-Process -FilePath $hostExe -ArgumentList $arguments -WindowStyl
 $sequence = ''
 try {
     Start-Sleep -Seconds 2
+    Write-Output ('Desktop window probe: ' + [WallpaperWindowProbe]::Describe([uint32]$process.Id))
     for ($i = 0; $i -lt 10; $i++) {
         if ($process.HasExited) { break }
         $colors = Get-SampledColors
