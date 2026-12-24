@@ -68,6 +68,22 @@ public static class WallpaperWindowProbe {
         return root;
     }
     public static void RestoreTerminal(IntPtr hwnd) { if (hwnd != IntPtr.Zero) ShowWindow(hwnd, 8); }
+    public static string DesktopTopology() {
+        IntPtr previous = IntPtr.Zero; var rows = new System.Collections.Generic.List<string>();
+        for (int i=0; i<512; i++) {
+            IntPtr window = FindWindowExW(IntPtr.Zero, previous, null, null);
+            if (window == IntPtr.Zero || window == previous) break;
+            string cls = ClassName(window);
+            if (cls == "Progman" || cls == "WorkerW") {
+                uint pid; GetWindowThreadProcessId(window, out pid); Rect rect;
+                bool valid = GetWindowRect(window, out rect);
+                bool icons = FindWindowExW(window, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero;
+                rows.Add(String.Format("{0}:pid={1}:visible={2}:icons={3}:rect={4}:{5},{6},{7},{8}", cls, pid, IsWindowVisible(window), icons, valid, rect.Left, rect.Top, rect.Right, rect.Bottom));
+            }
+            previous = window;
+        }
+        return String.Join(" | ", rows);
+    }
     public static string RequestExperimentalLayer() {
         IntPtr progman = FindWindowW("Progman", null); UIntPtr result;
         if (progman == IntPtr.Zero) return "Progman unavailable";
@@ -186,8 +202,10 @@ $terminal = [WallpaperWindowProbe]::HideTerminalAt(200, 125)
 Write-Output ('Temporarily hid isolated runner terminal: ' + ($terminal -ne [IntPtr]::Zero))
 try {
 Start-Sleep -Milliseconds 500
+Write-Output ('Isolated shell topology before request: ' + [WallpaperWindowProbe]::DesktopTopology())
 Write-Output ('Isolated experimental shell request: ' + [WallpaperWindowProbe]::RequestExperimentalLayer())
 Start-Sleep -Milliseconds 500
+Write-Output ('Isolated shell topology after request: ' + [WallpaperWindowProbe]::DesktopTopology())
 $baseline = Get-SampledColors
 $hostExe = (Resolve-Path -LiteralPath './target/release/video-experiment.exe').Path
 $arguments = @('"' + $mpv + '"', '"' + $fixture + '"', '--seconds', '18', '--notify-ready', '--fit', 'fill')
