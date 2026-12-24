@@ -10,10 +10,12 @@ available until you have checked it on your system.
    https://mpv.io/installation/ for available Windows builds.
 3. Run wallpaper-control.exe, choose mpv.exe and a local video or image, select
    the display and scaling mode, then choose Start wallpaper.
-4. Stop selected or Stop all stops playback. Closing the window hides it to the
+4. Pause all and Resume all control the current session. Automatic pause rules
+   can keep playback paused after a manual resume.
+5. Stop selected or Stop all stops playback. Closing the window hides it to the
    notification area when available. Use the tray menu to reopen or exit.
    If the tray cannot be created, closing exits and stops playback.
-5. Saved assignments can be restarted with Restore saved. They do not start
+6. Saved assignments can be restarted with Restore saved. They do not start
    automatically when the application opens.
 
 Paths and assignments are stored in

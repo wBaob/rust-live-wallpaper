@@ -4,8 +4,16 @@
 #[path = "../ipc.rs"]
 mod ipc;
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../manual.rs"]
+mod manual;
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../power.rs"]
+mod power;
+#[cfg(windows)]
 mod test {
-    use crate::ipc;
+    use crate::{ipc, manual, power};
     use std::{
         fs::File,
         io::{self, Read, Write},
@@ -85,22 +93,82 @@ mod test {
             }
         }
     }
-    fn set_pause(controller: &mut ipc::PauseController, target: bool) -> io::Result<()> {
-        controller.set_target(Some(target));
+    fn apply_manual(
+        sender: &manual::Sender,
+        listener: &manual::Listener,
+        controller: &mut ipc::PauseController,
+        requested: bool,
+        automatic: Option<bool>,
+        expected: bool,
+    ) -> io::Result<()> {
+        sender.set(requested)?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            controller.poll()?;
-            if controller.confirmed() == Some(target) {
-                return Ok(());
+            if listener.paused() == requested {
+                controller.set_target(power::combine(automatic, Some(listener.paused())));
+                controller.poll()?;
+                if controller.confirmed() == Some(expected) {
+                    return Ok(());
+                }
             }
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "pause acknowledgement timeout",
+                    "manual pause acknowledgement timeout",
                 ));
             }
             thread::sleep(Duration::from_millis(10));
         }
+    }
+    pub fn manual_helper() -> io::Result<()> {
+        let listener = manual::Listener::start(io::stdin(), false)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        for expected in [true, false] {
+            while listener.paused() != expected {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "manual helper timed out",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            let mut output = io::stdout().lock();
+            output.write_all(if expected { b"P" } else { b"R" })?;
+            output.flush()?;
+        }
+        Ok(())
+    }
+    fn verify_process_transport() -> Result<(), Box<dyn std::error::Error>> {
+        let child = Command::new(std::env::current_exe()?)
+            .arg("--manual-transport-helper")
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut process = Player(child);
+        let input = process.0.stdin.take().ok_or("missing helper input")?;
+        let mut output = process.0.stdout.take().ok_or("missing helper output")?;
+        let sender = manual::Sender::start(input, false)?;
+        let (send, receive) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            for _ in 0..2 {
+                let mut byte = [0u8];
+                if output.read_exact(&mut byte).is_err() || send.send(byte[0]).is_err() {
+                    break;
+                }
+            }
+        });
+        sender.set(true)?;
+        if receive.recv_timeout(Duration::from_secs(5))? != b'P' {
+            return Err("manual pause transport failed".into());
+        }
+        sender.set(false)?;
+        if receive.recv_timeout(Duration::from_secs(5))? != b'R' {
+            return Err("manual resume transport failed".into());
+        }
+        Ok(())
     }
     pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut args = std::env::args_os().skip(1);
@@ -113,10 +181,12 @@ mod test {
         if args.next().is_some() {
             return Err("Too many arguments".into());
         }
+        verify_process_transport()?;
         let (server, pipe) = ipc::connected_pair()?;
         let child = Command::new(exe)
             .args([
                 "--no-config",
+                "--pause=yes",
                 "--vo=null",
                 "--ao=null",
                 "--input-ipc-client=fd://0",
@@ -133,6 +203,9 @@ mod test {
             .spawn()?;
         let mut player = Player(child);
         let mut controller = ipc::PauseController::new(pipe.try_clone()?)?;
+        let (manual_read, manual_write) = io::pipe()?;
+        let listener = manual::Listener::start(manual_read, true)?;
+        let sender = manual::Sender::start(manual_write, true)?;
         let mut client = Client {
             pipe,
             buffer: Vec::new(),
@@ -151,17 +224,33 @@ mod test {
             }
             thread::sleep(Duration::from_millis(50));
         }
-        set_pause(&mut controller, true)?;
+        apply_manual(&sender, &listener, &mut controller, true, Some(false), true)?;
         let initial = client.position()?.ok_or("missing initial position")?;
         thread::sleep(Duration::from_millis(700));
         let paused = client.position()?.ok_or("missing paused position")?;
-        set_pause(&mut controller, false)?;
+        apply_manual(&sender, &listener, &mut controller, false, Some(true), true)?;
+        thread::sleep(Duration::from_millis(300));
+        let automatic_pause = client
+            .position()?
+            .ok_or("missing automatic-pause position")?;
+        if (automatic_pause - paused).abs() > 0.15 {
+            return Err("manual resume overrode automatic pause".into());
+        }
+        apply_manual(&sender, &listener, &mut controller, false, None, true)?;
+        apply_manual(
+            &sender,
+            &listener,
+            &mut controller,
+            false,
+            Some(false),
+            false,
+        )?;
         thread::sleep(Duration::from_millis(700));
         let resumed = client.position()?.ok_or("missing resumed position")?;
         let pause_delta = (paused - initial).abs();
         let resume_delta = resumed - paused;
         println!(
-            "paused position delta: {pause_delta:.3}s; resumed position delta: {resume_delta:.3}s"
+            "paused position delta: {pause_delta:.3}s; automatic-pause delta: {:.3}s; resumed position delta: {resume_delta:.3}s", (automatic_pause - paused).abs()
         );
         if pause_delta > 0.15 {
             return Err("position advanced while paused".into());
@@ -174,6 +263,15 @@ mod test {
 }
 #[cfg(windows)]
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|value| value == "--manual-transport-helper")
+    {
+        if test::manual_helper().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(e) = test::run() {
         eprintln!("Playback check failed: {e}");
         std::process::exit(1);

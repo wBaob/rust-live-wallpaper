@@ -11,6 +11,10 @@ mod fit;
 #[path = "../job.rs"]
 mod job;
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../manual.rs"]
+mod manual;
+#[cfg(windows)]
 #[path = "../monitor_choice.rs"]
 mod monitor_choice;
 #[cfg(windows)]
@@ -35,7 +39,7 @@ mod ui {
         diagnostics,
         fit::Fit,
         job::Job,
-        monitor_choice, monitors, ready, restore,
+        manual, monitor_choice, monitors, ready, restore,
         sessions::{Sessions, Target},
         settings,
     };
@@ -80,14 +84,17 @@ mod ui {
     const RESTORE: usize = 109;
     const BATTERY: usize = 110;
     const FIT: usize = 111;
+    const PAUSE_ALL: usize = 112;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const TRAY_OPEN: u32 = 201;
     const TRAY_STOP: u32 = 202;
     const TRAY_EXIT: u32 = 203;
+    const TRAY_PAUSE: u32 = 204;
     struct Player {
         child: Child,
         _job: Job,
         errors: Option<diagnostics::Capture>,
+        manual: Option<manual::Sender>,
         exited: Option<(ExitStatus, Instant)>,
     }
     struct Pending {
@@ -137,6 +144,8 @@ mod ui {
         monitor: HWND,
         battery: HWND,
         fit: HWND,
+        pause_button: HWND,
+        manually_paused: bool,
         choices: Vec<monitor_choice::Choice>,
         status: HWND,
         players: Sessions<Player>,
@@ -183,12 +192,24 @@ mod ui {
             show_controls(hwnd);
             return;
         }
+        let paused = STATE.with(|slot| {
+            slot.try_borrow()
+                .ok()
+                .and_then(|state| state.as_ref().map(|state| state.manually_paused))
+                .unwrap_or(false)
+        });
         let added = AppendMenuW(
             menu,
             MF_STRING,
             TRAY_OPEN as usize,
             wide("Open controls").as_ptr(),
         ) != 0
+            && AppendMenuW(
+                menu,
+                MF_STRING,
+                TRAY_PAUSE as usize,
+                wide(if paused { "Resume all" } else { "Pause all" }).as_ptr(),
+            ) != 0
             && AppendMenuW(
                 menu,
                 MF_STRING,
@@ -216,6 +237,12 @@ mod ui {
         PostMessageW(hwnd, WM_NULL, 0, 0);
         match selected {
             TRAY_OPEN => show_controls(hwnd),
+            TRAY_PAUSE => STATE.with(|s| {
+                if let Some(state) = s.borrow_mut().as_mut() {
+                    let message = toggle_manual_pause(state);
+                    set_text(state.status, &message);
+                }
+            }),
             TRAY_STOP => STATE.with(|s| {
                 if let Some(state) = s.borrow_mut().as_mut() {
                     stop_all(state);
@@ -348,6 +375,46 @@ mod ui {
         }
         Ok(())
     }
+    fn toggle_manual_pause(state: &mut State) -> String {
+        state.manually_paused = !state.manually_paused;
+        let desired = state.manually_paused;
+        let mut failures = 0usize;
+        state.players.retain_mut(|_, player| {
+            if player
+                .manual
+                .as_ref()
+                .is_none_or(|sender| sender.set(desired).is_err())
+            {
+                failures += 1;
+            }
+            true
+        });
+        state.pending.retain_mut(|_, pending| {
+            if pending
+                .player
+                .manual
+                .as_ref()
+                .is_none_or(|sender| sender.set(desired).is_err())
+            {
+                failures += 1;
+            }
+            true
+        });
+        unsafe {
+            set_text(
+                state.pause_button,
+                if desired { "Resume all" } else { "Pause all" },
+            );
+        }
+        if failures > 0 {
+            return format!("Manual control unavailable for {failures} player(s).");
+        }
+        if desired {
+            "Pause requested for all wallpapers.".into()
+        } else {
+            "Resume requested. Automatic pauses may still apply.".into()
+        }
+    }
     fn stop_all(state: &mut State) {
         state.pending.clear();
         state.players.clear();
@@ -387,6 +454,12 @@ mod ui {
             "--notify-ready",
             "--fit",
             fit.name(),
+            "--manual-control",
+            if state.manually_paused {
+                "paused"
+            } else {
+                "running"
+            },
         ]);
         let battery =
             unsafe { SendMessageW(state.battery, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize;
@@ -403,7 +476,7 @@ mod ui {
         }
         let child = command
             .creation_flags(0x08000000)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -412,9 +485,19 @@ mod ui {
             child,
             _job: job,
             errors: None,
+            manual: None,
             exited: None,
         };
         player._job.assign(&player.child)?;
+        let input = player
+            .child
+            .stdin
+            .take()
+            .ok_or("Could not open manual control.")?;
+        player.manual = Some(
+            manual::Sender::start(input, state.manually_paused)
+                .map_err(|e| format!("Could not open manual control: {e}"))?,
+        );
         let stderr = player
             .child
             .stderr
@@ -702,18 +785,30 @@ mod ui {
                     34,
                     RESTORE,
                 );
+                let pause_button = control(
+                    hwnd,
+                    "BUTTON",
+                    "Pause all",
+                    WS_TABSTOP,
+                    18,
+                    365,
+                    150,
+                    34,
+                    PAUSE_ALL,
+                );
                 let status = control(
                     hwnd,
                     "STATIC",
                     "Choose mpv and a wallpaper file to begin.",
                     0,
                     18,
-                    374,
+                    415,
                     540,
                     50,
                     0,
                 );
-                if monitor.is_null() || battery.is_null() || fit.is_null() {
+                if monitor.is_null() || battery.is_null() || fit.is_null() || pause_button.is_null()
+                {
                     return -1;
                 }
                 for label in ["Fit (whole video)", "Fill (crop edges)", "Stretch"] {
@@ -808,6 +903,8 @@ mod ui {
                         monitor,
                         battery,
                         fit,
+                        pause_button,
+                        manually_paused: false,
                         choices,
                         status,
                         players: Sessions::default(),
@@ -862,6 +959,12 @@ mod ui {
                             choose_file(hwnd, target, id == MPV_BROWSE);
                         }
                     }
+                    PAUSE_ALL => STATE.with(|s| {
+                        if let Some(state) = s.borrow_mut().as_mut() {
+                            let message = toggle_manual_pause(state);
+                            set_text(state.status, &message);
+                        }
+                    }),
                     START => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
                             let message = match start(state) {
@@ -1040,7 +1143,7 @@ mod ui {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 590,
-                485,
+                535,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,

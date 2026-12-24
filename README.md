@@ -40,7 +40,7 @@ Build the binaries with `cargo build --release --bins` on Windows, then run `wal
 
 `cargo run --release --bin ipc-probe -- <path-to-mpv.exe>` runs mpv without a window and checks repeated pause/resume acknowledgements over a connected inherited pipe. The full-screen policy retains its previous state when detection is inconclusive. The pipe uses a random name, one instance, rejects remote clients, and has an explicit DACL for the current logon session. Processes in that session and privileged processes are not isolated by this DACL. The created DACL is checked in an automated test; access from another account or session has not been tested.
 
-To verify pause and resume against actual media without showing a window, run `cargo run --release --bin playback-check -- <path-to-mpv.exe> <path-to-video>`. It uses the same pause controller as the experimental wallpaper host, checks that playback position stays nearly constant for 700 ms while paused, and checks that it advances after resuming. This headless check does not validate desktop rendering or full-screen detection.
+To verify pause and resume against actual media without showing a window, run `cargo run --release --bin playback-check -- <path-to-mpv.exe> <path-to-video>`. It checks manual-command transport across a child-process pipe and separately routes the same commands to mpv, checking media position and the automatic-pause override. This headless check does not validate desktop rendering or full-screen detection.
 
 ## Monitor experiment
 
@@ -87,3 +87,7 @@ For a GNU toolchain, use `x86_64-pc-windows-gnu`. The script builds the control 
 `cargo run --release --bin playback-benchmark -- <path-to-mpv.exe> <path-to-video> [seconds-per-phase]` measures the mpv process while playing and paused. Each phase defaults to five seconds; the optional duration is 2–30 seconds. The benchmark disables audio, uses a null video output and software decoding, and reports CPU as a percentage of one core plus the maximum working set and private commit sampled every 200 ms. The reported memory maxima are sample maxima, not OS lifetime peaks.
 
 This diagnostic excludes desktop rendering, GPU use, the wallpaper host, and the control window; it is not a measure of total application load. Results vary with the input, machine, system activity and playback state. A separate `playback-check` verifies that media position pauses and resumes.
+
+## Manual pause
+
+The control window and tray menu offer Pause all and Resume all. The setting applies to existing and pending players and to players started during the current application session. A manual resume still respects automatic pause rules for a full-screen window, session lock, or battery. The control reports that the request was queued; it does not show player acknowledgement or prove that frames are visibly paused. The window and tray actions have not yet been tested interactively.

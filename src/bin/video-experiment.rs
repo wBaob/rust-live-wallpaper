@@ -12,6 +12,10 @@ mod ipc;
 #[path = "../job.rs"]
 mod job;
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../manual.rs"]
+mod manual;
+#[cfg(windows)]
 #[path = "../monitors.rs"]
 mod monitors;
 #[cfg(windows)]
@@ -23,7 +27,7 @@ mod session_lock;
 // Bounded video embedding experiment; this is not the final wallpaper engine.
 #[cfg(windows)]
 mod experiment {
-    use crate::{fit::Fit, fullscreen, ipc, job::Job, monitors, power, session_lock};
+    use crate::{fit::Fit, fullscreen, ipc, job::Job, manual, monitors, power, session_lock};
     use std::{
         env,
         path::PathBuf,
@@ -79,6 +83,7 @@ mod experiment {
         pause_fullscreen: bool,
         pause_on_battery: bool,
         notify_ready: bool,
+        manual: Option<bool>,
         fit: Fit,
         monitor: Option<String>,
     }
@@ -92,6 +97,7 @@ mod experiment {
             pause_fullscreen: false,
             pause_on_battery: false,
             notify_ready: false,
+            manual: None,
             fit: Fit::default(),
             monitor: None,
         };
@@ -109,6 +115,17 @@ mod experiment {
                 result.pause_on_battery = true;
             } else if arg == "--notify-ready" && !result.notify_ready {
                 result.notify_ready = true;
+            } else if arg == "--manual-control" && result.manual.is_none() {
+                let value = iter
+                    .next()
+                    .ok_or("--manual-control needs running or paused")?;
+                result.manual = Some(if value == "running" {
+                    false
+                } else if value == "paused" {
+                    true
+                } else {
+                    return Err("Invalid manual state".into());
+                });
             } else if arg == "--fit" && !fit_set {
                 let value = iter.next().ok_or("--fit needs a value")?;
                 result.fit = value
@@ -159,6 +176,11 @@ mod experiment {
         let deadline = options
             .seconds
             .map(|seconds| Instant::now() + Duration::from_secs(seconds));
+        let manual = options
+            .manual
+            .map(|initial| manual::Listener::start(std::io::stdin(), initial))
+            .transpose()
+            .map_err(|e| format!("Cannot start manual control: {e}"))?;
         let mut simulate_loss = options.simulate_loss;
         let mut attempts = 0;
         let mut notified = false;
@@ -173,6 +195,7 @@ mod experiment {
                 deadline,
                 &mut simulate_loss,
                 &mut notified,
+                manual.as_ref(),
             )? {
                 SessionEnd::Finished => return Ok(()),
                 SessionEnd::DesktopLost => {
@@ -254,6 +277,7 @@ mod experiment {
         deadline: Option<Instant>,
         simulate_loss: &mut bool,
         notified: &mut bool,
+        manual: Option<&manual::Listener>,
     ) -> Result<SessionEnd, String> {
         unsafe {
             let progman = FindWindowW(wide("Progman").as_ptr(), ptr::null());
@@ -329,7 +353,11 @@ mod experiment {
                 None
             };
             let mut pause_controller = None;
-            if options.pause_fullscreen || options.pause_on_battery || options.notify_ready {
+            if options.pause_fullscreen
+                || options.pause_on_battery
+                || options.notify_ready
+                || manual.is_some()
+            {
                 let (server, client) = ipc::connected_pair()
                     .map_err(|e| format!("Cannot create player control pipe: {e}"))?;
                 pause_controller = Some(
@@ -346,6 +374,9 @@ mod experiment {
                     .stdin(Stdio::from(server));
             } else {
                 command.stdin(Stdio::null());
+            }
+            if manual.is_some_and(|state| state.paused()) {
+                command.arg("--pause=yes");
             }
             let child = command
                 .stdout(Stdio::null())
@@ -466,7 +497,9 @@ mod experiment {
                         battery_reason = power::battery_pause(power::observe());
                         last_power_check = Some(Instant::now());
                     }
-                    controller.set_target(power::combine(foreground_reason, battery_reason));
+                    let automatic = power::combine(foreground_reason, battery_reason);
+                    let manual_pause = manual.is_some_and(|state| state.paused());
+                    controller.set_target(power::combine(automatic, Some(manual_pause)));
                     controller
                         .poll()
                         .map_err(|e| format!("Player pause control failed: {e}"))?;
@@ -535,6 +568,7 @@ mod experiment {
                     pause_fullscreen: false,
                     pause_on_battery: false,
                     notify_ready: false,
+                    manual: None,
                     fit: Fit::default(),
                     monitor: None
                 }
@@ -548,6 +582,7 @@ mod experiment {
                     pause_fullscreen: false,
                     pause_on_battery: false,
                     notify_ready: false,
+                    manual: None,
                     fit: Fit::default(),
                     monitor: None
                 }
@@ -571,6 +606,12 @@ mod experiment {
                     .pause_on_battery
             );
             assert_eq!(
+                parse_options(args(&["--manual-control", "paused"]))
+                    .unwrap()
+                    .manual,
+                Some(true)
+            );
+            assert_eq!(
                 parse_options(args(&["--fit", "fill"])).unwrap().fit,
                 Fit::Fill
             );
@@ -587,6 +628,9 @@ mod experiment {
                 &["--unknown"],
                 &["--pause-on-battery", "--pause-on-battery"],
                 &["--notify-ready", "--notify-ready"],
+                &["--manual-control"],
+                &["--manual-control", "bad"],
+                &["--manual-control", "running", "--manual-control", "paused"],
                 &["--fit", "bad"],
                 &["--fit"],
                 &["--fit", "fit", "--fit", "fill"],
