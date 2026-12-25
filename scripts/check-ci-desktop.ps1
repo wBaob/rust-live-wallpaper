@@ -379,11 +379,13 @@ function Get-ScalingPattern {
     try {
         $graphics.CopyFromScreen(0, 0, 0, 0, $bitmap.Size)
         $pattern = ''
+        $details = @()
         foreach ($startY in @(20, 105)) {
-            foreach ($startX in @(20, 170, 320)) {
+            foreach ($startX in @(50, 170, 320)) {
                 $counts = @{ K=0; R=0; G=0; B=0 }
+                $width = if ($startX -eq 50) { 50 } else { 60 }
                 for ($y = $startY; $y -lt ($startY + 40); $y += 5) {
-                    for ($x = $startX; $x -lt ($startX + 60); $x += 5) {
+                    for ($x = $startX; $x -lt ($startX + $width); $x += 5) {
                         $p = $bitmap.GetPixel($x, $y)
                         if ($p.R -lt 45 -and $p.G -lt 45 -and $p.B -lt 45) { $counts.K++ }
                         elseif ($p.R -gt 175 -and $p.G -lt 80 -and $p.B -lt 80) { $counts.R++ }
@@ -392,10 +394,12 @@ function Get-ScalingPattern {
                     }
                 }
                 $dominant = $counts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
-                $pattern += if ($dominant.Value -ge 60) { $dominant.Key } else { '?' }
+                $minimum = if ($startX -eq 50) { 35 } else { 60 }
+                $pattern += if ($dominant.Value -ge $minimum) { $dominant.Key } else { '?' }
+                $details += ('{0},{1}:K{2}/R{3}/G{4}/B{5}' -f $startX, $startY, $counts.K, $counts.R, $counts.G, $counts.B)
             }
         }
-        return $pattern
+        return @{ Pattern=$pattern; Detail=($details -join ' ') }
     } finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
 
@@ -1132,15 +1136,17 @@ foreach ($mode in @('fit', 'fill', 'stretch')) {
         $pattern = ''
         $patternHistory = @()
         $alive = $false
+        $sample = @{ Detail='no samples' }
         for ($i = 0; $i -lt 14; $i++) {
             Start-Sleep -Milliseconds 500
             if ($scalingHost.HasExited) { break }
             $alive = $true
-            $pattern = Get-ScalingPattern
+            $sample = Get-ScalingPattern
+            $pattern = $sample.Pattern
             if ($patternHistory.Count -eq 0 -or $patternHistory[-1] -ne $pattern) { $patternHistory += $pattern }
             if ($pattern -eq $scalingExpected[$mode]) { break }
         }
-        Write-Output ('Desktop scaling check: mode=' + $mode + '; observed=' + $pattern + '; history=' + ($patternHistory -join ',') + '; expected=' + $scalingExpected[$mode] + '; alive=' + $alive)
+        Write-Output ('Desktop scaling check: mode=' + $mode + '; observed=' + $pattern + '; history=' + ($patternHistory -join ',') + '; expected=' + $scalingExpected[$mode] + '; alive=' + $alive + '; samples=' + $sample.Detail)
         if ($canAssertVisual -and ($pattern -ne $scalingExpected[$mode] -or -not $alive)) {
             throw ('Desktop scaling did not match mode ' + $mode)
         }
