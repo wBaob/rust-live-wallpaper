@@ -8,6 +8,7 @@ New-Item -Path $work -ItemType Directory -ErrorAction Stop | Out-Null
 $archive = Join-Path $work 'mpv.zip'
 $mpvDir = Join-Path $work 'mpv'
 $fixture = Join-Path $work 'animation.gif'
+$videoFixture = (Resolve-Path -LiteralPath './tests/fixtures/alternating-silent.mp4').Path
 $scalingFixture = Join-Path $work 'scaling.png'
 $secondFixture = Join-Path $work 'animation-second.gif'
 $missingFixture = Join-Path $work 'animation-missing.gif'
@@ -632,7 +633,7 @@ try {
         throw 'Keyboard focus did not move to a visible volume field.'
     }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 101, $mpv) -or
-        -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture)) {
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoFixture)) {
         throw 'Could not populate the isolated control window.'
     }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Start button is unavailable.' }
@@ -962,7 +963,7 @@ try {
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
     Start-Sleep -Seconds 2
     $guiAfterStop = Get-SampledColors
-    Write-Output ('Control window visual check: sequence=' + $guiSequence + '; afterStopRGB=' + $guiAfterStop.Center + '; baselineRGB=' + $baseline.Center + '; magenta=' + $guiAfterStop.Magenta + '; green=' + $guiAfterStop.Green)
+    Write-Output ('MP4 control window visual check: sequence=' + $guiSequence + '; afterStopRGB=' + $guiAfterStop.Center + '; baselineRGB=' + $baseline.Center + '; magenta=' + $guiAfterStop.Magenta + '; green=' + $guiAfterStop.Green)
     if ($guiSequence -match 'MGM|GMG') {
         Write-Output 'OBSERVED: control window started alternating frames on the isolated desktop.'
     } else {
@@ -970,6 +971,9 @@ try {
     }
     if ($canAssertVisual -and $guiSequence -notmatch 'MGM|GMG') {
         throw 'Control window did not render alternating frames despite working visual controls.'
+    }
+    if ($canAssertVisual -and $guiSequence -notmatch 'MGMGMG|GMGMGM') {
+        throw 'The one-second MP4 did not show enough alternating frames to establish repeated looping.'
     }
     if ($canAssertVisual -and ($pausedFrames -notmatch '^(M{7}|G{7})$' -or $resumedSequence -notmatch 'MGM|GMG')) {
         throw 'Control window did not pause and resume the visible animation.'
