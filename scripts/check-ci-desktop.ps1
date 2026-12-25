@@ -1138,6 +1138,7 @@ foreach ($mode in @('fit', 'fill', 'stretch')) {
             $pattern = Get-ScalingPattern
             if ($pattern -eq $scalingExpected[$mode]) { break }
         }
+        if (-not $scalingHost.HasExited) { $scalingHost.Kill(); $scalingHost.WaitForExit() }
         $scalingOutput = [System.IO.File]::ReadAllText($scalingOut)
         Write-Output ('Desktop scaling check: mode=' + $mode + '; observed=' + $pattern + '; expected=' + $scalingExpected[$mode] + '; ready=' + $scalingOutput.StartsWith('R'))
         if ($canAssertVisual -and ($pattern -ne $scalingExpected[$mode] -or -not $scalingOutput.StartsWith('R'))) {
