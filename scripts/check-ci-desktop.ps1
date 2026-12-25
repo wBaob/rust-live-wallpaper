@@ -444,6 +444,9 @@ function Write-PlaybackSample($label, $start, $end) {
 Write-Output 'Headless software decoding comparison (same synthetic GIF):'
 & ./target/release/playback-benchmark.exe $mpv $fixture 5
 if ($LASTEXITCODE -ne 0) { Write-Output ('INCONCLUSIVE: headless comparison failed with exit code ' + $LASTEXITCODE) }
+Write-Output 'Headless software decoding comparison (same synthetic MP4):'
+& ./target/release/playback-benchmark.exe $mpv $videoFixture 5
+if ($LASTEXITCODE -ne 0) { Write-Output ('INCONCLUSIVE: MP4 headless comparison failed with exit code ' + $LASTEXITCODE) }
 
 $baseline = Get-SampledColors
 $calibration = [System.Windows.Forms.Form]::new()
@@ -986,6 +989,7 @@ try {
         $guiAfterStop.Green -gt ($baseline.Green + 100))) {
         throw 'Synthetic wallpaper colors remained after Stop all.'
     }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoFixture)) { throw 'Could not select the MP4 for the fast profile comparison.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Fast rendering option is unavailable.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 120, '25')) { throw 'Volume field is unavailable.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Start button is unavailable.' }
@@ -993,6 +997,8 @@ try {
     $fastHostArgument = $false
     $fastPlayerArgument = $false
     $playerVolume = $false
+    $fastRunningStart = $null
+    $fastRunningEnd = $null
     for ($i = 0; $i -lt 15; $i++) {
         Start-Sleep -Milliseconds 700
         $colors = Get-SampledColors
@@ -1000,6 +1006,8 @@ try {
             elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
             else { '' }
         if ($frame -and ($fastGuiSequence.Length -eq 0 -or $fastGuiSequence[$fastGuiSequence.Length - 1] -ne $frame[0])) { $fastGuiSequence += $frame }
+        if ($i -eq 2) { $fastRunningStart = Get-PlaybackSample $app.Id }
+        if ($i -eq 12) { $fastRunningEnd = Get-PlaybackSample $app.Id }
         if ($i -eq 8) {
             $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
             if ($hosts.Count -eq 1) {
@@ -1012,6 +1020,7 @@ try {
             }
         }
     }
+    Write-PlaybackSample 'fast MP4' $fastRunningStart $fastRunningEnd
     $settingsPath = Join-Path $work 'control-settings/RustLiveWallpaper/settings.json'
     $fastSaved = (Test-Path -LiteralPath $settingsPath) -and ((Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $true)
     $volumeSaved = (Test-Path -LiteralPath $settingsPath) -and ((Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).audio_volume -eq 25)
@@ -1107,7 +1116,7 @@ try {
     if (-not [WallpaperWindowProbe]::IsChecked($appWindow, 113) -and -not [WallpaperWindowProbe]::ClickControl($appWindow, 113)) { throw 'Restore on launch checkbox is unavailable.' }
     $savedForRestore = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
     $restoreMedia = [string]::new([char[]]$savedForRestore.media)
-    $restorePreferenceSaved = [WallpaperWindowProbe]::IsChecked($appWindow, 113) -and $savedForRestore.restore_on_launch -eq $true -and $restoreMedia -eq $secondFixture
+    $restorePreferenceSaved = [WallpaperWindowProbe]::IsChecked($appWindow, 113) -and $savedForRestore.restore_on_launch -eq $true -and $restoreMedia -eq $videoFixture
     Write-Output ('Restore preference check: saved=' + $restorePreferenceSaved)
     if (-not $restorePreferenceSaved) { throw 'Restore on launch did not preserve the saved assignment.' }
 } finally {
