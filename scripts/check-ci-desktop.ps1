@@ -159,6 +159,7 @@ public static class WallpaperWindowProbe {
     }
     public static void DestroyLegacyHost(IntPtr hwnd) { if (hwnd != IntPtr.Zero) DestroyWindow(hwnd); }
     public static IntPtr ControlWindow() { return FindWindowW("RustLiveWallpaperControl", null); }
+    public static uint WindowProcessId(IntPtr hwnd) { uint pid; GetWindowThreadProcessId(hwnd, out pid); return pid; }
     public static bool TrayRegistered(IntPtr hwnd) {
         var id = new NotifyIconIdentifier { Size = (uint)Marshal.SizeOf(typeof(NotifyIconIdentifier)), Window = hwnd, Id = 1 };
         Rect rect; return Shell_NotifyIconGetRect(ref id, out rect) == 0;
@@ -1099,8 +1100,63 @@ try {
         }
     }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
+    if (-not [WallpaperWindowProbe]::IsChecked($appWindow, 113) -and -not [WallpaperWindowProbe]::ClickControl($appWindow, 113)) { throw 'Restore on launch checkbox is unavailable.' }
+    $savedForRestore = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $restoreMedia = [string]::new([char[]]$savedForRestore.media)
+    $restorePreferenceSaved = [WallpaperWindowProbe]::IsChecked($appWindow, 113) -and $savedForRestore.restore_on_launch -eq $true -and $restoreMedia -eq $secondFixture
+    Write-Output ('Restore preference check: saved=' + $restorePreferenceSaved)
+    if (-not $restorePreferenceSaved) { throw 'Restore on launch did not preserve the saved assignment.' }
 } finally {
     if ($null -ne $app -and -not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
+}
+# Restart using the saved test settings, then launch another copy in the same session.
+$originalLocalAppData = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = Join-Path $work 'control-settings'
+try { $restoredApp = Start-Process -FilePath $controlExe -ArgumentList '--background' -PassThru } finally { $env:LOCALAPPDATA = $originalLocalAppData }
+$secondApp = $null
+try {
+    $restoredWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 60 -and $restoredWindow -eq [IntPtr]::Zero; $i++) {
+        if ($restoredApp.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+        $candidate = [WallpaperWindowProbe]::ControlWindow()
+        if ($candidate -ne [IntPtr]::Zero -and [WallpaperWindowProbe]::WindowProcessId($candidate) -eq $restoredApp.Id) { $restoredWindow = $candidate }
+    }
+    if ($restoredWindow -eq [IntPtr]::Zero) { throw 'Restored control window did not appear.' }
+    $backgroundHidden = -not [WallpaperWindowProbe]::ControlVisible($restoredWindow)
+    [void][WallpaperWindowProbe]::HideControl($restoredWindow)
+    $restoredHost = $null
+    $restoredRunning = $false
+    for ($i = 0; $i -lt 100; $i++) {
+        Start-Sleep -Milliseconds 250
+        $restoredHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($restoredApp.Id) AND Name='video-experiment.exe'")
+        $restoredRunning = $restoredHosts.Count -eq 1 -and $restoredHosts[0].CommandLine.Contains($restoreMedia) -and [WallpaperWindowProbe]::ControlStatus($restoredWindow) -match 'player\(s\) running'
+        if ($restoredRunning) { $restoredHost = $restoredHosts[0]; break }
+    }
+    $restoreSequence = ''
+    if ($restoredRunning) {
+        for ($i = 0; $i -lt 10; $i++) {
+            Start-Sleep -Milliseconds 700
+            $colors = Get-SampledColors
+            $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
+                elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
+                else { '' }
+            if ($frame -and ($restoreSequence.Length -eq 0 -or $restoreSequence[$restoreSequence.Length - 1] -ne $frame[0])) { $restoreSequence += $frame }
+        }
+    }
+    $secondApp = Start-Process -FilePath $controlExe -PassThru
+    $secondExited = $secondApp.WaitForExit(15000) -and $secondApp.ExitCode -eq 0
+    for ($i = 0; $i -lt 30 -and -not [WallpaperWindowProbe]::ControlVisible($restoredWindow); $i++) { Start-Sleep -Milliseconds 100 }
+    $sameWindowReopened = [WallpaperWindowProbe]::ControlVisible($restoredWindow) -and [WallpaperWindowProbe]::WindowProcessId($restoredWindow) -eq $restoredApp.Id
+    $afterSecond = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($restoredApp.Id) AND Name='video-experiment.exe'")
+    $samePlayer = $null -ne $restoredHost -and $afterSecond.Count -eq 1 -and $afterSecond[0].ProcessId -eq $restoredHost.ProcessId
+    Write-Output ('Restore and single-instance check: backgroundHidden=' + $backgroundHidden + '; restored=' + $restoredRunning + '; sequence=' + $restoreSequence + '; secondExited=' + $secondExited + '; sameWindow=' + $sameWindowReopened + '; samePlayer=' + $samePlayer)
+    if (-not $restoredRunning -or -not $secondExited -or -not $sameWindowReopened -or -not $samePlayer -or ($canAssertVisual -and $restoreSequence -notmatch 'MGM|GMG')) {
+        throw 'Restoring playback or reopening the existing control window failed.'
+    }
+} finally {
+    if ($null -ne $secondApp -and -not $secondApp.HasExited) { $secondApp.Kill(); $secondApp.WaitForExit() }
+    if (-not $restoredApp.HasExited) { $restoredApp.Kill(); $restoredApp.WaitForExit() }
 }
 # Exercise close behavior in a fresh process even when the shell cannot report an icon rectangle.
 $originalLocalAppData = $env:LOCALAPPDATA
