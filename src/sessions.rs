@@ -27,6 +27,16 @@ impl<T> Default for Sessions<T> {
     }
 }
 impl<T> Sessions<T> {
+    pub fn contains(&self, target: &Target) -> bool {
+        self.entries
+            .iter()
+            .any(|(existing, _)| existing.same(target))
+    }
+    pub fn has_conflict(&self, target: &Target) -> bool {
+        self.entries
+            .iter()
+            .any(|(existing, _)| existing.overlaps(target))
+    }
     pub fn remove_conflicts(&mut self, target: &Target) {
         self.entries.retain(|(old, _)| !old.overlaps(target));
     }
@@ -72,6 +82,10 @@ mod tests {
         let mut s = Sessions::default();
         s.insert(Target::Monitor("DISPLAY1".into()), 1);
         s.insert(Target::Monitor("DISPLAY2".into()), 2);
+        assert!(s.contains(&Target::Monitor("display1".into())));
+        assert!(!s.contains(&Target::Desktop));
+        assert!(s.has_conflict(&Target::Desktop));
+        assert!(!s.has_conflict(&Target::Monitor("DISPLAY3".into())));
         assert_eq!(s.len(), 2);
         s.insert(Target::Monitor("display1".into()), 3);
         assert_eq!(s.len(), 2);

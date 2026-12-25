@@ -27,6 +27,9 @@ from the list to put it in the wallpaper field. Remove only removes the entry;
 it does not delete the original file or stop a running wallpaper.
 Next wallpaper cycles through available library files for the selected display,
 starting after the file shown in the wallpaper field. Missing files are skipped.
+To cycle automatically for a running selected target, set the interval in seconds
+and enable Auto-change selected. It is session-only and stops after a manual
+start, stop, restore, or target/display change. Pauses defer the next change.
 
 Paths, library entries, and assignments are stored in
 %LOCALAPPDATA%\RustLiveWallpaper\settings.json. If the application cannot read

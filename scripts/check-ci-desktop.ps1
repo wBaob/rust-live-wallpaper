@@ -75,6 +75,7 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr SendText(IntPtr hwnd, uint msg, UIntPtr wParam, string text);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr ReadText(IntPtr hwnd, uint msg, UIntPtr wParam, StringBuilder text);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int size);
     static string ClassName(IntPtr hwnd) {
@@ -110,6 +111,23 @@ public static class WallpaperWindowProbe {
         SendMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero); return true;
     }
     public static bool HideControl(IntPtr hwnd) { return ShowWindow(hwnd, 0); }
+    public static bool ShowAndActivate(IntPtr hwnd) { ShowWindow(hwnd, 5); return SetForegroundWindow(hwnd); }
+    public static bool IsChecked(IntPtr hwnd, int id) {
+        IntPtr item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && SendMessageW(item, 0x00f0, UIntPtr.Zero, IntPtr.Zero) == new IntPtr(1);
+    }
+    public static string ControlText(IntPtr hwnd, int id) {
+        IntPtr item = GetDlgItem(hwnd, id); var value = new StringBuilder(32768);
+        if (item == IntPtr.Zero) return "";
+        ReadText(item, 0x000d, new UIntPtr((uint)value.Capacity), value); return value.ToString();
+    }
+    public static int MonitorCount(IntPtr hwnd) {
+        IntPtr item = GetDlgItem(hwnd, 107); return item == IntPtr.Zero ? 0 : SendMessageW(item, 0x0146, UIntPtr.Zero, IntPtr.Zero).ToInt32();
+    }
+    public static bool SelectMonitor(IntPtr hwnd, uint index) {
+        IntPtr item = GetDlgItem(hwnd, 107); if (item == IntPtr.Zero) return false;
+        if (SendMessageW(item, 0x014e, new UIntPtr(index), IntPtr.Zero).ToInt64() < 0) return false;
+        SendMessageW(hwnd, 0x0111, new UIntPtr((1u << 16) | 107u), item); return true;
+    }
     public static string CheckScrolling(IntPtr hwnd) {
         Rect original; if (!GetWindowRect(hwnd, out original)) return "window unavailable";
         if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 500, 400, 0x0016)) return "resize failed";
@@ -555,6 +573,71 @@ try {
     Write-Output ('Failed replacement UI check: reported=' + $failureReported + '; oldHostKept=' + $oldKept + '; oldAssignmentKept=' + $oldSaved)
     if (-not $failureReported -or -not $oldKept -or -not $oldSaved) { throw 'Failed wallpaper replacement did not retain the running assignment.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $secondFixture)) { throw 'Could not restore the test selection.' }
+    if (-not [WallpaperWindowProbe]::ShowAndActivate($appWindow)) { throw 'Could not activate the isolated control window for auto-change.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 123, '5') -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 122)) { throw 'Auto-change controls are unavailable.' }
+    $rotationEnabled = [WallpaperWindowProbe]::IsChecked($appWindow, 122)
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $missingFixture)) { throw 'Could not edit the test selection.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 112)) { throw 'Pause button is unavailable.' }
+    Start-Sleep -Seconds 7
+    $pausedHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    $pausedKept = $pausedHosts.Count -eq 1 -and $pausedHosts[0].ProcessId -eq $stableHostPid
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 112)) { throw 'Resume button is unavailable.' }
+    $rotationCover = [System.Windows.Forms.Form]::new()
+    $rotationCoverForeground = $false
+    $fullscreenKept = $false
+    try {
+        $rotationCover.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+        $rotationCover.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+        $rotationCover.Bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $rotationCover.Opacity = 0.05
+        $rotationCover.TopMost = $true
+        $rotationCover.Show()
+        $rotationCover.Activate()
+        [void][WallpaperWindowProbe]::Activate($rotationCover.Handle)
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Seconds 7
+        $rotationCoverForeground = [WallpaperWindowProbe]::IsForeground($rotationCover.Handle)
+        $fullscreenHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $fullscreenKept = $fullscreenHosts.Count -eq 1 -and $fullscreenHosts[0].ProcessId -eq $stableHostPid
+    } finally {
+        $rotationCover.Close()
+        $rotationCover.Dispose()
+        [System.Windows.Forms.Application]::DoEvents()
+        [void][WallpaperWindowProbe]::ShowAndActivate($appWindow)
+    }
+    $rotationApplied = $false
+    $rotationSaved = $false
+    for ($i = 0; $i -lt 70; $i++) {
+        Start-Sleep -Milliseconds 500
+        $autoHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $rotationApplied = $autoHosts.Count -eq 1 -and $autoHosts[0].CommandLine.Contains($fixture) -and $autoHosts[0].ProcessId -ne $stableHostPid
+        if (Test-Path -LiteralPath $settingsPath) {
+            $savedSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+            $rotationSaved = [string]::new([char[]]$savedSettings.media) -eq $fixture
+        }
+        if ($rotationApplied -and $rotationSaved) { break }
+    }
+    $editedKept = [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $missingFixture
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 122)) { throw 'Could not disable auto-change.' }
+    $disabled = -not [WallpaperWindowProbe]::IsChecked($appWindow, 122)
+    $rotatedHostPid = if ($rotationApplied) { $autoHosts[0].ProcessId } else { 0 }
+    Start-Sleep -Seconds 7
+    $afterDisabled = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    $disabledKept = $afterDisabled.Count -eq 1 -and $afterDisabled[0].ProcessId -eq $rotatedHostPid
+    $targetChangeDisabled = $false
+    if ([WallpaperWindowProbe]::MonitorCount($appWindow) -gt 1 -and [WallpaperWindowProbe]::ClickControl($appWindow, 122) -and [WallpaperWindowProbe]::IsChecked($appWindow, 122)) {
+        if ([WallpaperWindowProbe]::SelectMonitor($appWindow, 1)) {
+            $targetChangeDisabled = -not [WallpaperWindowProbe]::IsChecked($appWindow, 122)
+            [void][WallpaperWindowProbe]::SelectMonitor($appWindow, 0)
+        }
+    }
+    Write-Output ('Auto-change UI check: enabled=' + $rotationEnabled + '; pausedKept=' + $pausedKept + '; fullscreenForeground=' + $rotationCoverForeground + '; fullscreenKept=' + $fullscreenKept + '; applied=' + $rotationApplied + '; saved=' + $rotationSaved + '; editedFieldKept=' + $editedKept + '; disabled=' + $disabled + '; disabledKept=' + $disabledKept + '; targetChangeDisabled=' + $targetChangeDisabled)
+    if (-not $rotationEnabled -or -not $pausedKept -or -not $rotationCoverForeground -or -not $fullscreenKept -or -not $rotationApplied -or -not $rotationSaved -or -not $editedKept -or -not $disabled -or -not $disabledKept -or -not $targetChangeDisabled) {
+        throw 'Auto-change did not follow its session, pause, or replacement rules.'
+    }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $secondFixture)) { throw 'Could not restore the test selection.' }
+    [void][WallpaperWindowProbe]::HideControl($appWindow)
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
     Start-Sleep -Seconds 2
     $guiAfterStop = Get-SampledColors

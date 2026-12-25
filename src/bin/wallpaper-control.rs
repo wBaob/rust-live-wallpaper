@@ -8,6 +8,10 @@ mod diagnostics;
 #[path = "../fit.rs"]
 mod fit;
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../fullscreen.rs"]
+mod fullscreen;
+#[cfg(windows)]
 #[path = "../job.rs"]
 mod job;
 #[cfg(windows)]
@@ -25,14 +29,25 @@ mod monitors;
 #[path = "../paths.rs"]
 mod paths;
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../power.rs"]
+mod power;
+#[cfg(windows)]
 #[path = "../ready.rs"]
 mod ready;
 #[cfg(windows)]
 #[path = "../restore.rs"]
 mod restore;
 #[cfg(windows)]
+#[path = "../rotation.rs"]
+mod rotation;
+#[cfg(windows)]
 #[path = "../scroll.rs"]
 mod scroll;
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../session_lock.rs"]
+mod session_lock;
 #[cfg(windows)]
 #[path = "../sessions.rs"]
 mod sessions;
@@ -57,8 +72,10 @@ mod ui {
     use crate::{
         diagnostics,
         fit::Fit,
+        fullscreen,
         job::Job,
-        manual, monitor_choice, monitors, paths, ready, restore, scroll,
+        manual, monitor_choice, monitors, paths, power, ready, restore, rotation, scroll,
+        session_lock,
         sessions::{Sessions, Target},
         settings, single_instance, startup, timing, volume,
     };
@@ -114,6 +131,8 @@ mod ui {
     const FAST_RENDERING: usize = 119;
     const VOLUME: usize = 120;
     const NEXT_WALLPAPER: usize = 121;
+    const ROTATE: usize = 122;
+    const ROTATE_SECONDS: usize = 123;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -145,6 +164,22 @@ mod ui {
         fast_rendering: bool,
         audio_volume: u8,
         fit: Fit,
+    }
+    #[derive(Clone, Copy)]
+    struct PlaybackOptions {
+        battery: bool,
+        maximized: bool,
+        fast_rendering: bool,
+        audio_volume: u8,
+    }
+    struct Rotation {
+        target: Target,
+        mpv: PathBuf,
+        fit: Fit,
+        options: PlaybackOptions,
+        cursor: PathBuf,
+        schedule: rotation::Schedule,
+        session: session_lock::SessionMonitor,
     }
     fn poll_exit(player: &mut Player) -> Option<String> {
         if player.exited.is_none() {
@@ -190,6 +225,9 @@ mod ui {
         startup_enabled: bool,
         library_control: HWND,
         library: Vec<PathBuf>,
+        rotate_checkbox: HWND,
+        rotate_seconds: HWND,
+        rotation: Option<Rotation>,
         manually_paused: bool,
         choices: Vec<monitor_choice::Choice>,
         status: HWND,
@@ -344,15 +382,15 @@ mod ui {
         if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0) }
             == 0
         {
-            return (CW_USEDEFAULT, CW_USEDEFAULT, 615, 700);
+            return (CW_USEDEFAULT, CW_USEDEFAULT, 615, 735);
         }
         let available_width = work.right.saturating_sub(work.left);
         let available_height = work.bottom.saturating_sub(work.top);
         if available_width <= 0 || available_height <= 0 {
-            return (CW_USEDEFAULT, CW_USEDEFAULT, 615, 700);
+            return (CW_USEDEFAULT, CW_USEDEFAULT, 615, 735);
         }
         let width = 615.min(available_width);
-        let height = 700.min(available_height);
+        let height = 735.min(available_height);
         (
             work.left + (available_width - width) / 2,
             work.top + (available_height - height) / 2,
@@ -573,6 +611,9 @@ mod ui {
     }
     fn toggle_manual_pause(state: &mut State) -> String {
         state.manually_paused = !state.manually_paused;
+        if let Some(rotation) = state.rotation.as_mut() {
+            rotation.schedule.postpone(Instant::now());
+        }
         let desired = state.manually_paused;
         let mut failures = 0usize;
         state.players.retain_mut(|_, player| {
@@ -611,7 +652,165 @@ mod ui {
             "Resume requested. Automatic pauses may still apply.".into()
         }
     }
+    fn disable_rotation(state: &mut State) {
+        state.rotation = None;
+        unsafe {
+            SendMessageW(state.rotate_checkbox, BM_SETCHECK, 0, 0);
+            EnableWindow(state.rotate_seconds, 1);
+        }
+    }
+    fn enable_rotation(state: &mut State, now: Instant) -> Result<(), String> {
+        let interval_text = unsafe { text(state.rotate_seconds) };
+        let interval = interval_text
+            .to_str()
+            .and_then(rotation::parse_interval)
+            .ok_or("Auto-change interval must be 5 to 86400 seconds.")?;
+        let target = selected_target(state)?;
+        if !state.players.contains(&target) || state.pending.has_conflict(&target) {
+            return Err(
+                "Start a wallpaper on the selected target before enabling auto-change.".into(),
+            );
+        }
+        let monitor = match &target {
+            Target::Desktop => None,
+            Target::Monitor(name) => Some(name.clone()),
+        };
+        let assignment = state
+            .assignments
+            .iter()
+            .find(|entry| settings::same_target(&entry.monitor, &monitor))
+            .ok_or("The running wallpaper assignment is unavailable.")?;
+        let cursor = assignment.media.clone();
+        if settings::next_library_index(&state.library, Some(&cursor), |path| path.is_file())
+            .is_none()
+        {
+            return Err("Add another available wallpaper to the library first.".into());
+        }
+        let mpv = paths::absolute_input(&PathBuf::from(unsafe { text(state.mpv) }))
+            .map_err(|e| format!("Could not resolve mpv path: {e}"))?;
+        if !mpv.is_file() {
+            return Err("Choose a valid mpv executable.".into());
+        }
+        let options = playback_options(state)?;
+        let session = session_lock::SessionMonitor::new()
+            .map_err(|error| format!("Session monitoring unavailable: {error}"))?;
+        state.rotation = Some(Rotation {
+            target,
+            mpv,
+            fit: assignment.fit,
+            options,
+            cursor,
+            schedule: rotation::Schedule::new(interval, now),
+            session,
+        });
+        unsafe {
+            EnableWindow(state.rotate_seconds, 0);
+        }
+        Ok(())
+    }
+    fn rotation_deferred(rotation: &Rotation) -> bool {
+        let target = match &rotation.target {
+            Target::Desktop => None,
+            Target::Monitor(name) => {
+                let Ok(displays) = monitors::enumerate() else {
+                    return true;
+                };
+                let Some(display) = displays
+                    .into_iter()
+                    .find(|display| display.name.eq_ignore_ascii_case(name))
+                else {
+                    return true;
+                };
+                Some(fullscreen::Rectangle::from(display.rect))
+            }
+        };
+        let foreground =
+            fullscreen::pause_for(fullscreen::observe(), target, rotation.options.maximized);
+        let foreground = session_lock::pause_target(rotation.session.state(), foreground);
+        let battery = if rotation.options.battery {
+            power::battery_pause(power::observe())
+        } else {
+            Some(false)
+        };
+        power::combine(foreground, battery) != Some(false)
+    }
+    fn rotation_tick(state: &mut State, now: Instant, interrupted: bool) {
+        let Some(mut rotation) = state.rotation.take() else {
+            return;
+        };
+        if !state.players.contains(&rotation.target) {
+            disable_rotation(state);
+            unsafe {
+                set_text(
+                    state.status,
+                    "Auto-change stopped: the selected wallpaper is no longer running.",
+                );
+            }
+            return;
+        }
+        if interrupted || state.manually_paused || state.pending.has_conflict(&rotation.target) {
+            rotation.schedule.postpone(now);
+        } else if rotation.schedule.due(now) {
+            rotation.schedule.postpone(now);
+            if rotation_deferred(&rotation) {
+                unsafe {
+                    set_text(
+                        state.status,
+                        "Auto-change deferred while playback is paused or visibility is unknown.",
+                    );
+                }
+            } else if let Some(index) =
+                settings::next_library_index(&state.library, Some(&rotation.cursor), |path| {
+                    path.is_file()
+                })
+            {
+                let next = state.library[index].clone();
+                let current_field =
+                    paths::absolute_input(&PathBuf::from(unsafe { text(state.video) })).ok();
+                let update_field = current_field
+                    .as_deref()
+                    .is_some_and(|path| settings::same_library_entry(path, &rotation.cursor));
+                rotation.cursor = next.clone();
+                match launch_configured(
+                    state,
+                    &rotation.mpv,
+                    &next,
+                    rotation.target.clone(),
+                    rotation.fit,
+                    true,
+                    rotation.options,
+                ) {
+                    Ok(()) => unsafe {
+                        if update_field {
+                            let value: Vec<u16> =
+                                next.as_os_str().encode_wide().chain(Some(0)).collect();
+                            SetWindowTextW(state.video, value.as_ptr());
+                        }
+                        set_text(state.status, "Auto-change: starting the next wallpaper.");
+                    },
+                    Err(error) => {
+                        disable_rotation(state);
+                        unsafe {
+                            set_text(state.status, &format!("Auto-change stopped: {error}"));
+                        }
+                        return;
+                    }
+                }
+            } else {
+                disable_rotation(state);
+                unsafe {
+                    set_text(
+                        state.status,
+                        "Auto-change stopped: no other available library file.",
+                    );
+                }
+                return;
+            }
+        }
+        state.rotation = Some(rotation);
+    }
     fn stop_all(state: &mut State) {
+        disable_rotation(state);
         state.pending.clear();
         state.players.clear();
         state.playback_status.clear();
@@ -624,17 +823,46 @@ mod ui {
         fit: Fit,
         save: bool,
     ) -> Result<(), String> {
+        let options = playback_options(state)?;
+        launch_configured(state, mpv, video, target, fit, save, options)
+    }
+    fn playback_options(state: &State) -> Result<PlaybackOptions, String> {
+        let volume_text = unsafe { text(state.volume) };
+        let audio_volume = volume_text
+            .to_str()
+            .and_then(volume::parse)
+            .ok_or("Audio volume must be a whole number from 0 to 100.")?;
+        Ok(PlaybackOptions {
+            battery: unsafe { SendMessageW(state.battery, BM_GETCHECK, 0, 0) }
+                == BST_CHECKED as isize,
+            maximized: unsafe { SendMessageW(state.maximized, BM_GETCHECK, 0, 0) }
+                == BST_CHECKED as isize,
+            fast_rendering: unsafe { SendMessageW(state.fast_rendering, BM_GETCHECK, 0, 0) }
+                == BST_CHECKED as isize,
+            audio_volume,
+        })
+    }
+    fn launch_configured(
+        state: &mut State,
+        mpv: &std::path::Path,
+        video: &std::path::Path,
+        target: Target,
+        fit: Fit,
+        save: bool,
+        options: PlaybackOptions,
+    ) -> Result<(), String> {
         if !mpv.is_file() {
             return Err("Choose a valid mpv executable.".into());
         }
         if !video.is_file() {
             return Err(format!("Media file is missing: {}", video.display()));
         }
-        let volume_text = unsafe { text(state.volume) };
-        let audio_volume = volume_text
-            .to_str()
-            .and_then(volume::parse)
-            .ok_or("Audio volume must be a whole number from 0 to 100.")?;
+        let PlaybackOptions {
+            battery,
+            maximized,
+            fast_rendering,
+            audio_volume,
+        } = options;
         if let Target::Monitor(name) = &target {
             let connected =
                 monitors::enumerate().map_err(|e| format!("Could not list monitors: {e}"))?;
@@ -666,12 +894,6 @@ mod ui {
                 "running"
             },
         ]);
-        let battery =
-            unsafe { SendMessageW(state.battery, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize;
-        let maximized =
-            unsafe { SendMessageW(state.maximized, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize;
-        let fast_rendering = unsafe { SendMessageW(state.fast_rendering, BM_GETCHECK, 0, 0) }
-            == BST_CHECKED as isize;
         if battery {
             command.arg("--pause-on-battery");
         }
@@ -960,6 +1182,7 @@ mod ui {
         }
     }
     fn restore_saved(state: &mut State) -> String {
+        disable_rotation(state);
         state.playback_status.clear();
         if !state.settings_readable {
             let error = "Saved settings are unavailable; nothing restored.".to_string();
@@ -1351,13 +1574,35 @@ mod ui {
                     26,
                     VOLUME,
                 );
+                let rotate_checkbox = control(
+                    hwnd,
+                    "BUTTON",
+                    "Auto-change selected (seconds; this session)",
+                    WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                    18,
+                    580,
+                    430,
+                    24,
+                    ROTATE,
+                );
+                let rotate_seconds = control(
+                    hwnd,
+                    "EDIT",
+                    "900",
+                    WS_BORDER | WS_TABSTOP | ES_NUMBER as u32,
+                    460,
+                    576,
+                    95,
+                    26,
+                    ROTATE_SECONDS,
+                );
                 let status = control(
                     hwnd,
                     "STATIC",
                     "Choose mpv and a wallpaper file to begin.",
                     0,
                     18,
-                    580,
+                    615,
                     540,
                     50,
                     0,
@@ -1367,6 +1612,8 @@ mod ui {
                     || maximized.is_null()
                     || fast_rendering.is_null()
                     || volume.is_null()
+                    || rotate_checkbox.is_null()
+                    || rotate_seconds.is_null()
                     || fit.is_null()
                     || pause_button.is_null()
                     || restore_checkbox.is_null()
@@ -1559,6 +1806,9 @@ mod ui {
                         startup_enabled,
                         library_control,
                         library: saved_library,
+                        rotate_checkbox,
+                        rotate_seconds,
+                        rotation: None,
                         manually_paused: false,
                         choices,
                         status,
@@ -1611,6 +1861,17 @@ mod ui {
                     return 0;
                 }
                 if id == MONITOR && ((w >> 16) & 0xffff) == CBN_SELCHANGE as usize {
+                    STATE.with(|s| {
+                        if let Some(state) = s.borrow_mut().as_mut() {
+                            if state.rotation.is_some() {
+                                disable_rotation(state);
+                                set_text(
+                                    state.status,
+                                    "Auto-change stopped after selecting another target.",
+                                );
+                            }
+                        }
+                    });
                     let saved = STATE.with(|s| {
                         let state = s.borrow();
                         let state = state.as_ref()?;
@@ -1638,6 +1899,26 @@ mod ui {
                     return 0;
                 }
                 match id {
+                    ROTATE if ((w >> 16) & 0xffff) == BN_CLICKED as usize => STATE.with(|s| {
+                        if let Some(state) = s.borrow_mut().as_mut() {
+                            let enabled = SendMessageW(state.rotate_checkbox, BM_GETCHECK, 0, 0)
+                                == BST_CHECKED as isize;
+                            let message = if enabled {
+                                match enable_rotation(state, Instant::now()) {
+                                    Ok(()) => "Auto-change enabled for this target and session."
+                                        .to_string(),
+                                    Err(error) => {
+                                        disable_rotation(state);
+                                        error
+                                    }
+                                }
+                            } else {
+                                disable_rotation(state);
+                                "Auto-change is off.".to_string()
+                            };
+                            set_text(state.status, &message);
+                        }
+                    }),
                     LIBRARY_ADD | LIBRARY_REMOVE if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
                         STATE.with(|slot| {
                             if let Some(state) = slot.borrow_mut().as_mut() {
@@ -1707,6 +1988,7 @@ mod ui {
                     }),
                     START | NEXT_WALLPAPER => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
+                            disable_rotation(state);
                             state.playback_status.clear();
                             let message = match if id == NEXT_WALLPAPER {
                                 start_next(state)
@@ -1725,6 +2007,7 @@ mod ui {
                     }),
                     STOP => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
+                            disable_rotation(state);
                             state.playback_status.clear();
                             let message = match selected_target(state) {
                                 Ok(target) => {
@@ -1759,6 +2042,19 @@ mod ui {
             }
             WM_DISPLAYCHANGE => {
                 DISPLAY_REFRESH_PENDING.with(|pending| pending.set(true));
+                STATE.with(|s| {
+                    if let Ok(mut slot) = s.try_borrow_mut() {
+                        if let Some(state) = slot.as_mut() {
+                            if state.rotation.is_some() {
+                                disable_rotation(state);
+                                set_text(
+                                    state.status,
+                                    "Auto-change stopped after a display change.",
+                                );
+                            }
+                        }
+                    }
+                });
                 0
             }
             WM_TIMER => {
@@ -1777,7 +2073,8 @@ mod ui {
                 STATE.with(|s| {
                     if let Some(state) = s.borrow_mut().as_mut() {
                         let now = Instant::now();
-                        if timing::interrupted(state.last_timer, now) {
+                        let interrupted = timing::interrupted(state.last_timer, now);
+                        if interrupted {
                             state.pending.retain_mut(|_, pending| {
                                 pending.started = now;
                                 true
@@ -1843,6 +2140,7 @@ mod ui {
                                 .running(state.players.len(), state.settings_warning.as_deref());
                             set_text(state.status, &message);
                         }
+                        rotation_tick(state, now, interrupted);
                     }
                 });
                 0
