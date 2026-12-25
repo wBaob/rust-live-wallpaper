@@ -1,5 +1,30 @@
 //! Session-only wallpaper rotation timing.
-use std::time::{Duration, Instant};
+use crate::settings;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// Continue after the last attempted file without restarting the active wallpaper.
+pub fn next_candidate(
+    library: &[PathBuf],
+    last_attempt: &Path,
+    playing: Option<&Path>,
+    mut available: impl FnMut(&Path) -> bool,
+) -> Option<usize> {
+    settings::next_library_index(library, Some(last_attempt), |candidate| {
+        playing.is_none_or(|current| !settings::same_library_entry(candidate, current))
+            && available(candidate)
+    })
+}
+
+/// Only update a field which still names the wallpaper being replaced.
+pub fn field_follows_playback(field: Option<&Path>, playing: Option<&Path>) -> bool {
+    match (field, playing) {
+        (Some(field), Some(playing)) => settings::same_library_entry(field, playing),
+        _ => false,
+    }
+}
 
 pub fn parse_interval(value: &str) -> Option<Duration> {
     value
@@ -44,5 +69,41 @@ mod tests {
         schedule.postpone(now + Duration::from_secs(50));
         assert!(!schedule.due(now + Duration::from_secs(54)));
         assert!(schedule.due(now + Duration::from_secs(55)));
+    }
+
+    #[test]
+    fn skips_a_failed_candidate_without_restarting_the_active_wallpaper() {
+        let files = [r"C:\A.gif", r"C:\broken.gif", r"C:\C.gif"].map(PathBuf::from);
+        assert_eq!(
+            next_candidate(&files, &files[0], Some(&files[0]), |_| true),
+            Some(1)
+        );
+        assert_eq!(
+            next_candidate(&files, &files[1], Some(&files[0]), |_| true),
+            Some(2)
+        );
+        assert_eq!(
+            next_candidate(&files[..2], &files[1], Some(&files[0]), |_| true),
+            None
+        );
+        assert_eq!(
+            next_candidate(&files, &files[1], Some(&files[0]), |p| p != files[2]),
+            None
+        );
+    }
+
+    #[test]
+    fn updates_only_a_field_still_showing_the_playing_file() {
+        let playing = Path::new(r"C:\A.gif");
+        assert!(field_follows_playback(
+            Some(Path::new(r"c:\a.GIF")),
+            Some(playing)
+        ));
+        assert!(!field_follows_playback(
+            Some(Path::new(r"C:\other.gif")),
+            Some(playing)
+        ));
+        assert!(!field_follows_playback(None, Some(playing)));
+        assert!(!field_follows_playback(Some(playing), None));
     }
 }

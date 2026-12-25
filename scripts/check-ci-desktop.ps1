@@ -836,6 +836,35 @@ try {
     if (-not $rotationEnabled -or -not $pausedKept -or ($rotationCoverForeground -and -not $fullscreenKept) -or -not $rotationApplied -or -not $rotationSaved -or -not $editedKept -or -not $disabled -or -not $disabledKept -or -not $targetChangeDisabled) {
         throw 'Auto-change did not follow its session, pause, or replacement rules.'
     }
+    # The library now contains the running file, another valid file, and an invalid file.
+    # Follow the selection across a successful change, a failure, and the next valid file.
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 122)) { throw 'Could not start the rotation recovery check.' }
+    $followedFirst = $false
+    for ($i = 0; $i -lt 100; $i++) {
+        Start-Sleep -Milliseconds 250
+        $rotationHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $followedFirst = $rotationHosts.Count -eq 1 -and $rotationHosts[0].CommandLine.Contains($secondFixture) -and [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $secondFixture
+        if ($followedFirst) { break }
+    }
+    $validHostPid = if ($followedFirst) { $rotationHosts[0].ProcessId } else { 0 }
+    $failedFieldKept = $false
+    for ($i = 0; $i -lt 100 -and $followedFirst; $i++) {
+        Start-Sleep -Milliseconds 250
+        $rotationHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $failedFieldKept = [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Player for' -and $rotationHosts.Count -eq 1 -and $rotationHosts[0].ProcessId -eq $validHostPid -and [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $secondFixture
+        if ($failedFieldKept) { break }
+    }
+    $followedRecovery = $false
+    for ($i = 0; $i -lt 100 -and $failedFieldKept; $i++) {
+        Start-Sleep -Milliseconds 250
+        $rotationHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $followedRecovery = $rotationHosts.Count -eq 1 -and $rotationHosts[0].CommandLine.Contains($fixture) -and $rotationHosts[0].ProcessId -ne $validHostPid -and [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $fixture
+        if ($followedRecovery) { break }
+    }
+    [void][WallpaperWindowProbe]::ClickControl($appWindow, 122)
+    Write-Output ('Auto-change recovery check: firstFieldUpdated=' + $followedFirst + '; failedFieldKept=' + $failedFieldKept + '; nextFieldUpdated=' + $followedRecovery)
+    if (-not $followedFirst -or -not $failedFieldKept -or -not $followedRecovery) { throw 'Auto-change did not preserve selection across a failed replacement.' }
     $savedBeforeImport = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
     $libraryBefore = @($savedBeforeImport.library | ForEach-Object { [string]::new([char[]]$_) })
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $importFolder) -or

@@ -811,17 +811,21 @@ mod ui {
                         "Auto-change deferred while playback is paused or visibility is unknown.",
                     );
                 }
-            } else if let Some(index) =
-                settings::next_library_index(&state.library, Some(&rotation.cursor), |path| {
+            } else if let Some(index) = {
+                let monitor = match &rotation.target {
+                    Target::Desktop => None,
+                    Target::Monitor(name) => Some(name.clone()),
+                };
+                let playing = state
+                    .assignments
+                    .iter()
+                    .find(|assignment| settings::same_target(&assignment.monitor, &monitor))
+                    .map(|assignment| assignment.media.as_path());
+                rotation::next_candidate(&state.library, &rotation.cursor, playing, |path| {
                     path.is_file()
                 })
-            {
+            } {
                 let next = state.library[index].clone();
-                let current_field =
-                    paths::absolute_input(&PathBuf::from(unsafe { text(state.video) })).ok();
-                let update_field = current_field
-                    .as_deref()
-                    .is_some_and(|path| settings::same_library_entry(path, &rotation.cursor));
                 rotation.cursor = next.clone();
                 match launch_configured(
                     state,
@@ -833,11 +837,6 @@ mod ui {
                     rotation.options,
                 ) {
                     Ok(()) => unsafe {
-                        if update_field {
-                            let value: Vec<u16> =
-                                next.as_os_str().encode_wide().chain(Some(0)).collect();
-                            SetWindowTextW(state.video, value.as_ptr());
-                        }
                         set_text(state.status, "Auto-change: starting the next wallpaper.");
                     },
                     Err(error) => {
@@ -2287,11 +2286,54 @@ mod ui {
                         for (target, mut pending) in completed {
                             match pending.result.take().expect("completion recorded") {
                                 Ok(()) => {
+                                    let field_update =
+                                        state.rotation.as_ref().and_then(|rotation| {
+                                            let request = pending.save.as_ref()?;
+                                            if rotation.target != target
+                                                || !settings::same_library_entry(
+                                                    &rotation.cursor,
+                                                    &request.media,
+                                                )
+                                            {
+                                                return None;
+                                            }
+                                            let monitor = match &target {
+                                                Target::Desktop => None,
+                                                Target::Monitor(name) => Some(name.clone()),
+                                            };
+                                            let playing = state
+                                                .assignments
+                                                .iter()
+                                                .find(|assignment| {
+                                                    settings::same_target(
+                                                        &assignment.monitor,
+                                                        &monitor,
+                                                    )
+                                                })
+                                                .map(|assignment| assignment.media.as_path());
+                                            let field = paths::absolute_input(&PathBuf::from(
+                                                text(state.video),
+                                            ))
+                                            .ok();
+                                            rotation::field_follows_playback(
+                                                field.as_deref(),
+                                                playing,
+                                            )
+                                            .then(|| request.media.clone())
+                                        });
                                     if let Some(request) = pending.save.take() {
                                         state.settings_warning =
                                             save_ready(state, &target, request);
                                     }
                                     state.players.insert(target, pending.player);
+                                    if let Some(media) = field_update {
+                                        let value: Vec<u16> = media
+                                            .as_os_str()
+                                            .encode_wide()
+                                            .chain(Some(0))
+                                            .collect();
+                                        SetWindowTextW(state.video, value.as_ptr());
+                                    }
                                     state.reported_running = false;
                                 }
                                 Err(error) => {
