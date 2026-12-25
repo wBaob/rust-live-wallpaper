@@ -11,6 +11,12 @@ $fixture = Join-Path $work 'animation.gif'
 $secondFixture = Join-Path $work 'animation-second.gif'
 $missingFixture = Join-Path $work 'animation-missing.gif'
 $invalidFixture = Join-Path $work 'animation-invalid.gif'
+$importFolder = Join-Path $work 'import-folder'
+$importNested = Join-Path $importFolder 'nested'
+$importFirst = Join-Path $importFolder 'first.gif'
+$importSecond = Join-Path $importFolder 'second.MP4'
+$importIgnored = Join-Path $importFolder 'ignored.txt'
+$importNestedFile = Join-Path $importNested 'nested.gif'
 $stdoutPath = Join-Path $work 'host-out.txt'
 $stderrPath = Join-Path $work 'host-error.txt'
 $asset = 'https://github.com/mpv-player/mpv/releases/download/git-release/mpv-v0.42.0-dev-gaf4a2cd74-50751117642-x86_64-pc-windows-msvc.zip'
@@ -36,6 +42,11 @@ $gif = 'R0lGODlhQABAAIEAAPAQwAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwA
 [System.IO.File]::Copy($fixture, $secondFixture)
 [System.IO.File]::Copy($fixture, $missingFixture)
 [System.IO.File]::WriteAllBytes($invalidFixture, [byte[]]@())
+[System.IO.Directory]::CreateDirectory($importNested) | Out-Null
+[System.IO.File]::Copy($fixture, $importFirst)
+[System.IO.File]::Copy($fixture, $importSecond)
+[System.IO.File]::WriteAllText($importIgnored, 'not media')
+[System.IO.File]::Copy($fixture, $importNestedFile)
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
@@ -66,6 +77,7 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] static extern int GetScrollPos(IntPtr hwnd, int bar);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
@@ -110,6 +122,22 @@ public static class WallpaperWindowProbe {
         IntPtr item = GetDlgItem(hwnd, id); if (item == IntPtr.Zero) return false;
         SendMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero); return true;
     }
+    public static bool PostControlClick(IntPtr hwnd, int id) {
+        IntPtr item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && PostMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero);
+    }
+    public static IntPtr OwnedDialog(IntPtr owner) {
+        uint ownerPid; GetWindowThreadProcessId(owner, out ownerPid); IntPtr previous = IntPtr.Zero;
+        for (int i=0; i<256; i++) {
+            IntPtr window = FindWindowExW(IntPtr.Zero, previous, "#32770", null);
+            if (window == IntPtr.Zero || window == previous) break;
+            uint pid; GetWindowThreadProcessId(window, out pid);
+            if (pid == ownerPid && GetWindow(window, 4) == owner && IsWindowVisible(window)) return window;
+            previous = window;
+        }
+        return IntPtr.Zero;
+    }
+    public static bool CloseDialog(IntPtr hwnd) { return PostMessageW(hwnd, 0x0010, UIntPtr.Zero, IntPtr.Zero); }
+    public static bool WindowExists(IntPtr hwnd) { return hwnd != IntPtr.Zero && IsWindow(hwnd); }
     public static bool HideControl(IntPtr hwnd) { return ShowWindow(hwnd, 0); }
     public static bool ShowAndActivate(IntPtr hwnd) { ShowWindow(hwnd, 5); return SetForegroundWindow(hwnd); }
     public static bool IsChecked(IntPtr hwnd, int id) {
@@ -636,7 +664,46 @@ try {
     if (-not $rotationEnabled -or -not $pausedKept -or -not $rotationCoverForeground -or -not $fullscreenKept -or -not $rotationApplied -or -not $rotationSaved -or -not $editedKept -or -not $disabled -or -not $disabledKept -or -not $targetChangeDisabled) {
         throw 'Auto-change did not follow its session, pause, or replacement rules.'
     }
+    $savedBeforeImport = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $libraryBefore = @($savedBeforeImport.library | ForEach-Object { [string]::new([char[]]$_) })
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $importFolder) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 124)) { throw 'Folder import controls are unavailable.' }
+    $imported = $false
+    $preserved = $false
+    $ignored = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Milliseconds 500
+        $savedAfterImport = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        $libraryAfter = @($savedAfterImport.library | ForEach-Object { [string]::new([char[]]$_) })
+        $imported = $libraryAfter -contains $importFirst -and $libraryAfter -contains $importSecond
+        $preserved = @($libraryBefore | Where-Object { $_ -notin $libraryAfter }).Count -eq 0
+        $ignored = $libraryAfter -notcontains $importIgnored -and $libraryAfter -notcontains $importNestedFile
+        if ($imported -and $preserved -and $ignored) { break }
+    }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 124)) { throw 'Could not repeat the folder import.' }
+    $duplicatesReported = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Milliseconds 500
+        $duplicatesReported = [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^No new supported files added; 2 duplicate'
+        if ($duplicatesReported) { break }
+    }
+    $savedAfterRepeat = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $noDuplicateEntries = @($savedAfterRepeat.library).Count -eq $libraryAfter.Count
+    Write-Output ('Folder import UI check: imported=' + $imported + '; previousKept=' + $preserved + '; ignoredAndNestedSkipped=' + $ignored + '; duplicatesReported=' + $duplicatesReported + '; noDuplicateEntries=' + $noDuplicateEntries)
+    if (-not $imported -or -not $preserved -or -not $ignored -or -not $duplicatesReported -or -not $noDuplicateEntries) { throw 'Folder import did not preserve and merge the expected library entries.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $secondFixture)) { throw 'Could not restore the test selection.' }
+    if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 124)) { throw 'Could not open the folder picker.' }
+    $folderDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $folderDialog -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $folderDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow)
+    }
+    $pickerOpened = $folderDialog -ne [IntPtr]::Zero
+    if ($pickerOpened) { [void][WallpaperWindowProbe]::CloseDialog($folderDialog) }
+    for ($i = 0; $i -lt 40 -and [WallpaperWindowProbe]::WindowExists($folderDialog); $i++) { Start-Sleep -Milliseconds 250 }
+    $pickerClosed = $pickerOpened -and -not [WallpaperWindowProbe]::WindowExists($folderDialog)
+    Write-Output ('Folder picker UI check: opened=' + $pickerOpened + '; cancelled=' + $pickerClosed)
+    if (-not $pickerOpened -or -not $pickerClosed) { throw 'Folder picker did not open and cancel.' }
     [void][WallpaperWindowProbe]::HideControl($appWindow)
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
     Start-Sleep -Seconds 2

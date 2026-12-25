@@ -15,6 +15,9 @@ mod fullscreen;
 #[path = "../job.rs"]
 mod job;
 #[cfg(windows)]
+#[path = "../library_import.rs"]
+mod library_import;
+#[cfg(windows)]
 #[allow(dead_code)]
 #[path = "../manual.rs"]
 mod manual;
@@ -74,8 +77,8 @@ mod ui {
         fit::Fit,
         fullscreen,
         job::Job,
-        manual, monitor_choice, monitors, paths, power, ready, restore, rotation, scroll,
-        session_lock,
+        library_import, manual, monitor_choice, monitors, paths, power, ready, restore, rotation,
+        scroll, session_lock,
         sessions::{Sessions, Target},
         settings, single_instance, startup, timing, volume,
     };
@@ -89,13 +92,16 @@ mod ui {
         path::PathBuf,
         process::{Child, Command, ExitStatus, Stdio},
         ptr,
-        sync::mpsc::TryRecvError,
+        sync::mpsc::{self, Receiver, TryRecvError},
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{InvalidateRect, MapWindowPoints, ScreenToClient, COLOR_WINDOW},
-        System::LibraryLoader::GetModuleHandleW,
+        System::{
+            Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED},
+            LibraryLoader::GetModuleHandleW,
+        },
         UI::{
             Controls::Dialogs::{
                 GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
@@ -104,8 +110,9 @@ mod ui {
             Controls::{SetScrollInfo, BST_CHECKED},
             Input::KeyboardAndMouse::{EnableWindow, GetFocus},
             Shell::{
-                Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-                NOTIFYICONDATAW,
+                SHBrowseForFolderW, SHGetPathFromIDListEx, Shell_NotifyIconW, BIF_NEWDIALOGSTYLE,
+                BIF_RETURNONLYFSDIRS, BROWSEINFOW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD,
+                NIM_DELETE, NOTIFYICONDATAW,
             },
             WindowsAndMessaging::*,
         },
@@ -133,6 +140,7 @@ mod ui {
     const NEXT_WALLPAPER: usize = 121;
     const ROTATE: usize = 122;
     const ROTATE_SECONDS: usize = 123;
+    const IMPORT_FOLDER: usize = 124;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -225,6 +233,8 @@ mod ui {
         startup_enabled: bool,
         library_control: HWND,
         library: Vec<PathBuf>,
+        import_button: HWND,
+        folder_scan: Option<Receiver<Result<Vec<PathBuf>, String>>>,
         rotate_checkbox: HWND,
         rotate_seconds: HWND,
         rotation: Option<Rotation>,
@@ -537,6 +547,48 @@ mod ui {
         ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
         if GetOpenFileNameW(&mut ofn) != 0 {
             SetWindowTextW(target, buffer.as_ptr());
+        }
+    }
+    fn choose_folder(owner: HWND) -> Result<Option<PathBuf>, String> {
+        struct ComGuard;
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                unsafe { CoUninitialize() }
+            }
+        }
+        let result = unsafe { CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+        if result < 0 {
+            return Err(format!(
+                "Could not open the folder picker (0x{:08x}).",
+                result as u32
+            ));
+        }
+        let _com = ComGuard;
+        let title = wide("Choose a folder containing wallpapers");
+        let mut display_name = [0u16; 260];
+        let info = BROWSEINFOW {
+            hwndOwner: owner,
+            pszDisplayName: display_name.as_mut_ptr(),
+            lpszTitle: title.as_ptr(),
+            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+            ..Default::default()
+        };
+        unsafe {
+            let item = SHBrowseForFolderW(&info);
+            if item.is_null() {
+                return Ok(None);
+            }
+            let mut buffer = vec![0u16; 32768];
+            let ok = SHGetPathFromIDListEx(item, buffer.as_mut_ptr(), buffer.len() as u32, 0);
+            CoTaskMemFree(item.cast());
+            if ok == 0 {
+                return Err("Could not read the selected folder path.".into());
+            }
+            let length = buffer
+                .iter()
+                .position(|unit| *unit == 0)
+                .ok_or("Folder path is too long.")?;
+            Ok(Some(PathBuf::from(OsString::from_wide(&buffer[..length]))))
         }
     }
     fn selected_target(state: &State) -> Result<Target, String> {
@@ -1132,6 +1184,71 @@ mod ui {
         }
         Ok(())
     }
+    fn start_folder_scan(state: &mut State, folder: PathBuf) -> String {
+        if !state.settings_readable {
+            return "Settings are unavailable; library was not changed.".into();
+        }
+        if state.folder_scan.is_some() {
+            return "A folder scan is already running.".into();
+        }
+        let (sender, receiver) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("wallpaper-folder-scan".into())
+            .spawn(move || {
+                let result = library_import::scan(&folder).map_err(|error| error.to_string());
+                let _ = sender.send(result);
+            }) {
+            Ok(_) => {
+                state.folder_scan = Some(receiver);
+                unsafe {
+                    EnableWindow(state.import_button, 0);
+                }
+                "Scanning folder for wallpapers...".into()
+            }
+            Err(error) => format!("Could not start folder scan: {error}"),
+        }
+    }
+    fn finish_folder_scan(state: &mut State, result: Result<Vec<PathBuf>, String>) -> String {
+        unsafe {
+            EnableWindow(state.import_button, 1);
+        }
+        if !state.settings_readable {
+            return "Settings are unavailable; library was not changed.".into();
+        }
+        let paths = match result {
+            Ok(paths) => paths,
+            Err(error) => return format!("Folder import failed: {error}"),
+        };
+        let mut next = state.library.clone();
+        let mut added = 0usize;
+        let mut skipped = 0usize;
+        for path in paths {
+            match settings::add_to_library(&mut next, path) {
+                Ok(true) => added += 1,
+                Ok(false) | Err(_) => skipped += 1,
+            }
+        }
+        if added == 0 {
+            return format!(
+                "No new supported files added; {skipped} duplicate or unavailable entries skipped."
+            );
+        }
+        let path = match settings::location() {
+            Ok(path) => path,
+            Err(error) => return format!("Could not save library: {error}"),
+        };
+        if let Err(error) = settings::set_library(&path, next.clone()) {
+            if matches!(error, settings::PreferenceError::Read(_)) {
+                state.settings_readable = false;
+            }
+            return format!("Could not save library: {error}");
+        }
+        state.library = next;
+        if let Err(error) = unsafe { refresh_library(state, None) } {
+            return error;
+        }
+        format!("Added {added} file(s); {skipped} duplicate or unavailable entries skipped.")
+    }
     fn change_library(state: &mut State, add: bool) -> String {
         if !state.settings_readable {
             return "Settings are unavailable; library was not changed.".into();
@@ -1515,7 +1632,7 @@ mod ui {
                     WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
                     18,
                     464,
-                    315,
+                    255,
                     220,
                     LIBRARY,
                 );
@@ -1524,20 +1641,31 @@ mod ui {
                     "BUTTON",
                     "Add file",
                     WS_TABSTOP,
-                    343,
+                    282,
+                    462,
+                    80,
+                    30,
+                    LIBRARY_ADD,
+                );
+                let import_button = control(
+                    hwnd,
+                    "BUTTON",
+                    "Import folder",
+                    WS_TABSTOP,
+                    368,
                     462,
                     100,
                     30,
-                    LIBRARY_ADD,
+                    IMPORT_FOLDER,
                 );
                 let library_remove = control(
                     hwnd,
                     "BUTTON",
                     "Remove",
                     WS_TABSTOP,
-                    453,
+                    474,
                     462,
-                    102,
+                    81,
                     30,
                     LIBRARY_REMOVE,
                 );
@@ -1623,6 +1751,7 @@ mod ui {
                     || video.is_null()
                     || status.is_null()
                     || library_control.is_null()
+                    || import_button.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                 {
@@ -1806,6 +1935,8 @@ mod ui {
                         startup_enabled,
                         library_control,
                         library: saved_library,
+                        import_button,
+                        folder_scan: None,
                         rotate_checkbox,
                         rotate_seconds,
                         rotation: None,
@@ -1899,6 +2030,32 @@ mod ui {
                     return 0;
                 }
                 match id {
+                    IMPORT_FOLDER if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        let entered = STATE.with(|slot| {
+                            slot.borrow().as_ref().and_then(|state| {
+                                paths::absolute_input(&PathBuf::from(text(state.video))).ok()
+                            })
+                        });
+                        let selected = if entered.as_ref().is_some_and(|path| path.is_dir()) {
+                            Ok(entered)
+                        } else {
+                            choose_folder(hwnd)
+                        };
+                        match selected {
+                            Ok(Some(folder)) => STATE.with(|slot| {
+                                if let Some(state) = slot.borrow_mut().as_mut() {
+                                    let message = start_folder_scan(state, folder);
+                                    set_text(state.status, &message);
+                                }
+                            }),
+                            Ok(None) => {}
+                            Err(error) => STATE.with(|slot| {
+                                if let Some(state) = slot.borrow().as_ref() {
+                                    set_text(state.status, &error);
+                                }
+                            }),
+                        }
+                    }
                     ROTATE if ((w >> 16) & 0xffff) == BN_CLICKED as usize => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
                             let enabled = SendMessageW(state.rotate_checkbox, BM_GETCHECK, 0, 0)
@@ -2073,6 +2230,26 @@ mod ui {
                 STATE.with(|s| {
                     if let Some(state) = s.borrow_mut().as_mut() {
                         let now = Instant::now();
+                        let scan = state
+                            .folder_scan
+                            .as_ref()
+                            .map(|receiver| receiver.try_recv());
+                        match scan {
+                            Some(Ok(result)) => {
+                                state.folder_scan = None;
+                                let message = finish_folder_scan(state, result);
+                                set_text(state.status, &message);
+                            }
+                            Some(Err(TryRecvError::Disconnected)) => {
+                                state.folder_scan = None;
+                                let message = finish_folder_scan(
+                                    state,
+                                    Err("Folder scan stopped unexpectedly.".into()),
+                                );
+                                set_text(state.status, &message);
+                            }
+                            _ => {}
+                        }
                         let interrupted = timing::interrupted(state.last_timer, now);
                         if interrupted {
                             state.pending.retain_mut(|_, pending| {

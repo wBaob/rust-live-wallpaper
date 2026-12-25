@@ -25,6 +25,8 @@ available until you have checked it on your system.
 Use Add file to keep the current wallpaper path in the library. Choose an entry
 from the list to put it in the wallpaper field. Remove only removes the entry;
 it does not delete the original file or stop a running wallpaper.
+Import folder opens a folder picker and adds supported files directly in that
+folder, up to the library limit. It does not scan subfolders or follow links.
 Next wallpaper cycles through available library files for the selected display,
 starting after the file shown in the wallpaper field. Missing files are skipped.
 To cycle automatically for a running selected target, set the interval in seconds
