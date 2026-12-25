@@ -1154,9 +1154,34 @@ try {
     if (-not $restoredRunning -or -not $secondExited -or -not $sameWindowReopened -or -not $samePlayer -or ($canAssertVisual -and $restoreSequence -notmatch 'MGM|GMG')) {
         throw 'Restoring playback or reopening the existing control window failed.'
     }
+    if (-not [WallpaperWindowProbe]::ClickControl($restoredWindow, 113)) { throw 'Could not turn restore on launch off.' }
+    $restoreDisabledSaved = -not [WallpaperWindowProbe]::IsChecked($restoredWindow, 113) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).restore_on_launch -eq $false
+    if (-not $restoreDisabledSaved) { throw 'Disabling restore on launch was not saved.' }
 } finally {
     if ($null -ne $secondApp -and -not $secondApp.HasExited) { $secondApp.Kill(); $secondApp.WaitForExit() }
     if (-not $restoredApp.HasExited) { $restoredApp.Kill(); $restoredApp.WaitForExit() }
+}
+$originalLocalAppData = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = Join-Path $work 'control-settings'
+try { $noRestoreApp = Start-Process -FilePath $controlExe -ArgumentList '--background' -PassThru } finally { $env:LOCALAPPDATA = $originalLocalAppData }
+try {
+    $noRestoreWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 60 -and $noRestoreWindow -eq [IntPtr]::Zero; $i++) {
+        if ($noRestoreApp.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+        $candidate = [WallpaperWindowProbe]::ControlWindow()
+        if ($candidate -ne [IntPtr]::Zero -and [WallpaperWindowProbe]::WindowProcessId($candidate) -eq $noRestoreApp.Id) { $noRestoreWindow = $candidate }
+    }
+    if ($noRestoreWindow -eq [IntPtr]::Zero) { throw 'Control window did not reopen for the disabled restore check.' }
+    [void][WallpaperWindowProbe]::HideControl($noRestoreWindow)
+    Start-Sleep -Seconds 5
+    $unexpectedHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($noRestoreApp.Id) AND Name='video-experiment.exe'")
+    $restoreStillDisabled = -not [WallpaperWindowProbe]::IsChecked($noRestoreWindow, 113)
+    $noAutoPlayer = -not $noRestoreApp.HasExited -and $unexpectedHosts.Count -eq 0
+    Write-Output ('Restore disabled check: saved=' + $restoreDisabledSaved + '; stillDisabled=' + $restoreStillDisabled + '; noPlayer=' + $noAutoPlayer)
+    if (-not $restoreStillDisabled -or -not $noAutoPlayer) { throw 'Playback started despite restore on launch being disabled.' }
+} finally {
+    if (-not $noRestoreApp.HasExited) { $noRestoreApp.Kill(); $noRestoreApp.WaitForExit() }
 }
 # Exercise close behavior in a fresh process even when the shell cannot report an icon rectangle.
 $originalLocalAppData = $env:LOCALAPPDATA
