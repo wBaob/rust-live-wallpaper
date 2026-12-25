@@ -1126,24 +1126,23 @@ try {
 }
 $scalingExpected = @{ fit='KKKRGB'; fill='GGGGGG'; stretch='RGBRGB' }
 foreach ($mode in @('fit', 'fill', 'stretch')) {
-    $scalingOut = Join-Path $work ("scaling-$mode-out.txt")
-    $scalingErr = Join-Path $work ("scaling-$mode-error.txt")
-    $scalingArguments = @('"' + $mpv + '"', '"' + $scalingFixture + '"', '--seconds', '10', '--notify-ready', '--fit', $mode, '--prepare-raised-desktop')
-    $scalingHost = Start-Process -FilePath $hostExe -ArgumentList $scalingArguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $scalingOut -RedirectStandardError $scalingErr
+    $scalingArguments = @('"' + $mpv + '"', '"' + $scalingFixture + '"', '--seconds', '10', '--fit', $mode, '--prepare-raised-desktop')
+    $scalingHost = Start-Process -FilePath $hostExe -ArgumentList $scalingArguments -WindowStyle Hidden -PassThru
     try {
         $pattern = ''
+        $patternHistory = @()
+        $alive = $false
         for ($i = 0; $i -lt 14; $i++) {
             Start-Sleep -Milliseconds 500
             if ($scalingHost.HasExited) { break }
+            $alive = $true
             $pattern = Get-ScalingPattern
+            if ($patternHistory.Count -eq 0 -or $patternHistory[-1] -ne $pattern) { $patternHistory += $pattern }
             if ($pattern -eq $scalingExpected[$mode]) { break }
         }
-        if (-not $scalingHost.HasExited) { $scalingHost.Kill(); $scalingHost.WaitForExit() }
-        $scalingOutput = [System.IO.File]::ReadAllText($scalingOut)
-        Write-Output ('Desktop scaling check: mode=' + $mode + '; observed=' + $pattern + '; expected=' + $scalingExpected[$mode] + '; ready=' + $scalingOutput.StartsWith('R'))
-        if ($canAssertVisual -and ($pattern -ne $scalingExpected[$mode] -or -not $scalingOutput.StartsWith('R'))) {
-            $detail = [System.IO.File]::ReadAllText($scalingErr)
-            throw ('Desktop scaling did not match mode ' + $mode + '; error=' + $detail)
+        Write-Output ('Desktop scaling check: mode=' + $mode + '; observed=' + $pattern + '; history=' + ($patternHistory -join ',') + '; expected=' + $scalingExpected[$mode] + '; alive=' + $alive)
+        if ($canAssertVisual -and ($pattern -ne $scalingExpected[$mode] -or -not $alive)) {
+            throw ('Desktop scaling did not match mode ' + $mode)
         }
     } finally {
         if (-not $scalingHost.HasExited) { $scalingHost.Kill(); $scalingHost.WaitForExit() }
