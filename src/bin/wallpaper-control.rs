@@ -110,9 +110,9 @@ mod ui {
             Controls::{SetScrollInfo, BST_CHECKED},
             Input::KeyboardAndMouse::{EnableWindow, GetFocus},
             Shell::{
-                SHBrowseForFolderW, SHGetPathFromIDListEx, Shell_NotifyIconW, BIF_NEWDIALOGSTYLE,
-                BIF_RETURNONLYFSDIRS, BROWSEINFOW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD,
-                NIM_DELETE, NOTIFYICONDATAW,
+                SHBrowseForFolderW, SHGetPathFromIDListEx, Shell_NotifyIconW, BIF_EDITBOX,
+                BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, NIF_ICON, NIF_MESSAGE,
+                NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
             },
             WindowsAndMessaging::*,
         },
@@ -570,7 +570,7 @@ mod ui {
             hwndOwner: owner,
             pszDisplayName: display_name.as_mut_ptr(),
             lpszTitle: title.as_ptr(),
-            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX,
             ..Default::default()
         };
         unsafe {

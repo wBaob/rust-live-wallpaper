@@ -17,6 +17,8 @@ $importFirst = Join-Path $importFolder 'first.gif'
 $importSecond = Join-Path $importFolder 'second.MP4'
 $importIgnored = Join-Path $importFolder 'ignored.txt'
 $importNestedFile = Join-Path $importNested 'nested.gif'
+$pickerFolder = Join-Path $work 'picker-folder'
+$pickerFile = Join-Path $pickerFolder 'picked.gif'
 $stdoutPath = Join-Path $work 'host-out.txt'
 $stderrPath = Join-Path $work 'host-error.txt'
 $asset = 'https://github.com/mpv-player/mpv/releases/download/git-release/mpv-v0.42.0-dev-gaf4a2cd74-50751117642-x86_64-pc-windows-msvc.zip'
@@ -47,6 +49,8 @@ $gif = 'R0lGODlhQABAAIEAAPAQwAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwA
 [System.IO.File]::Copy($fixture, $importSecond)
 [System.IO.File]::WriteAllText($importIgnored, 'not media')
 [System.IO.File]::Copy($fixture, $importNestedFile)
+[System.IO.Directory]::CreateDirectory($pickerFolder) | Out-Null
+[System.IO.File]::Copy($fixture, $pickerFile)
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
@@ -77,7 +81,10 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] static extern int GetScrollPos(IntPtr hwnd, int bar);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
+    delegate bool EnumChildProc(IntPtr hwnd, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumChildProc callback, IntPtr data);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
@@ -138,6 +145,16 @@ public static class WallpaperWindowProbe {
     }
     public static bool CloseDialog(IntPtr hwnd) { return PostMessageW(hwnd, 0x0010, UIntPtr.Zero, IntPtr.Zero); }
     public static bool WindowExists(IntPtr hwnd) { return hwnd != IntPtr.Zero && IsWindow(hwnd); }
+    public static bool ChoosePickerPath(IntPtr dialog, string path) {
+        IntPtr edit = IntPtr.Zero;
+        EnumChildWindows(dialog, (item, unused) => {
+            if (ClassName(item) == "Edit" && IsWindowVisible(item) && IsWindowEnabled(item)) { edit = item; return false; }
+            return true;
+        }, IntPtr.Zero);
+        IntPtr accept = GetDlgItem(dialog, 1);
+        if (edit == IntPtr.Zero || accept == IntPtr.Zero || SendText(edit, 0x000c, UIntPtr.Zero, path) == IntPtr.Zero) return false;
+        return PostMessageW(accept, 0x00f5, UIntPtr.Zero, IntPtr.Zero);
+    }
     public static bool HideControl(IntPtr hwnd) { return ShowWindow(hwnd, 0); }
     public static bool ShowAndActivate(IntPtr hwnd) { ShowWindow(hwnd, 5); return SetForegroundWindow(hwnd); }
     public static bool IsChecked(IntPtr hwnd, int id) {
@@ -704,6 +721,30 @@ try {
     $pickerClosed = $pickerOpened -and -not [WallpaperWindowProbe]::WindowExists($folderDialog)
     Write-Output ('Folder picker UI check: opened=' + $pickerOpened + '; cancelled=' + $pickerClosed)
     if (-not $pickerOpened -or -not $pickerClosed) { throw 'Folder picker did not open and cancel.' }
+    if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 124)) { throw 'Could not reopen the folder picker.' }
+    $selectedDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $selectedDialog -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $selectedDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow)
+    }
+    $pickerAccepted = $false
+    $pickerImported = $false
+    try {
+        if ($selectedDialog -ne [IntPtr]::Zero) { $pickerAccepted = [WallpaperWindowProbe]::ChoosePickerPath($selectedDialog, $pickerFolder) }
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 500
+            if (Test-Path -LiteralPath $settingsPath) {
+                $savedAfterPicker = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+                $pickerLibrary = @($savedAfterPicker.library | ForEach-Object { [string]::new([char[]]$_) })
+                $pickerImported = $pickerLibrary -contains $pickerFile
+            }
+            if ($pickerImported) { break }
+        }
+    } finally {
+        if ([WallpaperWindowProbe]::WindowExists($selectedDialog)) { [void][WallpaperWindowProbe]::CloseDialog($selectedDialog) }
+    }
+    Write-Output ('Folder picker selection check: accepted=' + $pickerAccepted + '; imported=' + $pickerImported)
+    if (-not $pickerAccepted -or -not $pickerImported) { throw 'Folder selected in the picker was not imported.' }
     [void][WallpaperWindowProbe]::HideControl($appWindow)
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
     Start-Sleep -Seconds 2
