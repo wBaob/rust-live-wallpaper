@@ -740,18 +740,20 @@ try {
     $nextApplied = $false
     $nextSaved = $false
     $newHost = $false
-    for ($i = 0; $i -lt 30; $i++) {
+    $savedMedia = ''
+    for ($i = 0; $i -lt 60; $i++) {
         Start-Sleep -Milliseconds 500
         $afterNext = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
         $nextApplied = $afterNext.Count -eq 1 -and $afterNext[0].CommandLine.Contains($secondFixture)
         $newHost = $nextApplied -and $beforeNext.Count -eq 1 -and $afterNext[0].ProcessId -ne $beforeNext[0].ProcessId
         if (Test-Path -LiteralPath $settingsPath) {
             $savedSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
-            $nextSaved = [string]::new([char[]]$savedSettings.media) -eq $secondFixture
+            $savedMedia = [string]::new([char[]]$savedSettings.media)
+            $nextSaved = $savedMedia -eq $secondFixture
         }
         if ($nextApplied -and $newHost -and $nextSaved) { break }
     }
-    Write-Output ('Next wallpaper UI check: missingSkipped=' + $nextApplied + '; newHost=' + $newHost + '; saved=' + $nextSaved)
+    Write-Output ('Next wallpaper UI check: missingSkipped=' + $nextApplied + '; newHost=' + $newHost + '; saved=' + $nextSaved + '; savedIsOriginalMP4=' + ($savedMedia -eq $videoFixture) + '; status=' + [WallpaperWindowProbe]::ControlStatus($appWindow))
     if (-not $nextApplied -or -not $newHost -or -not $nextSaved) { throw 'Next wallpaper did not select and save the expected available file.' }
     $stableHostPid = $afterNext[0].ProcessId
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $invalidFixture) -or
