@@ -1002,6 +1002,39 @@ try {
 } finally {
     if ($null -ne $app -and -not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
 }
+# Exercise close behavior in a fresh process even when the shell cannot report an icon rectangle.
+$originalLocalAppData = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = Join-Path $work 'tray-settings'
+try { $trayApp = Start-Process -FilePath $controlExe -PassThru } finally { $env:LOCALAPPDATA = $originalLocalAppData }
+try {
+    $trayWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $trayWindow -eq [IntPtr]::Zero; $i++) {
+        if ($trayApp.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+        $trayWindow = [WallpaperWindowProbe]::ControlWindow()
+    }
+    if ($trayWindow -eq [IntPtr]::Zero) { throw 'Tray behavior probe could not open controls.' }
+    $trayStatus = [WallpaperWindowProbe]::ControlStatus($trayWindow)
+    $trayRectAvailable = [WallpaperWindowProbe]::TrayRegistered($trayWindow)
+    if (-not [WallpaperWindowProbe]::CloseControl($trayWindow)) { throw 'Tray behavior probe could not close controls.' }
+    for ($i = 0; $i -lt 40 -and -not $trayApp.HasExited -and [WallpaperWindowProbe]::ControlVisible($trayWindow); $i++) { Start-Sleep -Milliseconds 100 }
+    Start-Sleep -Milliseconds 500
+    $trayApp.Refresh()
+    if ($trayApp.HasExited) {
+        $fallbackReported = $trayStatus -match 'Tray unavailable'
+        Write-Output ('Tray unavailable fallback: exited=True; statusReported=' + $fallbackReported + '; iconRect=' + $trayRectAvailable)
+        if (-not $fallbackReported) { throw 'Closing exited without reporting that the tray was unavailable.' }
+    } else {
+        $hidden = -not [WallpaperWindowProbe]::ControlVisible($trayWindow)
+        if (-not [WallpaperWindowProbe]::OpenFromTrayCallback($trayWindow)) { throw 'Tray behavior probe could not send callback.' }
+        for ($i = 0; $i -lt 20 -and -not [WallpaperWindowProbe]::ControlVisible($trayWindow); $i++) { Start-Sleep -Milliseconds 100 }
+        $reopened = [WallpaperWindowProbe]::ControlVisible($trayWindow)
+        Write-Output ('Tray callback without rectangle prerequisite: hidden=' + $hidden + '; reopened=' + $reopened + '; iconRect=' + $trayRectAvailable)
+        if (-not $hidden -or -not $reopened) { throw 'Closing or reopening the tray controls failed.' }
+    }
+} finally {
+    if (-not $trayApp.HasExited) { $trayApp.Kill(); $trayApp.WaitForExit() }
+}
 $hostExe = (Resolve-Path -LiteralPath './target/release/video-experiment.exe').Path
 $arguments = @('"' + $mpv + '"', '"' + $fixture + '"', '--seconds', '18', '--notify-ready', '--fit', 'fill', '--prepare-raised-desktop')
 $process = Start-Process -FilePath $hostExe -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
