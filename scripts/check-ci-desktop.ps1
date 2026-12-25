@@ -289,8 +289,9 @@ public static class WallpaperWindowProbe {
         }
         return String.Join(" | ", rows);
     }
-    public static string Describe(uint hostPid) {
-        IntPtr parent = FindWindowW("Progman", null), previous = IntPtr.Zero;
+    private static string DescribeUnder(IntPtr parent, uint hostPid) {
+        if (parent == IntPtr.Zero) return null;
+        IntPtr previous = IntPtr.Zero;
         for (int i=0; i<256; i++) {
             IntPtr window = FindWindowExW(parent, previous, null, null);
             if (window == IntPtr.Zero || window == previous) break;
@@ -300,11 +301,28 @@ public static class WallpaperWindowProbe {
                 IntPtr child = FindWindowExW(window, IntPtr.Zero, null, null);
                 bool childValid = child != IntPtr.Zero && GetWindowRect(child, out childRect);
                 if (!childValid) childRect = new Rect();
-                return String.Format("hostRect={0}:{1},{2},{3},{4} hostVisible={5} childFound={6} childRect={7}:{8},{9},{10},{11} childVisible={12} childClass={13} previous={14} next={15}", hostRect, host.Left, host.Top, host.Right, host.Bottom, IsWindowVisible(window), child != IntPtr.Zero, childValid, childRect.Left, childRect.Top, childRect.Right, childRect.Bottom, child != IntPtr.Zero && IsWindowVisible(child), ClassName(child), ClassName(GetWindow(window, 3)), ClassName(GetWindow(window, 2)));
+                return String.Format("parent={16} hostRect={0}:{1},{2},{3},{4} hostVisible={5} childFound={6} childRect={7}:{8},{9},{10},{11} childVisible={12} childClass={13} previous={14} next={15}", hostRect, host.Left, host.Top, host.Right, host.Bottom, IsWindowVisible(window), child != IntPtr.Zero, childValid, childRect.Left, childRect.Top, childRect.Right, childRect.Bottom, child != IntPtr.Zero && IsWindowVisible(child), ClassName(child), ClassName(GetWindow(window, 3)), ClassName(GetWindow(window, 2)), ClassName(parent));
             }
             previous = window;
         }
-        return "Host window not found under Progman.";
+        return null;
+    }
+    public static string Describe(uint hostPid) {
+        string found = DescribeUnder(FindWindowW("Progman", null), hostPid);
+        if (found != null) return found;
+        uint shellPid = ShellProcessId();
+        IntPtr previous = IntPtr.Zero;
+        for (int i=0; i<256; i++) {
+            IntPtr worker = FindWindowExW(IntPtr.Zero, previous, "WorkerW", null);
+            if (worker == IntPtr.Zero || worker == previous) break;
+            uint pid; GetWindowThreadProcessId(worker, out pid);
+            if (shellPid != 0 && pid == shellPid) {
+                found = DescribeUnder(worker, hostPid);
+                if (found != null) return found;
+            }
+            previous = worker;
+        }
+        return "Host window not found under a shell desktop layer.";
     }
 }
 '@
