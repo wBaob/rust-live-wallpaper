@@ -60,6 +60,9 @@ using System.Text;
 public static class WallpaperWindowProbe {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] public struct NotifyIconIdentifier {
+        public uint Size; public IntPtr Window; public uint Id; public Guid Guid;
+    }
     [StructLayout(LayoutKind.Sequential)] public struct GuiThreadInfo {
         public uint Size, Flags;
         public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
@@ -95,6 +98,7 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
     [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
+    [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref NotifyIconIdentifier identifier, out Rect rect);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr SendText(IntPtr hwnd, uint msg, UIntPtr wParam, string text);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr ReadText(IntPtr hwnd, uint msg, UIntPtr wParam, StringBuilder text);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
@@ -142,6 +146,13 @@ public static class WallpaperWindowProbe {
     }
     public static void DestroyLegacyHost(IntPtr hwnd) { if (hwnd != IntPtr.Zero) DestroyWindow(hwnd); }
     public static IntPtr ControlWindow() { return FindWindowW("RustLiveWallpaperControl", null); }
+    public static bool TrayRegistered(IntPtr hwnd) {
+        var id = new NotifyIconIdentifier { Size = (uint)Marshal.SizeOf(typeof(NotifyIconIdentifier)), Window = hwnd, Id = 1 };
+        Rect rect; return Shell_NotifyIconGetRect(ref id, out rect) == 0;
+    }
+    public static bool CloseControl(IntPtr hwnd) { return PostMessageW(hwnd, 0x0010, UIntPtr.Zero, IntPtr.Zero); }
+    public static bool OpenFromTrayCallback(IntPtr hwnd) { return PostMessageW(hwnd, 0x8000 + 10, new UIntPtr(1), new IntPtr(0x0202)); }
+    public static bool ControlVisible(IntPtr hwnd) { return IsWindowVisible(hwnd); }
     public static bool Activate(IntPtr hwnd) { return SetForegroundWindow(hwnd); }
     public static bool IsForeground(IntPtr hwnd) { return hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd; }
     public static uint ShellProcessId() {
@@ -903,6 +914,30 @@ try {
     if ($canAssertVisual -and ($fastGuiSequence -notmatch 'MGM|GMG' -or -not $fastHostArgument -or -not $fastPlayerArgument -or -not $fastSaved -or -not $playerVolume -or -not $volumeSaved)) {
         throw 'Fast rendering or audio volume was not applied, saved, and visibly animated.'
     }
+    $trayInitiallyRegistered = [WallpaperWindowProbe]::TrayRegistered($appWindow)
+    if ($trayInitiallyRegistered) {
+        [void][WallpaperWindowProbe]::ShowAndActivate($appWindow)
+        if (-not [WallpaperWindowProbe]::ControlVisible($appWindow) -or -not [WallpaperWindowProbe]::CloseControl($appWindow)) { throw 'Could not close the visible control window.' }
+        for ($i = 0; $i -lt 20 -and [WallpaperWindowProbe]::ControlVisible($appWindow); $i++) { Start-Sleep -Milliseconds 100 }
+        $hiddenToTray = -not [WallpaperWindowProbe]::ControlVisible($appWindow) -and -not $app.HasExited
+        $traySequence = ''
+        for ($i = 0; $i -lt 8; $i++) {
+            Start-Sleep -Milliseconds 700
+            $colors = Get-SampledColors
+            $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
+                elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
+                else { '' }
+            if ($frame -and ($traySequence.Length -eq 0 -or $traySequence[$traySequence.Length - 1] -ne $frame[0])) { $traySequence += $frame }
+        }
+        if (-not [WallpaperWindowProbe]::OpenFromTrayCallback($appWindow)) { throw 'Could not send the tray callback.' }
+        for ($i = 0; $i -lt 20 -and -not [WallpaperWindowProbe]::ControlVisible($appWindow); $i++) { Start-Sleep -Milliseconds 100 }
+        $reopened = [WallpaperWindowProbe]::ControlVisible($appWindow) -and -not $app.HasExited
+        Write-Output ('Tray callback check: registered=True; hidden=' + $hiddenToTray + '; sequence=' + $traySequence + '; reopened=' + $reopened)
+        if (-not $hiddenToTray -or -not $reopened -or ($canAssertVisual -and $traySequence -notmatch 'MGM|GMG')) { throw 'Closing to the tray or reopening from its callback failed.' }
+        [void][WallpaperWindowProbe]::HideControl($appWindow)
+    } else {
+        Write-Output 'INCONCLUSIVE: the notification icon rectangle was unavailable; tray callback was not tested.'
+    }
     # This entire script is guarded to run only on a disposable GitHub-hosted runner.
     # Restart only the verified Explorer process that owns this session's shell window.
     $oldShellPid = [WallpaperWindowProbe]::ShellProcessId()
@@ -944,6 +979,15 @@ try {
             }
             $remainingHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
             $sameHost = $hosts.Count -eq 1 -and $remainingHosts.Count -eq 1 -and $hosts[0].ProcessId -eq $remainingHosts[0].ProcessId
+            $trayRestored = $false
+            if ($shellRestarted -and $trayInitiallyRegistered) {
+                for ($i = 0; $i -lt 40 -and -not $trayRestored; $i++) {
+                    $trayRestored = [WallpaperWindowProbe]::TrayRegistered($appWindow)
+                    if (-not $trayRestored) { Start-Sleep -Milliseconds 500 }
+                }
+                Write-Output ('Tray registration after Explorer restart: ' + $trayRestored)
+                if (-not $trayRestored) { throw 'Tray icon did not return after the isolated Explorer restart.' }
+            }
             $recoveryPoint = [WallpaperWindowProbe]::PointChain(200, 125)
             Write-Output ('Explorer restart check: oldPID=' + $oldShellPid + '; newPID=' + $newShellPid + '; restarted=' + $shellRestarted + '; sameHost=' + $sameHost + '; sequence=' + $recoverySequence + '; point=' + $recoveryPoint + '; status=' + [WallpaperWindowProbe]::ControlStatus($appWindow))
             if ($canAssertVisual -and $shellRestarted -and $recoveryPoint -match 'SHELLDLL_DefView' -and
