@@ -67,6 +67,8 @@ public static class WallpaperWindowProbe {
     }
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string name);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string name);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr CreateWindowExW(uint exStyle, string cls, string name, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+    [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -109,11 +111,36 @@ public static class WallpaperWindowProbe {
     public static IntPtr HideTerminalAt(int x, int y) {
         IntPtr hit = WindowFromPoint(new Point { X=x, Y=y });
         IntPtr root = GetAncestor(hit, 2);
-        if (ClassName(root) != "CASCADIA_HOSTING_WINDOW_CLASS") return IntPtr.Zero;
+        string cls = ClassName(root);
+        if (cls != "CASCADIA_HOSTING_WINDOW_CLASS" && cls != "ConsoleWindowClass") return IntPtr.Zero;
         ShowWindow(root, 0);
         return root;
     }
     public static void RestoreTerminal(IntPtr hwnd) { if (hwnd != IntPtr.Zero) ShowWindow(hwnd, 8); }
+    public static IntPtr CreateLegacyHost() {
+        uint shellPid; GetWindowThreadProcessId(GetShellWindow(), out shellPid);
+        if (shellPid == 0) return IntPtr.Zero;
+        IntPtr previous = IntPtr.Zero;
+        for (int i=0; i<256; i++) {
+            IntPtr iconParent = FindWindowExW(IntPtr.Zero, previous, "WorkerW", null);
+            if (iconParent == IntPtr.Zero || iconParent == previous) break;
+            IntPtr icons = FindWindowExW(iconParent, IntPtr.Zero, "SHELLDLL_DefView", null);
+            uint iconPid; GetWindowThreadProcessId(iconParent, out iconPid);
+            if (icons != IntPtr.Zero && iconPid == shellPid && IsWindowVisible(iconParent)) {
+                IntPtr background = FindWindowExW(IntPtr.Zero, iconParent, "WorkerW", null);
+                uint backgroundPid; GetWindowThreadProcessId(background, out backgroundPid);
+                Rect bounds;
+                if (background == IntPtr.Zero || backgroundPid != shellPid || !IsWindowVisible(background) ||
+                    !GetWindowRect(background, out bounds) || bounds.Right-bounds.Left < 400 || bounds.Bottom-bounds.Top < 250) return IntPtr.Zero;
+                IntPtr host = CreateWindowExW(0x20, "STATIC", null, 0x48000004, 0, 0, 400, 250, background, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                if (host != IntPtr.Zero && !SetWindowPos(host, IntPtr.Zero, 0, 0, 400, 250, 0x0050)) { DestroyWindow(host); return IntPtr.Zero; }
+                return host;
+            }
+            previous = iconParent;
+        }
+        return IntPtr.Zero;
+    }
+    public static void DestroyLegacyHost(IntPtr hwnd) { if (hwnd != IntPtr.Zero) DestroyWindow(hwnd); }
     public static IntPtr ControlWindow() { return FindWindowW("RustLiveWallpaperControl", null); }
     public static bool Activate(IntPtr hwnd) { return SetForegroundWindow(hwnd); }
     public static bool IsForeground(IntPtr hwnd) { return hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd; }
@@ -455,6 +482,29 @@ $canAssertVisual = $captureWorks -and $controlSequence -match 'MGM|GMG' -and
 Write-Output ('Visual assertions enabled: ' + $canAssertVisual)
 if ($env:WALLPAPER_CI_LEGACY_PROBE -eq '1') {
     Write-Output ('Legacy sample point before playback: ' + [WallpaperWindowProbe]::PointChain(200, 125))
+    $legacyWindow = [WallpaperWindowProbe]::CreateLegacyHost()
+    $legacyPlayer = $null
+    $legacyEmbeddedSequence = ''
+    try {
+        if ($legacyWindow -ne [IntPtr]::Zero) {
+            $legacyPlayerArgs = @('--no-config', '--audio=no', '--loop-file=inf', '--image-display-duration=inf', '--force-window=yes', '--hwdec=auto-safe', '--keepaspect-window=no', '--panscan=1', ('--wid=' + $legacyWindow.ToInt64()), '--', ('"' + $fixture + '"'))
+            $legacyPlayer = Start-Process -FilePath $mpv -ArgumentList $legacyPlayerArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $work 'legacy-player-out.txt') -RedirectStandardError (Join-Path $work 'legacy-player-error.txt')
+            for ($i = 0; $i -lt 14; $i++) {
+                if ($legacyPlayer.HasExited) { break }
+                [System.Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 700
+                $colors = Get-SampledColors
+                $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
+                    elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
+                    else { '' }
+                if ($frame -and ($legacyEmbeddedSequence.Length -eq 0 -or $legacyEmbeddedSequence[$legacyEmbeddedSequence.Length - 1] -ne $frame[0])) { $legacyEmbeddedSequence += $frame }
+            }
+        }
+        Write-Output ('Legacy background embedding: hostCreated=' + ($legacyWindow -ne [IntPtr]::Zero) + '; playerAlive=' + ($null -ne $legacyPlayer -and -not $legacyPlayer.HasExited) + '; sequence=' + $legacyEmbeddedSequence + '; samplePoint=' + [WallpaperWindowProbe]::PointChain(200, 125))
+    } finally {
+        if ($null -ne $legacyPlayer -and -not $legacyPlayer.HasExited) { $legacyPlayer.Kill(); $legacyPlayer.WaitForExit() }
+        [WallpaperWindowProbe]::DestroyLegacyHost($legacyWindow)
+    }
     $legacyHost = (Resolve-Path -LiteralPath './target/release/video-experiment.exe').Path
     $legacyArguments = @('"' + $mpv + '"', '"' + $fixture + '"', '--seconds', '12', '--notify-ready', '--fit', 'fill')
     $legacyOut = Join-Path $work 'legacy-out.txt'
