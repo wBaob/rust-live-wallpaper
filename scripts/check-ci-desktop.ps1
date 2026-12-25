@@ -1147,6 +1147,7 @@ foreach ($mode in @('fit', 'fill', 'stretch')) {
             if ($pattern -eq $scalingExpected[$mode]) { break }
         }
         Write-Output ('Desktop scaling check: mode=' + $mode + '; observed=' + $pattern + '; history=' + ($patternHistory -join ',') + '; expected=' + $scalingExpected[$mode] + '; alive=' + $alive + '; samples=' + $sample.Detail)
+        if (-not $canAssertVisual) { Write-Output ('INCONCLUSIVE: visual calibration did not enable assertions for scaling mode ' + $mode + '.') }
         if ($canAssertVisual -and ($pattern -ne $scalingExpected[$mode] -or -not $alive)) {
             throw ('Desktop scaling did not match mode ' + $mode)
         }
