@@ -224,6 +224,10 @@ public static class WallpaperWindowProbe {
         if (SendMessageW(item, 0x014e, new UIntPtr(index), IntPtr.Zero).ToInt64() < 0) return false;
         SendMessageW(hwnd, 0x0111, new UIntPtr((1u << 16) | 107u), item); return true;
     }
+    public static bool SelectLibraryItem(IntPtr hwnd, uint index) {
+        IntPtr item = GetDlgItem(hwnd, 115);
+        return item != IntPtr.Zero && SendMessageW(item, 0x014e, new UIntPtr(index), IntPtr.Zero).ToInt64() >= 0;
+    }
     public static string CheckScrolling(IntPtr hwnd) {
         Rect original; if (!GetWindowRect(hwnd, out original)) return "window unavailable";
         if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 500, 400, 0x0016)) return "resize failed";
@@ -865,6 +869,30 @@ try {
     [void][WallpaperWindowProbe]::ClickControl($appWindow, 122)
     Write-Output ('Auto-change recovery check: firstFieldUpdated=' + $followedFirst + '; failedFieldKept=' + $failedFieldKept + '; nextFieldUpdated=' + $followedRecovery)
     if (-not $followedFirst -or -not $failedFieldKept -or -not $followedRecovery) { throw 'Auto-change did not preserve selection across a failed replacement.' }
+    # Leave only the playing file and the invalid candidate; the playing host must not restart.
+    if (-not [WallpaperWindowProbe]::SelectLibraryItem($appWindow, 2) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 117) -or
+        -not [WallpaperWindowProbe]::SelectLibraryItem($appWindow, 1) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 117)) {
+        throw 'Could not prepare the two-file auto-change check.'
+    }
+    $activePid = $rotationHosts[0].ProcessId
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 122)) { throw 'Could not enable the two-file auto-change check.' }
+    $activeKept = $true
+    $fieldKept = $true
+    $failureSeen = $false
+    $stoppedAfterFailure = $false
+    for ($i = 0; $i -lt 140; $i++) {
+        Start-Sleep -Milliseconds 250
+        $rotationHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $activeKept = $activeKept -and @($rotationHosts | Where-Object { $_.ProcessId -eq $activePid }).Count -eq 1
+        $fieldKept = $fieldKept -and [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $fixture
+        $statusText = [WallpaperWindowProbe]::ControlStatus($appWindow)
+        $failureSeen = $failureSeen -or $statusText -match '^Player for'
+        $stoppedAfterFailure = $failureSeen -and -not [WallpaperWindowProbe]::IsChecked($appWindow, 122) -and $statusText -match '^Auto-change stopped: no other available'
+        if ($stoppedAfterFailure) { break }
+    }
+    Write-Output ('Auto-change exhausted-library check: failureSeen=' + $failureSeen + '; stopped=' + $stoppedAfterFailure + '; originalHostKept=' + $activeKept + '; fieldKept=' + $fieldKept)
+    if (-not $failureSeen -or -not $stoppedAfterFailure -or -not $activeKept -or -not $fieldKept) { throw 'Auto-change restarted or lost the active wallpaper after exhausting candidates.' }
     $savedBeforeImport = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
     $libraryBefore = @($savedBeforeImport.library | ForEach-Object { [string]::new([char[]]$_) })
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $importFolder) -or
