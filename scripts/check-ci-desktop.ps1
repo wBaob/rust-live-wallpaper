@@ -453,6 +453,32 @@ $baseline = Get-SampledColors
 $canAssertVisual = $captureWorks -and $controlSequence -match 'MGM|GMG' -and
     $terminal -ne [IntPtr]::Zero -and $baseline.Magenta -lt 100 -and $baseline.Green -lt 100
 Write-Output ('Visual assertions enabled: ' + $canAssertVisual)
+if ($env:WALLPAPER_CI_LEGACY_PROBE -eq '1') {
+    Write-Output ('Legacy sample point before playback: ' + [WallpaperWindowProbe]::PointChain(200, 125))
+    $legacyHost = (Resolve-Path -LiteralPath './target/release/video-experiment.exe').Path
+    $legacyArguments = @('"' + $mpv + '"', '"' + $fixture + '"', '--seconds', '12', '--notify-ready', '--fit', 'fill')
+    $legacyOut = Join-Path $work 'legacy-out.txt'
+    $legacyErr = Join-Path $work 'legacy-error.txt'
+    $legacy = Start-Process -FilePath $legacyHost -ArgumentList $legacyArguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $legacyOut -RedirectStandardError $legacyErr
+    $legacySequence = ''
+    try {
+        for ($i = 0; $i -lt 12; $i++) {
+            if ($legacy.HasExited) { break }
+            Start-Sleep -Milliseconds 700
+            $colors = Get-SampledColors
+            $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
+                elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
+                else { '' }
+            if ($frame -and ($legacySequence.Length -eq 0 -or $legacySequence[$legacySequence.Length - 1] -ne $frame[0])) { $legacySequence += $frame }
+        }
+        if (-not $legacy.WaitForExit(20000)) { throw 'Legacy diagnostic host did not finish.' }
+        $legacyOutput = [System.IO.File]::ReadAllText($legacyOut)
+        $legacyError = [System.IO.File]::ReadAllText($legacyErr)
+        Write-Output ('Legacy unprepared playback: exit=' + $legacy.ExitCode + '; ready=' + $legacyOutput.StartsWith('R') + '; sequence=' + $legacySequence + '; error=' + $legacyError)
+    } finally {
+        if (-not $legacy.HasExited) { $legacy.Kill(); $legacy.WaitForExit() }
+    }
+}
 $controlExe = (Resolve-Path -LiteralPath './target/release/wallpaper-control.exe').Path
 $originalLocalAppData = $env:LOCALAPPDATA
 $env:LOCALAPPDATA = Join-Path $work 'control-settings'
