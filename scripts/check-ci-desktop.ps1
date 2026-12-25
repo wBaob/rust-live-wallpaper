@@ -8,6 +8,7 @@ New-Item -Path $work -ItemType Directory -ErrorAction Stop | Out-Null
 $archive = Join-Path $work 'mpv.zip'
 $mpvDir = Join-Path $work 'mpv'
 $fixture = Join-Path $work 'animation.gif'
+$scalingFixture = Join-Path $work 'scaling.png'
 $secondFixture = Join-Path $work 'animation-second.gif'
 $missingFixture = Join-Path $work 'animation-missing.gif'
 $invalidFixture = Join-Path $work 'animation-invalid.gif'
@@ -53,6 +54,18 @@ $gif = 'R0lGODlhQABAAIEAAPAQwAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwA
 [System.IO.File]::Copy($fixture, $pickerFile)
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
+$scalingImage = [System.Drawing.Bitmap]::new(400, 100)
+$scalingGraphics = [System.Drawing.Graphics]::FromImage($scalingImage)
+try {
+    $scalingGraphics.Clear([System.Drawing.Color]::FromArgb(20, 230, 20))
+    $redBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(230, 20, 20))
+    $blueBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(20, 20, 230))
+    try {
+        $scalingGraphics.FillRectangle($redBrush, 0, 0, 100, 100)
+        $scalingGraphics.FillRectangle($blueBrush, 300, 0, 100, 100)
+        $scalingImage.Save($scalingFixture, [System.Drawing.Imaging.ImageFormat]::Png)
+    } finally { $redBrush.Dispose(); $blueBrush.Dispose() }
+} finally { $scalingGraphics.Dispose(); $scalingImage.Dispose() }
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -358,6 +371,32 @@ function Get-SampledColors {
         $graphics.Dispose()
         $bitmap.Dispose()
     }
+}
+
+function Get-ScalingPattern {
+    $bitmap = [System.Drawing.Bitmap]::new(400, 250)
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $graphics.CopyFromScreen(0, 0, 0, 0, $bitmap.Size)
+        $pattern = ''
+        foreach ($startY in @(20, 105)) {
+            foreach ($startX in @(20, 170, 320)) {
+                $counts = @{ K=0; R=0; G=0; B=0 }
+                for ($y = $startY; $y -lt ($startY + 40); $y += 5) {
+                    for ($x = $startX; $x -lt ($startX + 60); $x += 5) {
+                        $p = $bitmap.GetPixel($x, $y)
+                        if ($p.R -lt 45 -and $p.G -lt 45 -and $p.B -lt 45) { $counts.K++ }
+                        elseif ($p.R -gt 175 -and $p.G -lt 80 -and $p.B -lt 80) { $counts.R++ }
+                        elseif ($p.G -gt 175 -and $p.R -lt 80 -and $p.B -lt 80) { $counts.G++ }
+                        elseif ($p.B -gt 175 -and $p.R -lt 80 -and $p.G -lt 80) { $counts.B++ }
+                    }
+                }
+                $dominant = $counts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
+                $pattern += if ($dominant.Value -ge 60) { $dominant.Key } else { '?' }
+            }
+        }
+        return $pattern
+    } finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
 
 function Get-PlaybackSample([int]$controlPid) {
@@ -1083,6 +1122,30 @@ try {
     if (-not $process.HasExited) {
         $process.Kill()
         $process.WaitForExit()
+    }
+}
+$scalingExpected = @{ fit='KKKRGB'; fill='GGGGGG'; stretch='RGBRGB' }
+foreach ($mode in @('fit', 'fill', 'stretch')) {
+    $scalingOut = Join-Path $work ("scaling-$mode-out.txt")
+    $scalingErr = Join-Path $work ("scaling-$mode-error.txt")
+    $scalingArguments = @('"' + $mpv + '"', '"' + $scalingFixture + '"', '--seconds', '10', '--notify-ready', '--fit', $mode, '--prepare-raised-desktop')
+    $scalingHost = Start-Process -FilePath $hostExe -ArgumentList $scalingArguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $scalingOut -RedirectStandardError $scalingErr
+    try {
+        $pattern = ''
+        for ($i = 0; $i -lt 14; $i++) {
+            Start-Sleep -Milliseconds 500
+            if ($scalingHost.HasExited) { break }
+            $pattern = Get-ScalingPattern
+            if ($pattern -eq $scalingExpected[$mode]) { break }
+        }
+        $scalingOutput = [System.IO.File]::ReadAllText($scalingOut)
+        Write-Output ('Desktop scaling check: mode=' + $mode + '; observed=' + $pattern + '; expected=' + $scalingExpected[$mode] + '; ready=' + $scalingOutput.StartsWith('R'))
+        if ($canAssertVisual -and ($pattern -ne $scalingExpected[$mode] -or -not $scalingOutput.StartsWith('R'))) {
+            $detail = [System.IO.File]::ReadAllText($scalingErr)
+            throw ('Desktop scaling did not match mode ' + $mode + '; error=' + $detail)
+        }
+    } finally {
+        if (-not $scalingHost.HasExited) { $scalingHost.Kill(); $scalingHost.WaitForExit() }
     }
 }
 } finally {
