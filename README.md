@@ -114,7 +114,7 @@ The control application holds a session-local marker while running. A second lau
 
 ## Restore on app launch
 
-Enable **Restore on app launch** to attempt saved assignments when the control application opens. It is off by default and does not configure Windows startup. The choice is written immediately while preserving saved assignments; unreadable settings are left intact. Missing files or disconnected monitors do not prevent the other restoration attempts. On isolated GitHub-hosted Windows and Windows Server 2022 runners, enabling this option, restarting the application in the background, and restoring a synthetic animated image were verified through the control window. Real sign-in and physical hardware remain unverified.
+Enable **Restore on app launch** to attempt saved assignments when the control application opens. It is off by default and does not configure Windows startup. The choice is written immediately while preserving saved assignments; unreadable settings are left intact. Missing files or disconnected monitors do not prevent the other restoration attempts. On isolated GitHub-hosted Windows and Windows Server 2022 runners, enabling this option, restarting the application in the background, and restoring a synthetic animated image were verified through the control window. After disabling the option, a subsequent background launch started no player during a five-second observation on both runners. Real sign-in and physical hardware remain unverified.
 
 ## Start with Windows
 
