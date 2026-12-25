@@ -78,7 +78,7 @@ The control window keeps existing sessions and saved assignments while a replace
 
 ## Video scaling
 
-Choose **Fit (whole video)** to preserve the entire image, **Fill (crop edges)** to fill the target while preserving aspect ratio, or **Stretch** to fill it without preserving aspect ratio. The choice applies on the next start and is saved per monitor with its media assignment. Older settings use Fit. The command-line host accepts `--fit fit`, `--fit fill`, or `--fit stretch`. These options have been checked with mpv without a window; their appearance in the desktop host remains unverified.
+Choose **Fit (whole video)** to preserve the entire image, **Fill (crop edges)** to fill the target while preserving aspect ratio, or **Stretch** to fill it without preserving aspect ratio. The choice applies on the next start and is saved per monitor with its media assignment. Older settings use Fit. The command-line host accepts `--fit fit`, `--fit fill`, or `--fit stretch`. An automated pixel check of a synthetic still image in a 400 × 250 desktop host observed the expected borders, cropping, and stretching on isolated GitHub-hosted Windows and Windows Server 2022 runners. This does not verify every video, resolution, monitor layout, or selection through the control window.
 
 Still image files are kept open instead of being reloaded on a timer. A headless mpv check confirmed that a PNG stayed open for seven seconds with one load event. Desktop display and resource use for still images have not been measured.
 
