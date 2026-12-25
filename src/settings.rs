@@ -281,6 +281,29 @@ pub fn add_to_library(library: &mut Vec<PathBuf>, path: PathBuf) -> io::Result<b
     library.push(path);
     Ok(true)
 }
+/// Find the next different available library entry, wrapping once.
+pub fn next_library_index(
+    library: &[PathBuf],
+    current: Option<&Path>,
+    mut available: impl FnMut(&Path) -> bool,
+) -> Option<usize> {
+    if library.is_empty() {
+        return None;
+    }
+    let start = current
+        .and_then(|path| {
+            library
+                .iter()
+                .position(|entry| same_library_entry(entry, path))
+        })
+        .map_or(0, |index| (index + 1) % library.len());
+    (0..library.len())
+        .map(|offset| (start + offset) % library.len())
+        .find(|&index| {
+            current.is_none_or(|path| !same_library_entry(&library[index], path))
+                && available(&library[index])
+        })
+}
 fn valid_monitor(name: &str) -> bool {
     !name.is_empty() && name.len() <= 128 && !name.contains('\0')
 }
@@ -481,6 +504,30 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn next_library_entry_wraps_skips_missing_and_does_not_restart_the_current_file() {
+        let library = [
+            PathBuf::from(r"C:\one.gif"),
+            PathBuf::from(r"C:\missing.gif"),
+            PathBuf::from(r"C:\two.gif"),
+        ];
+        let available = |path: &Path| !path.ends_with("missing.gif");
+        assert_eq!(next_library_index(&library, None, available), Some(0));
+        assert_eq!(
+            next_library_index(&library, Some(Path::new(r"c:\ONE.gif")), available),
+            Some(2)
+        );
+        assert_eq!(
+            next_library_index(&library, Some(&library[2]), available),
+            Some(0)
+        );
+        assert_eq!(
+            next_library_index(&library[..1], Some(&library[0]), available),
+            None
+        );
+        assert_eq!(next_library_index(&[], None, available), None);
+        assert_eq!(next_library_index(&library, None, |_| false), None);
+    }
     #[test]
     fn library_updates_preserve_settings_and_refuse_invalid_or_corrupt_data() {
         let path = std::env::temp_dir().join(format!(

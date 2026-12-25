@@ -8,6 +8,9 @@ New-Item -Path $work -ItemType Directory -ErrorAction Stop | Out-Null
 $archive = Join-Path $work 'mpv.zip'
 $mpvDir = Join-Path $work 'mpv'
 $fixture = Join-Path $work 'animation.gif'
+$secondFixture = Join-Path $work 'animation-second.gif'
+$missingFixture = Join-Path $work 'animation-missing.gif'
+$invalidFixture = Join-Path $work 'animation-invalid.gif'
 $stdoutPath = Join-Path $work 'host-out.txt'
 $stderrPath = Join-Path $work 'host-error.txt'
 $asset = 'https://github.com/mpv-player/mpv/releases/download/git-release/mpv-v0.42.0-dev-gaf4a2cd74-50751117642-x86_64-pc-windows-msvc.zip'
@@ -30,6 +33,9 @@ $mpv = $players[0].FullName
 # Two solid synthetic frames, 500 ms each; there is no audio.
 $gif = 'R0lGODlhQABAAIEAAPAQwAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwAAAAAQABAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAAh+QQBMgABACwAAAAAQABAAIEQ4FAAAAAAAAAAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAA7'
 [System.IO.File]::WriteAllBytes($fixture, [Convert]::FromBase64String($gif))
+[System.IO.File]::Copy($fixture, $secondFixture)
+[System.IO.File]::Copy($fixture, $missingFixture)
+[System.IO.File]::WriteAllBytes($invalidFixture, [byte[]]@())
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
@@ -502,6 +508,53 @@ try {
         if ($frame -and ($autoResumedSequence.Length -eq 0 -or $autoResumedSequence[$autoResumedSequence.Length - 1] -ne $frame[0])) { $autoResumedSequence += $frame }
     }
     Write-Output ('Fullscreen automatic pause check: foreground=' + $fullscreenForeground + '; probe=' + $fullscreenProbe + '; paused=' + $autoPausedFrames + '; resumed=' + $autoResumedSequence)
+    foreach ($entry in @($fixture, $missingFixture, $secondFixture)) {
+        if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $entry) -or
+            -not [WallpaperWindowProbe]::ClickControl($appWindow, 116)) { throw 'Could not add the test library entry.' }
+    }
+    Remove-Item -LiteralPath $missingFixture -Force
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture)) { throw 'Could not select the current test wallpaper.' }
+    $beforeNext = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 121)) { throw 'Next wallpaper button is unavailable.' }
+    $settingsPath = Join-Path $work 'control-settings/RustLiveWallpaper/settings.json'
+    $nextApplied = $false
+    $nextSaved = $false
+    $newHost = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Milliseconds 500
+        $afterNext = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $nextApplied = $afterNext.Count -eq 1 -and $afterNext[0].CommandLine.Contains($secondFixture)
+        $newHost = $nextApplied -and $beforeNext.Count -eq 1 -and $afterNext[0].ProcessId -ne $beforeNext[0].ProcessId
+        if (Test-Path -LiteralPath $settingsPath) {
+            $savedSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+            $nextSaved = [string]::new([char[]]$savedSettings.media) -eq $secondFixture
+        }
+        if ($nextApplied -and $newHost -and $nextSaved) { break }
+    }
+    Write-Output ('Next wallpaper UI check: missingSkipped=' + $nextApplied + '; newHost=' + $newHost + '; saved=' + $nextSaved)
+    if (-not $nextApplied -or -not $newHost -or -not $nextSaved) { throw 'Next wallpaper did not select and save the expected available file.' }
+    $stableHostPid = $afterNext[0].ProcessId
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $invalidFixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 116) -or
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $secondFixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 121)) { throw 'Could not start the invalid test candidate.' }
+    $failureReported = $false
+    $oldKept = $false
+    $oldSaved = $false
+    for ($i = 0; $i -lt 50; $i++) {
+        Start-Sleep -Milliseconds 500
+        $failureReported = [WallpaperWindowProbe]::ControlStatus($appWindow) -match 'Player for'
+        $remaining = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $oldKept = $remaining.Count -eq 1 -and $remaining[0].ProcessId -eq $stableHostPid
+        if (Test-Path -LiteralPath $settingsPath) {
+            $savedSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+            $oldSaved = [string]::new([char[]]$savedSettings.media) -eq $secondFixture
+        }
+        if ($failureReported -and $oldKept -and $oldSaved) { break }
+    }
+    Write-Output ('Failed replacement UI check: reported=' + $failureReported + '; oldHostKept=' + $oldKept + '; oldAssignmentKept=' + $oldSaved)
+    if (-not $failureReported -or -not $oldKept -or -not $oldSaved) { throw 'Failed wallpaper replacement did not retain the running assignment.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $secondFixture)) { throw 'Could not restore the test selection.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
     Start-Sleep -Seconds 2
     $guiAfterStop = Get-SampledColors

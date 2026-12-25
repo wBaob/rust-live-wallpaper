@@ -113,6 +113,7 @@ mod ui {
     const MAXIMIZED: usize = 118;
     const FAST_RENDERING: usize = 119;
     const VOLUME: usize = 120;
+    const NEXT_WALLPAPER: usize = 121;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -749,10 +750,13 @@ mod ui {
         Ok(())
     }
     fn start(state: &mut State) -> Result<Option<String>, String> {
-        let mpv = paths::absolute_input(&PathBuf::from(unsafe { text(state.mpv) }))
-            .map_err(|e| format!("Could not resolve mpv path: {e}"))?;
         let video = paths::absolute_input(&PathBuf::from(unsafe { text(state.video) }))
             .map_err(|e| format!("Could not resolve media path: {e}"))?;
+        start_file(state, video)
+    }
+    fn start_file(state: &mut State, video: PathBuf) -> Result<Option<String>, String> {
+        let mpv = paths::absolute_input(&PathBuf::from(unsafe { text(state.mpv) }))
+            .map_err(|e| format!("Could not resolve mpv path: {e}"))?;
         let target = selected_target(state)?;
         let monitor = match &target {
             Target::Desktop => None,
@@ -768,6 +772,19 @@ mod ui {
             .map_err(|e| format!("Could not update assignments: {e}"))?;
         launch_target(state, &mpv, &video, target, fit, true)?;
         Ok(None)
+    }
+    fn start_next(state: &mut State) -> Result<Option<String>, String> {
+        let current = paths::absolute_input(&PathBuf::from(unsafe { text(state.video) })).ok();
+        let index =
+            settings::next_library_index(&state.library, current.as_deref(), |path| path.is_file())
+                .ok_or("No other available wallpaper in the library.")?;
+        let next = state.library[index].clone();
+        let result = start_file(state, next.clone())?;
+        let text: Vec<u16> = next.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
+            SetWindowTextW(state.video, text.as_ptr());
+        }
+        Ok(result)
     }
     fn save_ready(state: &mut State, target: &Target, request: SaveRequest) -> Option<String> {
         let monitor = match target {
@@ -1237,13 +1254,24 @@ mod ui {
                 let restore_checkbox = control(
                     hwnd,
                     "BUTTON",
-                    "Restore saved on app launch",
+                    "Restore on app launch",
                     WS_TABSTOP | BS_AUTOCHECKBOX as u32,
-                    190,
+                    180,
                     370,
-                    315,
+                    240,
                     24,
                     AUTO_RESTORE,
+                );
+                let next_wallpaper = control(
+                    hwnd,
+                    "BUTTON",
+                    "Next wallpaper",
+                    WS_TABSTOP,
+                    430,
+                    365,
+                    125,
+                    34,
+                    NEXT_WALLPAPER,
                 );
                 let startup_checkbox = control(
                     hwnd,
@@ -1342,6 +1370,7 @@ mod ui {
                     || fit.is_null()
                     || pause_button.is_null()
                     || restore_checkbox.is_null()
+                    || next_wallpaper.is_null()
                     || startup_checkbox.is_null()
                     || mpv.is_null()
                     || video.is_null()
@@ -1676,10 +1705,14 @@ mod ui {
                             set_text(state.status, &message);
                         }
                     }),
-                    START => STATE.with(|s| {
+                    START | NEXT_WALLPAPER => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
                             state.playback_status.clear();
-                            let message = match start(state) {
+                            let message = match if id == NEXT_WALLPAPER {
+                                start_next(state)
+                            } else {
+                                start(state)
+                            } {
                                 Ok(None) => "Starting wallpaper...".to_string(),
                                 Ok(Some(warning)) => warning,
                                 Err(e) => {
