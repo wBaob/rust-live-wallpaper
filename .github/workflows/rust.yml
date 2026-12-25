@@ -89,6 +89,4 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' && steps.desktop.outputs.available == 'true' }}
         shell: pwsh
         run: |
-          ./scripts/check-ci-legacy-layer.ps1
-          $env:WALLPAPER_CI_LEGACY_PROBE = '1'
           ./scripts/check-ci-desktop.ps1

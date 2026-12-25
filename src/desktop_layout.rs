@@ -92,7 +92,7 @@ fn observe() -> Layout {
 
 pub fn recovery_error() -> &'static str {
     match observe() {
-        Layout::WorkerW => "Unsupported desktop layout: the shell icon view is under WorkerW; this build requires Progman.",
+        Layout::WorkerW => "Desktop did not recover after 20 attempts; the WorkerW background layer was unavailable.",
         Layout::Progman | Layout::Unknown => "Desktop did not recover after 20 attempts.",
     }
 }

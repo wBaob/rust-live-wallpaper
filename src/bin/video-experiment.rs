@@ -58,9 +58,9 @@ mod experiment {
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW,
             GetClientRect, GetParent, GetShellWindow, GetWindow, GetWindowThreadProcessId,
-            IsWindow, PeekMessageW, SendMessageTimeoutW, SetWindowPos, TranslateMessage,
-            GW_HWNDPREV, MSG, PM_REMOVE, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOZORDER,
-            SWP_SHOWWINDOW, WS_CHILD, WS_DISABLED, WS_EX_TRANSPARENT,
+            IsWindow, IsWindowVisible, PeekMessageW, SendMessageTimeoutW, SetWindowPos,
+            TranslateMessage, GW_HWNDPREV, MSG, PM_REMOVE, SMTO_ABORTIFHUNG, SWP_NOACTIVATE,
+            SWP_NOZORDER, SWP_SHOWWINDOW, WS_CHILD, WS_DISABLED, WS_EX_TRANSPARENT,
         },
     };
 
@@ -257,6 +257,136 @@ mod experiment {
         Finished,
         DesktopLost { stable: bool },
     }
+    struct Surface {
+        parent: HWND,
+        icons: HWND,
+        icon_parent: HWND,
+        legacy: bool,
+    }
+
+    unsafe fn window_pid(window: HWND) -> u32 {
+        let mut pid = 0;
+        if !window.is_null() {
+            GetWindowThreadProcessId(window, &mut pid);
+        }
+        pid
+    }
+
+    // Only accept the two shell-owned arrangements whose icon order we can verify.
+    unsafe fn observe_surface(progman: HWND, shell_pid: u32, prepared: bool) -> Option<Surface> {
+        if shell_pid == 0 || window_pid(progman) != shell_pid {
+            return None;
+        }
+        let icons_class = wide("SHELLDLL_DefView");
+        let worker_class = wide("WorkerW");
+        let icons = FindWindowExW(progman, ptr::null_mut(), icons_class.as_ptr(), ptr::null());
+        if !icons.is_null() && window_pid(icons) == shell_pid {
+            let worker =
+                FindWindowExW(progman, ptr::null_mut(), worker_class.as_ptr(), ptr::null());
+            if !prepared || window_pid(worker) == shell_pid {
+                return Some(Surface {
+                    parent: progman,
+                    icons,
+                    icon_parent: progman,
+                    legacy: false,
+                });
+            }
+        }
+        let mut previous = ptr::null_mut();
+        for _ in 0..256 {
+            let icon_parent = FindWindowExW(
+                ptr::null_mut(),
+                previous,
+                worker_class.as_ptr(),
+                ptr::null(),
+            );
+            if icon_parent.is_null() || icon_parent == previous {
+                break;
+            }
+            let icons = FindWindowExW(
+                icon_parent,
+                ptr::null_mut(),
+                icons_class.as_ptr(),
+                ptr::null(),
+            );
+            if window_pid(icon_parent) == shell_pid
+                && window_pid(icons) == shell_pid
+                && IsWindowVisible(icon_parent) != 0
+            {
+                let background = FindWindowExW(
+                    ptr::null_mut(),
+                    icon_parent,
+                    worker_class.as_ptr(),
+                    ptr::null(),
+                );
+                if !background.is_null()
+                    && window_pid(background) == shell_pid
+                    && IsWindowVisible(background) != 0
+                    && FindWindowExW(
+                        background,
+                        ptr::null_mut(),
+                        icons_class.as_ptr(),
+                        ptr::null(),
+                    )
+                    .is_null()
+                    && desktop_order::is_above(background, icon_parent, |window| {
+                        let previous = GetWindow(window, GW_HWNDPREV);
+                        (!previous.is_null()).then_some(previous)
+                    })
+                {
+                    return Some(Surface {
+                        parent: background,
+                        icons,
+                        icon_parent,
+                        legacy: true,
+                    });
+                }
+            }
+            previous = icon_parent;
+        }
+        None
+    }
+
+    unsafe fn desktop_surface(prepare: bool) -> Result<Option<Surface>, String> {
+        let progman = FindWindowW(wide("Progman").as_ptr(), ptr::null());
+        let shell_pid = window_pid(GetShellWindow());
+        if progman.is_null() || shell_pid == 0 {
+            return Ok(None);
+        }
+        if window_pid(progman) != shell_pid {
+            return Err("Desktop windows do not belong to the shell process".into());
+        }
+        if let Some(surface) = observe_surface(progman, shell_pid, prepare) {
+            return Ok(Some(surface));
+        }
+        if !prepare {
+            return Ok(None);
+        }
+        for (wparam, lparam) in [(13, 1), (0, 0), (13, 0), (13, 1)] {
+            let mut result = 0usize;
+            if SendMessageTimeoutW(
+                progman,
+                0x052c,
+                wparam,
+                lparam,
+                SMTO_ABORTIFHUNG,
+                1000,
+                &mut result,
+            ) == 0
+            {
+                return if IsWindow(progman) == 0 {
+                    Ok(None)
+                } else {
+                    Err("Explorer did not respond to the experimental desktop request".into())
+                };
+            }
+            thread::sleep(Duration::from_millis(100));
+            if let Some(surface) = observe_surface(progman, shell_pid, true) {
+                return Ok(Some(surface));
+            }
+        }
+        Ok(None)
+    }
     fn current_placement(
         progman: HWND,
         options: &Options,
@@ -323,59 +453,11 @@ mod experiment {
         manual: Option<&manual::Listener>,
     ) -> Result<SessionEnd, String> {
         unsafe {
-            let progman = FindWindowW(wide("Progman").as_ptr(), ptr::null());
-            if progman.is_null() {
+            let Some(surface) = desktop_surface(options.prepare_raised_desktop)? else {
                 return Ok(SessionEnd::DesktopLost { stable: false });
-            }
-            let icons = FindWindowExW(
-                progman,
-                ptr::null_mut(),
-                wide("SHELLDLL_DefView").as_ptr(),
-                ptr::null(),
-            );
-            if icons.is_null() {
-                return Ok(SessionEnd::DesktopLost { stable: false });
-            }
-            if options.prepare_raised_desktop {
-                let mut shell_pid = 0;
-                let mut progman_pid = 0;
-                let mut icons_pid = 0;
-                GetWindowThreadProcessId(GetShellWindow(), &mut shell_pid);
-                GetWindowThreadProcessId(progman, &mut progman_pid);
-                GetWindowThreadProcessId(icons, &mut icons_pid);
-                if shell_pid == 0 || shell_pid != progman_pid || shell_pid != icons_pid {
-                    return Err("Desktop windows do not belong to the shell process".into());
-                }
-                let worker_class = wide("WorkerW");
-                let mut worker =
-                    FindWindowExW(progman, ptr::null_mut(), worker_class.as_ptr(), ptr::null());
-                if worker.is_null() {
-                    let mut result = 0usize;
-                    if SendMessageTimeoutW(
-                        progman,
-                        0x052c,
-                        0x0d,
-                        1,
-                        SMTO_ABORTIFHUNG,
-                        1000,
-                        &mut result,
-                    ) == 0
-                    {
-                        return Err(
-                            "Explorer did not respond to the experimental desktop request".into(),
-                        );
-                    }
-                    worker =
-                        FindWindowExW(progman, ptr::null_mut(), worker_class.as_ptr(), ptr::null());
-                }
-                let mut worker_pid = 0;
-                if !worker.is_null() {
-                    GetWindowThreadProcessId(worker, &mut worker_pid);
-                }
-                if worker_pid != shell_pid {
-                    return Err("Experimental desktop layer is unavailable".into());
-                }
-            }
+            };
+            let progman = surface.parent;
+            let icons = surface.icons;
             let (mut placement, mut target_monitor) = match current_placement(progman, options) {
                 Ok(value) => value,
                 Err(_) if IsWindow(progman) == 0 || IsWindow(icons) == 0 => {
@@ -412,7 +494,11 @@ mod experiment {
             let window = Window(hwnd);
             if SetWindowPos(
                 hwnd,
-                icons,
+                if surface.legacy {
+                    ptr::null_mut()
+                } else {
+                    icons
+                },
                 x,
                 y,
                 width,
@@ -426,7 +512,12 @@ mod experiment {
                 }
                 return Err(format!("SetWindowPos: {error}"));
             }
-            let icons_above = desktop_order::is_above(hwnd, icons, |window| {
+            let (ordered_host, ordered_icons) = if surface.legacy {
+                (progman, surface.icon_parent)
+            } else {
+                (hwnd, icons)
+            };
+            let icons_above = desktop_order::is_above(ordered_host, ordered_icons, |window| {
                 let previous = GetWindow(window, GW_HWNDPREV);
                 (!previous.is_null()).then_some(previous)
             });
@@ -531,6 +622,7 @@ mod experiment {
                 && IsWindow(hwnd) != 0
                 && IsWindow(progman) != 0
                 && IsWindow(icons) != 0
+                && IsWindow(surface.icon_parent) != 0
             {
                 let now = Instant::now();
                 if timing::interrupted(previous_tick, now) {
