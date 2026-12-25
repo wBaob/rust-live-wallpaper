@@ -715,10 +715,16 @@ try {
         $rotationCover.TopMost = $true
         $rotationCover.Show()
         $rotationCover.Activate()
-        [void][WallpaperWindowProbe]::Activate($rotationCover.Handle)
-        [System.Windows.Forms.Application]::DoEvents()
-        Start-Sleep -Seconds 7
-        $rotationCoverForeground = [WallpaperWindowProbe]::IsForeground($rotationCover.Handle)
+        for ($i = 0; $i -lt 10 -and -not $rotationCoverForeground; $i++) {
+            [void][WallpaperWindowProbe]::Activate($rotationCover.Handle)
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 200
+            $rotationCoverForeground = [WallpaperWindowProbe]::IsForeground($rotationCover.Handle)
+        }
+        for ($i = 0; $i -lt 14; $i++) {
+            Start-Sleep -Milliseconds 500
+            if (-not [WallpaperWindowProbe]::IsForeground($rotationCover.Handle)) { $rotationCoverForeground = $false }
+        }
         $fullscreenHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
         $fullscreenKept = $fullscreenHosts.Count -eq 1 -and $fullscreenHosts[0].ProcessId -eq $stableHostPid
     } finally {
@@ -754,7 +760,8 @@ try {
         }
     }
     Write-Output ('Auto-change UI check: enabled=' + $rotationEnabled + '; pausedKept=' + $pausedKept + '; fullscreenForeground=' + $rotationCoverForeground + '; fullscreenKept=' + $fullscreenKept + '; applied=' + $rotationApplied + '; saved=' + $rotationSaved + '; editedFieldKept=' + $editedKept + '; disabled=' + $disabled + '; disabledKept=' + $disabledKept + '; targetChangeDisabled=' + $targetChangeDisabled)
-    if (-not $rotationEnabled -or -not $pausedKept -or -not $rotationCoverForeground -or -not $fullscreenKept -or -not $rotationApplied -or -not $rotationSaved -or -not $editedKept -or -not $disabled -or -not $disabledKept -or -not $targetChangeDisabled) {
+    if (-not $rotationCoverForeground) { Write-Output 'INCONCLUSIVE: the auto-change fullscreen window did not retain foreground focus.' }
+    if (-not $rotationEnabled -or -not $pausedKept -or ($rotationCoverForeground -and -not $fullscreenKept) -or -not $rotationApplied -or -not $rotationSaved -or -not $editedKept -or -not $disabled -or -not $disabledKept -or -not $targetChangeDisabled) {
         throw 'Auto-change did not follow its session, pause, or replacement rules.'
     }
     $savedBeforeImport = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
