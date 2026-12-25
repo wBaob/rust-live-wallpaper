@@ -62,3 +62,30 @@ jobs:
       - name: Verify experimental archive
         shell: pwsh
         run: ./scripts/package.ps1 -Target x86_64-pc-windows-msvc -OutputPath (Join-Path $env:RUNNER_TEMP 'rust-live-wallpaper-experimental.zip')
+
+  windows-2022-compatibility:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[desktop-check]') }}
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked --release --bins
+      - name: Inspect isolated desktop and Windows version
+        id: desktop
+        if: ${{ runner.environment == 'github-hosted' }}
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
+          $ErrorActionPreference = 'Continue'
+          & ./target/release/wallpaper-probe.exe 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            'available=true' >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Output 'INCONCLUSIVE: no desktop icon view is available on this runner.'
+            'available=false' >> $env:GITHUB_OUTPUT
+          }
+          exit 0
+      - name: Check playback on isolated Windows Server 2022
+        if: ${{ runner.environment == 'github-hosted' && steps.desktop.outputs.available == 'true' }}
+        shell: pwsh
+        run: ./scripts/check-ci-desktop.ps1
