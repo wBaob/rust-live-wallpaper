@@ -110,11 +110,11 @@ The control window and tray menu offer Pause all and Resume all. The setting app
 
 ## One control window per session
 
-The control application holds a session-local marker while running. A second launch in the same Windows session tries to reopen the existing control window instead of starting another set of players. The marker is released when its process exits. Startup errors are shown in a message box. This does not coordinate settings across separate Windows sessions, and reopening the existing window has not been verified interactively.
+The control application holds a session-local marker while running. A second launch in the same Windows session tries to reopen the existing control window instead of starting another set of players. The marker is released when its process exits. Startup errors are shown in a message box. This does not coordinate settings across separate Windows sessions. On isolated GitHub-hosted Windows and Windows Server 2022 runners, a second process reopened the existing window without starting another wallpaper player; actual user interaction and multiple sessions remain unverified.
 
 ## Restore on app launch
 
-Enable **Restore on app launch** to attempt saved assignments when the control application opens. It is off by default and does not configure Windows startup. The choice is written immediately while preserving saved assignments; unreadable settings are left intact. Missing files or disconnected monitors do not prevent the other restoration attempts. This option and the control window have not yet been tested interactively.
+Enable **Restore on app launch** to attempt saved assignments when the control application opens. It is off by default and does not configure Windows startup. The choice is written immediately while preserving saved assignments; unreadable settings are left intact. Missing files or disconnected monitors do not prevent the other restoration attempts. On isolated GitHub-hosted Windows and Windows Server 2022 runners, enabling this option, restarting the application in the background, and restoring a synthetic animated image were verified through the control window. Real sign-in and physical hardware remain unverified.
 
 ## Start with Windows
 
