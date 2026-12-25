@@ -17,14 +17,16 @@ available until you have checked it on your system.
 5. Stop selected or Stop all stops playback. Closing the window hides it to the
    notification area when available. Use the tray menu to reopen or exit.
    If the tray cannot be created, closing exits and stops playback.
-6. Use Restore saved to restart assignments. Optionally select Restore saved on
-   app launch to try them when the application opens. Separately select Start
+6. Use Restore saved to restart assignments. Optionally select Restore on app
+   launch to try them when the application opens. Separately select Start
    app with Windows to register the app for this user's Windows sign-in. Both
    options are needed to restore wallpapers after sign-in.
 
 Use Add file to keep the current wallpaper path in the library. Choose an entry
 from the list to put it in the wallpaper field. Remove only removes the entry;
 it does not delete the original file or stop a running wallpaper.
+Next wallpaper cycles through available library files for the selected display,
+starting after the file shown in the wallpaper field. Missing files are skipped.
 
 Paths, library entries, and assignments are stored in
 %LOCALAPPDATA%\RustLiveWallpaper\settings.json. If the application cannot read
