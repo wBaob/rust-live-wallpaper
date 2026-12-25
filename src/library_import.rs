@@ -20,6 +20,10 @@ fn supported(path: &Path) -> bool {
 }
 
 pub fn scan(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    scan_bounded(folder, MAX_ENTRIES)
+}
+
+fn scan_bounded(folder: &Path, limit: usize) -> io::Result<Vec<PathBuf>> {
     if !folder.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -28,10 +32,10 @@ pub fn scan(folder: &Path) -> io::Result<Vec<PathBuf>> {
     }
     let mut paths = Vec::new();
     for (index, entry) in fs::read_dir(folder)?.enumerate() {
-        if index >= MAX_ENTRIES {
+        if index >= limit {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "folder contains more than 4096 entries",
+                format!("folder contains more than {limit} entries"),
             ));
         }
         let entry = entry?;
@@ -67,6 +71,14 @@ mod tests {
             fs::write(path, []).unwrap();
         }
         assert_eq!(scan(&folder).unwrap(), vec![a.clone(), b.clone()]);
+        assert_eq!(
+            scan_bounded(&folder, 3).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            scan_bounded(&folder, 4).unwrap(),
+            vec![a.clone(), b.clone()]
+        );
         assert!(scan(Path::new("relative-folder")).is_err());
         for path in [&a, &b, &ignored, &inside] {
             fs::remove_file(path).unwrap();
