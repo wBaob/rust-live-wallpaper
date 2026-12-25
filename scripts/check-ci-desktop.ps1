@@ -61,8 +61,8 @@ try {
     $redBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(230, 20, 20))
     $blueBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(20, 20, 230))
     try {
-        $scalingGraphics.FillRectangle($redBrush, 0, 0, 100, 100)
-        $scalingGraphics.FillRectangle($blueBrush, 300, 0, 100, 100)
+        $scalingGraphics.FillRectangle($redBrush, 0, 0, 145, 100)
+        $scalingGraphics.FillRectangle($blueBrush, 255, 0, 145, 100)
         $scalingImage.Save($scalingFixture, [System.Drawing.Imaging.ImageFormat]::Png)
     } finally { $redBrush.Dispose(); $blueBrush.Dispose() }
 } finally { $scalingGraphics.Dispose(); $scalingImage.Dispose() }
@@ -381,9 +381,9 @@ function Get-ScalingPattern {
         $pattern = ''
         $details = @()
         foreach ($startY in @(20, 105)) {
-            foreach ($startX in @(50, 170, 320)) {
+            foreach ($startX in @(110, 185, 260)) {
                 $counts = @{ K=0; R=0; G=0; B=0 }
-                $width = if ($startX -eq 50) { 50 } else { 60 }
+                $width = 30
                 for ($y = $startY; $y -lt ($startY + 40); $y += 5) {
                     for ($x = $startX; $x -lt ($startX + $width); $x += 5) {
                         $p = $bitmap.GetPixel($x, $y)
@@ -394,7 +394,7 @@ function Get-ScalingPattern {
                     }
                 }
                 $dominant = $counts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
-                $minimum = if ($startX -eq 50) { 35 } else { 60 }
+                $minimum = 30
                 $pattern += if ($dominant.Value -ge $minimum) { $dominant.Key } else { '?' }
                 $details += ('{0},{1}:K{2}/R{3}/G{4}/B{5}' -f $startX, $startY, $counts.K, $counts.R, $counts.G, $counts.B)
             }
