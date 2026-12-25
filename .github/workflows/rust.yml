@@ -88,4 +88,6 @@ jobs:
       - name: Check playback on isolated Windows Server 2022
         if: ${{ runner.environment == 'github-hosted' && steps.desktop.outputs.available == 'true' }}
         shell: pwsh
-        run: ./scripts/check-ci-desktop.ps1
+        run: |
+          ./scripts/check-ci-legacy-layer.ps1
+          ./scripts/check-ci-desktop.ps1
