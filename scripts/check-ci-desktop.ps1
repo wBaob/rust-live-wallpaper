@@ -894,8 +894,10 @@ try {
     $rotationEnabled = [WallpaperWindowProbe]::IsChecked($appWindow, 122)
     if ([WallpaperWindowProbe]::IsChecked($appWindow, 119) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Could not enable fast rendering during auto-change.' }
     $fastDuringRotationSaved = [WallpaperWindowProbe]::IsChecked($appWindow, 119) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $true
+    if ([WallpaperWindowProbe]::IsChecked($appWindow, 118) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 118)) { throw 'Could not enable maximized pause during auto-change.' }
+    $maxDuringRotationSaved = [WallpaperWindowProbe]::IsChecked($appWindow, 118) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).pause_on_maximized -eq $true
     $unchangedBeforeRotation = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
-    $initialProfileKept = $unchangedBeforeRotation.Count -eq 1 -and $unchangedBeforeRotation[0].ProcessId -eq $stableHostPid -and $unchangedBeforeRotation[0].CommandLine -notmatch '(?:^|\s)--fast-rendering(?:\s|$)'
+    $initialProfileKept = $unchangedBeforeRotation.Count -eq 1 -and $unchangedBeforeRotation[0].ProcessId -eq $stableHostPid -and $unchangedBeforeRotation[0].CommandLine -notmatch '(?:^|\s)--fast-rendering(?:\s|$)' -and $unchangedBeforeRotation[0].CommandLine -notmatch '(?:^|\s)--pause-when-maximized(?:\s|$)'
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $missingFixture)) { throw 'Could not edit the test selection.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 112)) { throw 'Pause button is unavailable.' }
     Start-Sleep -Seconds 7
@@ -945,14 +947,17 @@ try {
     }
     $editedKept = [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $missingFixture
     $rotationFast = $rotationApplied -and $autoHosts[0].CommandLine -match '(?:^|\s)--fast-rendering(?:\s|$)'
+    $rotationMax = $rotationApplied -and $autoHosts[0].CommandLine -match '(?:^|\s)--pause-when-maximized(?:\s|$)' -and $savedSettings.pause_on_maximized -eq $true
     $rotationPlayers = if ($rotationApplied) { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($autoHosts[0].ProcessId) AND Name='mpv.exe'") } else { @() }
     $rotationPlayerFast = $rotationPlayers.Count -eq 1 -and $rotationPlayers[0].CommandLine -match '(?:^|\s)--profile=fast(?:\s|$)'
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Could not disable fast rendering during auto-change.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 118)) { throw 'Could not disable maximized pause during auto-change.' }
     $afterFastToggle = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
-    $fastPlayerKept = $rotationApplied -and $afterFastToggle.Count -eq 1 -and $afterFastToggle[0].ProcessId -eq $autoHosts[0].ProcessId -and $afterFastToggle[0].CommandLine -match '(?:^|\s)--fast-rendering(?:\s|$)'
+    $fastPlayerKept = $rotationApplied -and $afterFastToggle.Count -eq 1 -and $afterFastToggle[0].ProcessId -eq $autoHosts[0].ProcessId -and $afterFastToggle[0].CommandLine -match '(?:^|\s)--fast-rendering(?:\s|$)' -and $afterFastToggle[0].CommandLine -match '(?:^|\s)--pause-when-maximized(?:\s|$)'
     $fastDisabledSaved = -not [WallpaperWindowProbe]::IsChecked($appWindow, 119) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $false
-    Write-Output ('Auto-change rendering preference check: enabledSaved=' + $fastDuringRotationSaved + '; initialPlayerKept=' + $initialProfileKept + '; nextHostFast=' + $rotationFast + '; nextPlayerFast=' + $rotationPlayerFast + '; disabledSaved=' + $fastDisabledSaved + '; fastPlayerKept=' + $fastPlayerKept)
-    if (-not $fastDuringRotationSaved -or -not $initialProfileKept -or -not $rotationFast -or -not $rotationPlayerFast -or -not $fastDisabledSaved -or -not $fastPlayerKept) { throw 'Fast rendering preference did not apply to the next automatic replacement.' }
+    $maxDisabledSaved = -not [WallpaperWindowProbe]::IsChecked($appWindow, 118) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).pause_on_maximized -eq $false
+    Write-Output ('Auto-change preference check: fastEnabledSaved=' + $fastDuringRotationSaved + '; maxEnabledSaved=' + $maxDuringRotationSaved + '; initialPlayerKept=' + $initialProfileKept + '; nextHostFast=' + $rotationFast + '; nextHostMax=' + $rotationMax + '; nextPlayerFast=' + $rotationPlayerFast + '; fastDisabledSaved=' + $fastDisabledSaved + '; maxDisabledSaved=' + $maxDisabledSaved + '; oldPlayerKept=' + $fastPlayerKept)
+    if (-not $fastDuringRotationSaved -or -not $maxDuringRotationSaved -or -not $initialProfileKept -or -not $rotationFast -or -not $rotationMax -or -not $rotationPlayerFast -or -not $fastDisabledSaved -or -not $maxDisabledSaved -or -not $fastPlayerKept) { throw 'Changed preferences did not apply to the next automatic replacement.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 122)) { throw 'Could not disable auto-change.' }
     $disabled = -not [WallpaperWindowProbe]::IsChecked($appWindow, 122)
     $rotatedHostPid = if ($rotationApplied) { $autoHosts[0].ProcessId } else { 0 }
@@ -983,7 +988,7 @@ try {
         if ($followedFirst) { break }
     }
     $validHostPid = if ($followedFirst) { $rotationHosts[0].ProcessId } else { 0 }
-    $followedDefaultProfile = $followedFirst -and $rotationHosts[0].CommandLine -notmatch '(?:^|\s)--fast-rendering(?:\s|$)'
+    $followedDefaultProfile = $followedFirst -and $rotationHosts[0].CommandLine -notmatch '(?:^|\s)--fast-rendering(?:\s|$)' -and $rotationHosts[0].CommandLine -notmatch '(?:^|\s)--pause-when-maximized(?:\s|$)'
     $failedFieldKept = $false
     for ($i = 0; $i -lt 100 -and $followedFirst; $i++) {
         Start-Sleep -Milliseconds 250
@@ -1374,6 +1379,13 @@ try {
     # now describe the next host. A maximized (not fullscreen) window must
     # defer rotation until the running host's pause condition ends.
     if (-not [WallpaperWindowProbe]::SetControlText($pausePrefWindow, 123, '5') -or -not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 122) -or -not [WallpaperWindowProbe]::IsChecked($pausePrefWindow, 122)) { throw 'Could not enable auto-change for the active pause-policy check.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 110) -or -not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 118)) { throw 'Could not enable pause preferences during auto-change.' }
+    $rotationPauseOn = (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json)
+    if (-not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 110) -or -not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 118)) { throw 'Could not disable pause preferences during auto-change.' }
+    $rotationPauseOff = (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json)
+    $policyHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($pausePrefApp.Id) AND Name='video-experiment.exe'")
+    $rotationPauseToggles = $rotationPauseOn.pause_on_battery -eq $true -and $rotationPauseOn.pause_on_maximized -eq $true -and $rotationPauseOff.pause_on_battery -eq $false -and $rotationPauseOff.pause_on_maximized -eq $false -and $policyHosts.Count -eq 1 -and $policyHosts[0].ProcessId -eq $policyHost.ProcessId
+    if (-not $rotationPauseToggles) { throw 'Changing pause preferences interrupted the running player or did not save.' }
     $maxCover = [System.Windows.Forms.Form]::new()
     $maxPrerequisites = $false
     $maxKept = $false
@@ -1419,12 +1431,12 @@ try {
         for ($i = 0; $i -lt 100; $i++) {
             Start-Sleep -Milliseconds 250
             $maxHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($pausePrefApp.Id) AND Name='video-experiment.exe'")
-            $changedAfterMax = $maxHosts.Count -eq 1 -and $maxHosts[0].ProcessId -ne $policyHost.ProcessId -and [WallpaperWindowProbe]::ControlStatus($pausePrefWindow) -match 'player\(s\) running'
+            $changedAfterMax = $maxHosts.Count -eq 1 -and $maxHosts[0].ProcessId -ne $policyHost.ProcessId -and $maxHosts[0].CommandLine -notmatch '(?:^|\s)--pause-on-battery(?:\s|$)' -and $maxHosts[0].CommandLine -notmatch '(?:^|\s)--pause-when-maximized(?:\s|$)' -and [WallpaperWindowProbe]::ControlStatus($pausePrefWindow) -match 'player\(s\) running'
             if ($changedAfterMax) { break }
         }
     }
     [void][WallpaperWindowProbe]::ClickControl($pausePrefWindow, 122)
-    Write-Output ('Active pause-policy auto-change check: AC=' + $acStatus + '; initialForeground=' + $maxInitiallyForeground + '; initiallyMaximized=' + $maxInitiallyZoomed + '; fullscreenProbe=' + $maxProbe + '; prerequisites=' + $maxPrerequisites + '; previousHostKept=' + $maxKept + '; deferred=' + $maxDeferred + '; changedAfterClose=' + $changedAfterMax)
+    Write-Output ('Active pause-policy auto-change check: togglesSaved=' + $rotationPauseToggles + '; AC=' + $acStatus + '; initialForeground=' + $maxInitiallyForeground + '; initiallyMaximized=' + $maxInitiallyZoomed + '; fullscreenProbe=' + $maxProbe + '; prerequisites=' + $maxPrerequisites + '; previousHostKept=' + $maxKept + '; deferred=' + $maxDeferred + '; changedAfterClose=' + $changedAfterMax)
     if (-not $maxPrerequisites) { Write-Output 'INCONCLUSIVE: maximized-window or AC preconditions were unavailable for the active pause-policy check.' }
     if ($maxPrerequisites -and (-not $maxKept -or -not $maxDeferred -or -not $changedAfterMax)) { throw 'Auto-change did not respect the running player pause policy.' }
 } finally {

@@ -1200,8 +1200,18 @@ mod ui {
         match settings::set_pause_preference(&path, preference, enabled) {
             Ok(()) => {
                 match preference {
-                    settings::PausePreference::Battery => state.battery_enabled = enabled,
-                    settings::PausePreference::Maximized => state.maximized_enabled = enabled,
+                    settings::PausePreference::Battery => {
+                        state.battery_enabled = enabled;
+                        if let Some(rotation) = state.rotation.as_mut() {
+                            rotation.options.battery = enabled;
+                        }
+                    }
+                    settings::PausePreference::Maximized => {
+                        state.maximized_enabled = enabled;
+                        if let Some(rotation) = state.rotation.as_mut() {
+                            rotation.options.maximized = enabled;
+                        }
+                    }
                 }
                 if state
                     .settings_warning
@@ -1210,8 +1220,7 @@ mod ui {
                 {
                     state.settings_warning = None;
                 }
-                "Pause preference saved. Restart playback or re-enable auto-change to apply it."
-                    .into()
+                "Pause preference saved for the next start or automatic change.".into()
             }
             Err(error) => {
                 if matches!(error, settings::PreferenceError::Read(_)) {
