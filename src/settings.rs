@@ -19,6 +19,12 @@ pub struct Assignment {
     pub media: PathBuf,
     pub fit: Fit,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RotationPreference {
+    pub monitor: Option<String>,
+    pub seconds: u64,
+    pub shuffle: bool,
+}
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub mpv: PathBuf,
@@ -31,6 +37,7 @@ pub struct Settings {
     pub fast_rendering: bool,
     pub audio_volume: u8,
     pub restore_on_launch: bool,
+    pub rotation_on_launch: Option<RotationPreference>,
 }
 pub fn location() -> io::Result<PathBuf> {
     let root = std::env::var_os("LOCALAPPDATA")
@@ -60,6 +67,7 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
         && value["version"] != 2
         && value["version"] != 3
         && value["version"] != 4
+        && value["version"] != 5
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -153,7 +161,9 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
         }
     }
     let mut library: Vec<PathBuf> = Vec::new();
-    if (value["version"] == 3 || value["version"] == 4) && value.get("library").is_none() {
+    if (value["version"] == 3 || value["version"] == 4 || value["version"] == 5)
+        && value.get("library").is_none()
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "missing library",
@@ -232,6 +242,46 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
             ))
         }
     };
+    let rotation_on_launch = match value.get("rotation_on_launch") {
+        None if value["version"] != 5 => None,
+        Some(serde_json::Value::Null) => None,
+        Some(raw) if raw.is_object() => {
+            let monitor = match raw.get("monitor") {
+                Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(name)) if valid_monitor(name) => Some(name.clone()),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid rotation monitor",
+                    ))
+                }
+            };
+            let seconds = raw
+                .get("seconds")
+                .and_then(serde_json::Value::as_u64)
+                .filter(|seconds| (5..=86400).contains(seconds))
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid rotation interval")
+                })?;
+            let shuffle = raw
+                .get("shuffle")
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid rotation order")
+                })?;
+            Some(RotationPreference {
+                monitor,
+                seconds,
+                shuffle,
+            })
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid rotation setting",
+            ))
+        }
+    };
     Ok(Some(Settings {
         mpv,
         media,
@@ -243,6 +293,7 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
         fast_rendering,
         audio_volume,
         restore_on_launch,
+        rotation_on_launch,
     }))
 }
 fn valid_library_entry(path: &Path) -> bool {
@@ -389,6 +440,16 @@ pub fn set_audio_volume(path: &Path, volume: u8) -> Result<(), PreferenceError> 
     settings.audio_volume = volume;
     save(path, &settings).map_err(PreferenceError::Save)
 }
+pub fn set_rotation_on_launch(
+    path: &Path,
+    preference: Option<RotationPreference>,
+) -> Result<(), PreferenceError> {
+    let mut settings = load(path)
+        .map_err(PreferenceError::Read)?
+        .unwrap_or_default();
+    settings.rotation_on_launch = preference;
+    save(path, &settings).map_err(PreferenceError::Save)
+}
 #[derive(Clone, Copy, Debug)]
 pub enum PausePreference {
     Battery,
@@ -478,7 +539,22 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
             "invalid audio volume",
         ));
     }
-    let data = serde_json::to_vec(&serde_json::json!({"version":4, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "library":library, "pause_on_battery":settings.pause_on_battery, "pause_on_maximized":settings.pause_on_maximized, "fast_rendering":settings.fast_rendering, "audio_volume":settings.audio_volume, "restore_on_launch":settings.restore_on_launch})).map_err(io::Error::other)?;
+    let rotation = match &settings.rotation_on_launch {
+        Some(value)
+            if (5..=86400).contains(&value.seconds)
+                && value.monitor.as_deref().is_none_or(valid_monitor) =>
+        {
+            serde_json::json!({"monitor": value.monitor, "seconds": value.seconds, "shuffle": value.shuffle})
+        }
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid rotation setting",
+            ))
+        }
+        None => serde_json::Value::Null,
+    };
+    let data = serde_json::to_vec(&serde_json::json!({"version":5, "mpv":mpv, "media":media, "monitor":settings.monitor, "assignments":items, "library":library, "pause_on_battery":settings.pause_on_battery, "pause_on_maximized":settings.pause_on_maximized, "fast_rendering":settings.fast_rendering, "audio_volume":settings.audio_volume, "restore_on_launch":settings.restore_on_launch, "rotation_on_launch":rotation})).map_err(io::Error::other)?;
     if data.len() as u64 > MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -742,6 +818,57 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
     #[test]
+    fn rotation_preference_round_trips_and_rejects_invalid_or_corrupt_settings() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-wallpaper-rotation-{}-{}.json",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut initial = Settings {
+            restore_on_launch: true,
+            library: vec![PathBuf::from(r"C:\Wallpapers\one.gif")],
+            ..Settings::default()
+        };
+        save(&path, &initial).unwrap();
+        let preference = RotationPreference {
+            monitor: Some("DISPLAY1".into()),
+            seconds: 5,
+            shuffle: true,
+        };
+        set_rotation_on_launch(&path, Some(preference.clone())).unwrap();
+        initial.rotation_on_launch = Some(preference);
+        assert_eq!(load(&path).unwrap().as_ref(), Some(&initial));
+        let bad = RotationPreference {
+            monitor: None,
+            seconds: 4,
+            shuffle: false,
+        };
+        assert!(matches!(
+            set_rotation_on_launch(&path, Some(bad)),
+            Err(PreferenceError::Save(_))
+        ));
+        assert_eq!(load(&path).unwrap().as_ref(), Some(&initial));
+        set_rotation_on_launch(&path, None).unwrap();
+        assert!(load(&path).unwrap().unwrap().rotation_on_launch.is_none());
+        fs::write(
+            &path,
+            br#"{"version":4,"mpv":[],"media":[],"assignments":[],"library":[]}"#,
+        )
+        .unwrap();
+        assert!(load(&path).unwrap().unwrap().rotation_on_launch.is_none());
+        for bad in [
+            br#"{"version":5,"mpv":[],"media":[],"assignments":[],"library":[]}"#.as_slice(),
+            br#"{"version":5,"mpv":[],"media":[],"assignments":[],"library":[],"rotation_on_launch":{"monitor":null,"seconds":4,"shuffle":false}}"#,
+            br#"{"version":5,"mpv":[],"media":[],"assignments":[],"library":[],"rotation_on_launch":{"monitor":"","seconds":5,"shuffle":false}}"#,
+            br#"{"version":5,"mpv":[],"media":[],"assignments":[],"library":[],"rotation_on_launch":{"monitor":null,"seconds":5,"shuffle":null}}"#,
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert!(matches!(set_rotation_on_launch(&path, None), Err(PreferenceError::Read(_))));
+            assert_eq!(fs::read(&path).unwrap(), bad);
+        }
+        fs::remove_file(path).unwrap();
+    }
+    #[test]
     fn audio_preference_preserves_other_settings_and_rejects_invalid_data() {
         let path = std::env::temp_dir().join(format!(
             "rust-wallpaper-volume-preference-{}-{}.json",
@@ -874,6 +1001,7 @@ mod tests {
             fast_rendering: false,
             audio_volume: 0,
             restore_on_launch: false,
+            rotation_on_launch: None,
         };
         let b = Settings {
             mpv: a.mpv.clone(),
@@ -884,6 +1012,11 @@ mod tests {
             fast_rendering: true,
             audio_volume: 25,
             restore_on_launch: true,
+            rotation_on_launch: Some(RotationPreference {
+                monitor: Some("DISPLAY2".into()),
+                seconds: 900,
+                shuffle: true,
+            }),
             library: vec![PathBuf::from("C:\\Wallpapers\\夜.mp4")],
             assignments: vec![
                 Assignment {
@@ -903,7 +1036,7 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap()
                 ["version"],
-            4
+            5
         );
         assert_eq!(load(&path).unwrap(), Some(a));
         save(&path, &b).unwrap();
@@ -919,6 +1052,7 @@ mod tests {
             fast_rendering: false,
             audio_volume: 0,
             restore_on_launch: false,
+            rotation_on_launch: None,
         };
         assert_eq!(
             save(&path, &invalid).unwrap_err().kind(),

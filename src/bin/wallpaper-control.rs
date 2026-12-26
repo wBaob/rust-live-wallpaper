@@ -144,6 +144,7 @@ mod ui {
     const IMPORT_FOLDER: usize = 124;
     const SHUFFLE_ROTATION: usize = 125;
     const APPLY_VOLUME: usize = 126;
+    const RESTORE_ROTATION: usize = 127;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -197,8 +198,13 @@ mod ui {
         options: PlaybackOptions,
         cursor: PathBuf,
         shuffle_order: Option<std::hash::RandomState>,
+        seconds: u64,
         schedule: rotation::Schedule,
         session: session_lock::SessionMonitor,
+    }
+    struct PendingRotationRestore {
+        preference: settings::RotationPreference,
+        field_snapshot: OsString,
     }
     fn poll_exit(player: &mut Player) -> Option<String> {
         if player.exited.is_none() {
@@ -254,6 +260,9 @@ mod ui {
         rotate_checkbox: HWND,
         rotate_seconds: HWND,
         shuffle_rotation: HWND,
+        restore_rotation: HWND,
+        saved_rotation: Option<settings::RotationPreference>,
+        pending_rotation_restore: Option<PendingRotationRestore>,
         rotation: Option<Rotation>,
         manually_paused: bool,
         choices: Vec<monitor_choice::Choice>,
@@ -723,6 +732,7 @@ mod ui {
     }
     fn disable_rotation(state: &mut State) {
         state.rotation = None;
+        state.pending_rotation_restore = None;
         unsafe {
             SendMessageW(state.rotate_checkbox, BM_SETCHECK, 0, 0);
             EnableWindow(state.rotate_seconds, 1);
@@ -736,6 +746,17 @@ mod ui {
             .and_then(rotation::parse_interval)
             .ok_or("Auto-change interval must be 5 to 86400 seconds.")?;
         let target = selected_target(state)?;
+        let shuffle = unsafe { SendMessageW(state.shuffle_rotation, BM_GETCHECK, 0, 0) }
+            == BST_CHECKED as isize;
+        enable_rotation_for(state, target, interval, shuffle, now)
+    }
+    fn enable_rotation_for(
+        state: &mut State,
+        target: Target,
+        interval: Duration,
+        shuffle: bool,
+        now: Instant,
+    ) -> Result<(), String> {
         if !state.players.contains(&target) || state.pending.has_conflict(&target) {
             return Err(
                 "Start a wallpaper on the selected target before enabling auto-change.".into(),
@@ -770,9 +791,8 @@ mod ui {
             fit: assignment.fit,
             options,
             cursor,
-            shuffle_order: (unsafe { SendMessageW(state.shuffle_rotation, BM_GETCHECK, 0, 0) }
-                == BST_CHECKED as isize)
-                .then(std::hash::RandomState::new),
+            shuffle_order: shuffle.then(std::hash::RandomState::new),
+            seconds: interval.as_secs(),
             schedule: rotation::Schedule::new(interval, now),
             session,
         });
@@ -781,6 +801,111 @@ mod ui {
             EnableWindow(state.shuffle_rotation, 0);
         }
         Ok(())
+    }
+    fn remember_rotation(state: &mut State, enabled: bool) -> String {
+        if !state.settings_readable {
+            return "Settings are unavailable; auto-change preference was not changed.".into();
+        }
+        let preference = if enabled {
+            let Some(rotation) = state.rotation.as_ref() else {
+                return "Enable auto-change before saving it for launch.".into();
+            };
+            Some(settings::RotationPreference {
+                monitor: match &rotation.target {
+                    Target::Desktop => None,
+                    Target::Monitor(name) => Some(name.clone()),
+                },
+                seconds: rotation.seconds,
+                shuffle: rotation.shuffle_order.is_some(),
+            })
+        } else {
+            None
+        };
+        let result = settings::location()
+            .map_err(settings::PreferenceError::Read)
+            .and_then(|path| settings::set_rotation_on_launch(&path, preference.clone()));
+        if let Err(error) = result {
+            if matches!(error, settings::PreferenceError::Read(_)) {
+                state.settings_readable = false;
+            }
+            return format!("Could not save auto-change preference: {error}");
+        }
+        state.saved_rotation = preference;
+        if !enabled {
+            state.pending_rotation_restore = None;
+        }
+        if enabled {
+            "Auto-change saved for launch; enable Restore on app launch to use it.".into()
+        } else {
+            "Auto-change will not be restored at launch.".into()
+        }
+    }
+    fn rotation_target(preference: &settings::RotationPreference) -> Target {
+        preference
+            .monitor
+            .as_ref()
+            .map_or(Target::Desktop, |name| Target::Monitor(name.clone()))
+    }
+    fn resume_rotation_when_ready(state: &mut State, now: Instant) -> Option<String> {
+        let pending = state.pending_rotation_restore.take()?;
+        let preference = &pending.preference;
+        let target = rotation_target(preference);
+        if state.pending.contains(&target) {
+            state.pending_rotation_restore = Some(pending);
+            return None;
+        }
+        if !state.players.contains(&target) {
+            return Some("Auto-change was not restored: the saved wallpaper did not start.".into());
+        }
+        let selected = state.choices.iter().position(|choice| {
+            choice.available && settings::same_target(&choice.device, &preference.monitor)
+        });
+        let Some(index) = selected else {
+            return Some("Auto-change was not restored: the saved monitor is unavailable.".into());
+        };
+        match enable_rotation_for(
+            state,
+            target,
+            Duration::from_secs(preference.seconds),
+            preference.shuffle,
+            now,
+        ) {
+            Ok(()) => {
+                unsafe {
+                    SendMessageW(state.monitor, CB_SETCURSEL, index, 0);
+                    set_text(state.rotate_seconds, &preference.seconds.to_string());
+                    SendMessageW(
+                        state.shuffle_rotation,
+                        BM_SETCHECK,
+                        if preference.shuffle {
+                            BST_CHECKED as usize
+                        } else {
+                            0
+                        },
+                        0,
+                    );
+                    SendMessageW(state.rotate_checkbox, BM_SETCHECK, BST_CHECKED as usize, 0);
+                    if text(state.video) == pending.field_snapshot {
+                        if let Some(assignment) = state
+                            .assignments
+                            .iter()
+                            .find(|a| settings::same_target(&a.monitor, &preference.monitor))
+                        {
+                            let path: Vec<u16> = assignment
+                                .media
+                                .as_os_str()
+                                .encode_wide()
+                                .chain(Some(0))
+                                .collect();
+                            SetWindowTextW(state.video, path.as_ptr());
+                            SendMessageW(state.fit, CB_SETCURSEL, assignment.fit.index(), 0);
+                        }
+                    }
+                }
+                Some("Saved auto-change resumed for the selected target.".into())
+            }
+            Err(error) => Some(format!("Auto-change was not restored: {error}")),
+        }
     }
     fn rotation_deferred(rotation: &Rotation, active: rotation::PausePolicy) -> bool {
         let target = match &rotation.target {
@@ -1137,6 +1262,7 @@ mod ui {
                         fast_rendering: state.fast_rendering_enabled,
                         audio_volume: saved_volume,
                         restore_on_launch: state.restore_on_launch,
+                        rotation_on_launch: state.saved_rotation.clone(),
                     },
                 )
             })
@@ -1208,6 +1334,9 @@ mod ui {
         match settings::set_restore_on_launch(&path, enabled) {
             Ok(()) => {
                 state.restore_on_launch = enabled;
+                if !enabled {
+                    state.pending_rotation_restore = None;
+                }
                 if state
                     .settings_warning
                     .as_deref()
@@ -1598,7 +1727,19 @@ mod ui {
                 STATE.with(|slot| {
                     if let Some(state) = slot.borrow_mut().as_mut() {
                         if state.restore_on_launch {
-                            let message = restore_saved(state);
+                            let mut message = restore_saved(state);
+                            if let Some(preference) = state.saved_rotation.clone() {
+                                if state.pending.contains(&rotation_target(&preference)) {
+                                    state.pending_rotation_restore = Some(PendingRotationRestore {
+                                        preference,
+                                        field_snapshot: text(state.video),
+                                    });
+                                } else {
+                                    message.push_str(
+                                        " Auto-change could not be restored for its saved target.",
+                                    );
+                                }
+                            }
                             set_text(state.status, &message);
                         }
                     }
@@ -1970,13 +2111,24 @@ mod ui {
                     24,
                     SHUFFLE_ROTATION,
                 );
+                let restore_rotation = control(
+                    hwnd,
+                    "BUTTON",
+                    "Resume auto-change on app launch",
+                    WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                    18,
+                    650,
+                    430,
+                    24,
+                    RESTORE_ROTATION,
+                );
                 let status = control(
                     hwnd,
                     "STATIC",
                     "Choose mpv and a wallpaper file to begin.",
                     0,
                     18,
-                    650,
+                    685,
                     540,
                     50,
                     0,
@@ -1990,6 +2142,7 @@ mod ui {
                     || rotate_checkbox.is_null()
                     || rotate_seconds.is_null()
                     || shuffle_rotation.is_null()
+                    || restore_rotation.is_null()
                     || fit.is_null()
                     || pause_button.is_null()
                     || restore_checkbox.is_null()
@@ -2051,6 +2204,7 @@ mod ui {
                 let mut battery_enabled = false;
                 let mut maximized_enabled = false;
                 let mut saved_volume = 0;
+                let mut saved_rotation = None;
                 let mut saved_monitor = None;
                 let mut saved_assignments = Vec::new();
                 let mut saved_library = Vec::new();
@@ -2062,6 +2216,17 @@ mod ui {
                         battery_enabled = saved.pause_on_battery;
                         maximized_enabled = saved.pause_on_maximized;
                         saved_volume = saved.audio_volume;
+                        saved_rotation = saved.rotation_on_launch.clone();
+                        SendMessageW(
+                            restore_rotation,
+                            BM_SETCHECK,
+                            if saved_rotation.is_some() {
+                                BST_CHECKED as usize
+                            } else {
+                                0
+                            },
+                            0,
+                        );
                         let mpv_path: Vec<u16> =
                             saved.mpv.as_os_str().encode_wide().chain(Some(0)).collect();
                         let media_path: Vec<u16> = saved
@@ -2201,6 +2366,9 @@ mod ui {
                         rotate_checkbox,
                         rotate_seconds,
                         shuffle_rotation,
+                        restore_rotation,
+                        saved_rotation,
+                        pending_rotation_restore: None,
                         rotation: None,
                         manually_paused: false,
                         choices,
@@ -2257,7 +2425,8 @@ mod ui {
                 if id == MONITOR && ((w >> 16) & 0xffff) == CBN_SELCHANGE as usize {
                     STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
-                            if state.rotation.is_some() {
+                            if state.rotation.is_some() || state.pending_rotation_restore.is_some()
+                            {
                                 disable_rotation(state);
                                 set_text(
                                     state.status,
@@ -2325,6 +2494,9 @@ mod ui {
                                 == BST_CHECKED as isize;
                             let message = if enabled {
                                 match enable_rotation(state, Instant::now()) {
+                                    Ok(()) if state.saved_rotation.is_some() => {
+                                        remember_rotation(state, true)
+                                    }
                                     Ok(()) => "Auto-change enabled for this target and session."
                                         .to_string(),
                                     Err(error) => {
@@ -2410,6 +2582,27 @@ mod ui {
                                     state.fast_rendering,
                                     BM_SETCHECK,
                                     if state.fast_rendering_enabled {
+                                        BST_CHECKED as usize
+                                    } else {
+                                        0
+                                    },
+                                    0,
+                                );
+                                set_text(state.status, &message);
+                            }
+                        });
+                    }
+                    RESTORE_ROTATION if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow_mut().as_mut() {
+                                let enabled =
+                                    SendMessageW(state.restore_rotation, BM_GETCHECK, 0, 0)
+                                        == BST_CHECKED as isize;
+                                let message = remember_rotation(state, enabled);
+                                SendMessageW(
+                                    state.restore_rotation,
+                                    BM_SETCHECK,
+                                    if state.saved_rotation.is_some() {
                                         BST_CHECKED as usize
                                     } else {
                                         0
@@ -2518,7 +2711,8 @@ mod ui {
                 STATE.with(|s| {
                     if let Ok(mut slot) = s.try_borrow_mut() {
                         if let Some(state) = slot.as_mut() {
-                            if state.rotation.is_some() {
+                            if state.rotation.is_some() || state.pending_rotation_restore.is_some()
+                            {
                                 disable_rotation(state);
                                 set_text(
                                     state.status,
@@ -2666,9 +2860,15 @@ mod ui {
                                 true
                             }
                         });
+                        let resumed_rotation = resume_rotation_when_ready(state, now);
                         if let Some(error) = failure {
                             state.playback_status.warn(error.clone());
                             set_text(state.status, &error);
+                        } else if let Some(message) = resumed_rotation {
+                            if message.starts_with("Auto-change was not restored:") {
+                                state.playback_status.warn(message.clone());
+                            }
+                            set_text(state.status, &message);
                         } else if state.players.len() > 0 && !state.reported_running {
                             state.reported_running = true;
                             let message = state

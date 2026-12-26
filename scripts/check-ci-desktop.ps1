@@ -1641,6 +1641,113 @@ try {
 } finally {
     if (-not $pausePrefApp.HasExited) { $pausePrefApp.Kill(); $pausePrefApp.WaitForExit() }
 }
+# Use separate fixture copies and settings for the opt-in restart scenario.
+$rotationRoot = Join-Path $work 'rotation-restore-settings'
+$rotationFirst = Join-Path $work 'restore-first.gif'
+$rotationSecond = Join-Path $work 'restore-second.gif'
+[System.IO.File]::Copy($fixture, $rotationFirst)
+[System.IO.File]::Copy($fixture, $rotationSecond)
+$rotationSettingsPath = Join-Path $rotationRoot 'RustLiveWallpaper/settings.json'
+function Start-RotationTestApp([bool]$background) {
+    $savedLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = $rotationRoot
+    try {
+        if ($background) { return Start-Process -FilePath $controlExe -ArgumentList '--background' -PassThru }
+        return Start-Process -FilePath $controlExe -PassThru
+    } finally { $env:LOCALAPPDATA = $savedLocal }
+}
+function Get-RotationTestWindow($process) {
+    for ($i = 0; $i -lt 60; $i++) {
+        if ($process.HasExited) { break }
+        $candidate = [WallpaperWindowProbe]::ControlWindow()
+        if ($candidate -ne [IntPtr]::Zero -and [WallpaperWindowProbe]::WindowProcessId($candidate) -eq $process.Id) { return $candidate }
+        Start-Sleep -Milliseconds 250
+    }
+    throw 'Rotation restore test window did not open.'
+}
+$rotationApp = Start-RotationTestApp $false
+try {
+    $rotationWindow = Get-RotationTestWindow $rotationApp
+    foreach ($entry in @($rotationFirst, $rotationSecond)) {
+        if (-not [WallpaperWindowProbe]::SetControlText($rotationWindow, 102, $entry) -or -not [WallpaperWindowProbe]::ClickControl($rotationWindow, 116)) { throw 'Could not add a rotation restore fixture.' }
+    }
+    if (-not [WallpaperWindowProbe]::ClickControl($rotationWindow, 127)) { throw 'Could not check the empty auto-change preference.' }
+    $emptyPreferenceRejected = -not [WallpaperWindowProbe]::IsChecked($rotationWindow, 127) -and [WallpaperWindowProbe]::ControlStatus($rotationWindow) -match '^Enable auto-change before'
+    if (-not $emptyPreferenceRejected) { throw 'Auto-change restart preference was accepted without a running rotation.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($rotationWindow, 101, $mpv) -or
+        -not [WallpaperWindowProbe]::SetControlText($rotationWindow, 102, $rotationFirst) -or
+        -not [WallpaperWindowProbe]::ClickControl($rotationWindow, 105)) { throw 'Could not start the rotation restore fixture.' }
+    $rotationReady = $false
+    for ($i = 0; $i -lt 100; $i++) {
+        Start-Sleep -Milliseconds 250
+        $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($rotationApp.Id) AND Name='video-experiment.exe'")
+        $rotationReady = $hosts.Count -eq 1 -and [WallpaperWindowProbe]::ControlStatus($rotationWindow) -match 'player\(s\) running'
+        if ($rotationReady) { break }
+    }
+    if (-not $rotationReady -or -not [WallpaperWindowProbe]::SetControlText($rotationWindow, 123, '5') -or
+        -not [WallpaperWindowProbe]::ClickControl($rotationWindow, 125) -or -not [WallpaperWindowProbe]::ClickControl($rotationWindow, 122) -or
+        -not [WallpaperWindowProbe]::IsChecked($rotationWindow, 122) -or -not [WallpaperWindowProbe]::ClickControl($rotationWindow, 127) -or
+        -not [WallpaperWindowProbe]::ClickControl($rotationWindow, 113)) { throw 'Could not save the auto-change restart preference.' }
+    $savedRotation = Get-Content -Raw -LiteralPath $rotationSettingsPath | ConvertFrom-Json
+    $rotationSaved = $savedRotation.version -eq 5 -and $savedRotation.restore_on_launch -eq $true -and $null -eq $savedRotation.rotation_on_launch.monitor -and $savedRotation.rotation_on_launch.seconds -eq 5 -and $savedRotation.rotation_on_launch.shuffle -eq $true
+    if (-not $rotationSaved) { throw 'Auto-change restart preference was not saved.' }
+} finally { if (-not $rotationApp.HasExited) { $rotationApp.Kill(); $rotationApp.WaitForExit() } }
+$rotationApp = Start-RotationTestApp $true
+try {
+    $rotationWindow = Get-RotationTestWindow $rotationApp
+    [void][WallpaperWindowProbe]::ShowAndActivate($rotationWindow)
+    $rotationResumed = $false
+    for ($i = 0; $i -lt 120; $i++) {
+        Start-Sleep -Milliseconds 250
+        $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($rotationApp.Id) AND Name='video-experiment.exe'")
+        $rotationResumed = $hosts.Count -eq 1 -and [WallpaperWindowProbe]::IsChecked($rotationWindow, 127) -and [WallpaperWindowProbe]::IsChecked($rotationWindow, 122) -and [WallpaperWindowProbe]::IsChecked($rotationWindow, 125) -and [WallpaperWindowProbe]::ControlText($rotationWindow, 123) -eq '5'
+        if ($rotationResumed) { break }
+    }
+    $firstPid = if ($rotationResumed) { $hosts[0].ProcessId } else { 0 }
+    $changedAfterRestart = $false
+    for ($i = 0; $i -lt 160 -and $rotationResumed; $i++) {
+        Start-Sleep -Milliseconds 250
+        $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($rotationApp.Id) AND Name='video-experiment.exe'")
+        $changedAfterRestart = $hosts.Count -eq 1 -and $hosts[0].ProcessId -ne $firstPid -and $hosts[0].CommandLine.Contains($rotationSecond)
+        if ($changedAfterRestart) { break }
+    }
+    $savedRotation = Get-Content -Raw -LiteralPath $rotationSettingsPath | ConvertFrom-Json
+    $savedRotationMedia = [string]::new([char[]]$savedRotation.media)
+    $stillRemembered = $savedRotation.rotation_on_launch.seconds -eq 5 -and $savedRotation.rotation_on_launch.shuffle -eq $true
+    Write-Output ('Rotation restore check: emptyRejected=' + $emptyPreferenceRejected + '; saved=' + $rotationSaved + '; resumed=' + $rotationResumed + '; changed=' + $changedAfterRestart + '; preferenceKept=' + $stillRemembered)
+    if (-not $rotationResumed -or -not $changedAfterRestart -or -not $stillRemembered -or $savedRotationMedia -ne $rotationSecond) { throw 'Saved auto-change did not resume and advance.' }
+} finally { if (-not $rotationApp.HasExited) { $rotationApp.Kill(); $rotationApp.WaitForExit() } }
+if ($savedRotationMedia -ne $rotationFirst -and $savedRotationMedia -ne $rotationSecond) { throw 'Unexpected fixture path in rotation settings.' }
+Remove-Item -LiteralPath $savedRotationMedia -Force
+$rotationApp = Start-RotationTestApp $true
+try {
+    $rotationWindow = Get-RotationTestWindow $rotationApp
+    Start-Sleep -Seconds 3
+    $missingStatus = [WallpaperWindowProbe]::ControlStatus($rotationWindow)
+    $missingHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($rotationApp.Id) AND Name='video-experiment.exe'")
+    $missingPreference = (Get-Content -Raw -LiteralPath $rotationSettingsPath | ConvertFrom-Json).rotation_on_launch.seconds -eq 5
+    $missingHandled = $missingHosts.Count -eq 0 -and -not [WallpaperWindowProbe]::IsChecked($rotationWindow, 122) -and [WallpaperWindowProbe]::IsChecked($rotationWindow, 127) -and $missingStatus -match 'Auto-change could not be restored' -and $missingPreference
+    Write-Output ('Rotation missing-file check: reportedAndPreserved=' + $missingHandled)
+    if (-not $missingHandled) { throw 'Missing saved wallpaper did not leave the auto-change preference intact.' }
+} finally { if (-not $rotationApp.HasExited) { $rotationApp.Kill(); $rotationApp.WaitForExit() } }
+[System.IO.File]::Copy($fixture, $savedRotationMedia)
+$rotationApp = Start-RotationTestApp $true
+try {
+    $rotationWindow = Get-RotationTestWindow $rotationApp
+    for ($i = 0; $i -lt 120 -and -not [WallpaperWindowProbe]::IsChecked($rotationWindow, 122); $i++) { Start-Sleep -Milliseconds 250 }
+    if (-not [WallpaperWindowProbe]::IsChecked($rotationWindow, 122) -or -not [WallpaperWindowProbe]::ClickControl($rotationWindow, 127)) { throw 'Could not disable saved auto-change.' }
+    $rotationDisabled = -not [WallpaperWindowProbe]::IsChecked($rotationWindow, 127) -and $null -eq (Get-Content -Raw -LiteralPath $rotationSettingsPath | ConvertFrom-Json).rotation_on_launch
+    if (-not $rotationDisabled) { throw 'Disabling saved auto-change was not persisted.' }
+} finally { if (-not $rotationApp.HasExited) { $rotationApp.Kill(); $rotationApp.WaitForExit() } }
+$rotationApp = Start-RotationTestApp $true
+try {
+    $rotationWindow = Get-RotationTestWindow $rotationApp
+    Start-Sleep -Seconds 7
+    $rotationStillDisabled = -not [WallpaperWindowProbe]::IsChecked($rotationWindow, 127) -and -not [WallpaperWindowProbe]::IsChecked($rotationWindow, 122)
+    $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($rotationApp.Id) AND Name='video-experiment.exe'")
+    Write-Output ('Rotation restore disabled check: saved=' + $rotationDisabled + '; stillDisabled=' + $rotationStillDisabled + '; wallpaperRestored=' + ($hosts.Count -eq 1))
+    if (-not $rotationStillDisabled -or $hosts.Count -ne 1) { throw 'Disabled auto-change was not retained across restart.' }
+} finally { if (-not $rotationApp.HasExited) { $rotationApp.Kill(); $rotationApp.WaitForExit() } }
 # Exercise close behavior in a fresh process even when the shell cannot report an icon rectangle.
 $originalLocalAppData = $env:LOCALAPPDATA
 $env:LOCALAPPDATA = Join-Path $work 'tray-settings'

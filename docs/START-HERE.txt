@@ -40,6 +40,9 @@ and enable Auto-change selected. It is session-only and stops after a manual
 start, stop, restore, or target/display change. Pauses defer the next change.
 Select Shuffle auto-change order before enabling auto-change to use a randomized
 order for that session. Stop auto-change before changing the shuffle choice.
+To resume it after reopening the app, enable Resume auto-change on app launch
+while it is running, and also enable Restore on app launch. Uncheck Resume
+auto-change on app launch to remove the saved auto-change preference.
 
 Paths, library entries, and assignments are stored in
 %LOCALAPPDATA%\RustLiveWallpaper\settings.json. If the application cannot read
