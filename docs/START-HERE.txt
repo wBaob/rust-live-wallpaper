@@ -34,6 +34,8 @@ starting after the file shown in the wallpaper field. Missing files are skipped.
 To cycle automatically for a running selected target, set the interval in seconds
 and enable Auto-change selected. It is session-only and stops after a manual
 start, stop, restore, or target/display change. Pauses defer the next change.
+Select Shuffle auto-change order before enabling auto-change to use a randomized
+order for that session. Stop auto-change before changing the shuffle choice.
 
 Paths, library entries, and assignments are stored in
 %LOCALAPPDATA%\RustLiveWallpaper\settings.json. If the application cannot read
