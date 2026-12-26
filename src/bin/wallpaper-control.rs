@@ -145,6 +145,7 @@ mod ui {
     const SHUFFLE_ROTATION: usize = 125;
     const APPLY_VOLUME: usize = 126;
     const RESTORE_ROTATION: usize = 127;
+    const PREVIEW: usize = 128;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -269,6 +270,8 @@ mod ui {
         status: HWND,
         players: Sessions<Player>,
         pending: Sessions<Pending>,
+        preview_button: HWND,
+        preview: Option<Player>,
         last_timer: Instant,
         reported_running: bool,
         settings_readable: bool,
@@ -1025,7 +1028,80 @@ mod ui {
         disable_rotation(state);
         state.pending.clear();
         state.players.clear();
+        state.preview = None;
+        unsafe {
+            set_text(state.preview_button, "Preview");
+        }
         state.playback_status.clear();
+    }
+    fn toggle_preview(state: &mut State) -> String {
+        if state.preview.take().is_some() {
+            unsafe {
+                set_text(state.preview_button, "Preview");
+            }
+            return "Preview closed.".into();
+        }
+        match start_preview(state) {
+            Ok(()) => "Preview started without sound. Playback is not yet verified.".into(),
+            Err(error) => error,
+        }
+    }
+    fn start_preview(state: &mut State) -> Result<(), String> {
+        let mpv = paths::absolute_input(&PathBuf::from(unsafe { text(state.mpv) }))
+            .map_err(|e| format!("Could not resolve mpv path: {e}"))?;
+        let media = paths::absolute_input(&PathBuf::from(unsafe { text(state.video) }))
+            .map_err(|e| format!("Could not resolve media path: {e}"))?;
+        if !mpv.is_file() {
+            return Err("Choose a valid mpv executable.".into());
+        }
+        if !media.is_file() {
+            return Err(format!("Media file is missing: {}", media.display()));
+        }
+        let job = Job::new()?;
+        let child = Command::new(mpv)
+            .args([
+                "--no-config",
+                "--no-terminal",
+                "--no-input-terminal",
+                "--audio=no",
+                "--loop-file=inf",
+                "--image-display-duration=inf",
+                "--force-window=yes",
+                "--title=Rust Live Wallpaper Preview",
+                "--geometry=640x360",
+                "--really-quiet",
+                "--",
+            ])
+            .arg(media)
+            .creation_flags(0x08000000)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Could not start preview: {e}"))?;
+        let mut preview = Player {
+            child,
+            _job: job,
+            pause_policy: rotation::PausePolicy::default(),
+            errors: None,
+            manual: None,
+            exited: None,
+        };
+        preview._job.assign(&preview.child)?;
+        let stderr = preview
+            .child
+            .stderr
+            .take()
+            .ok_or("Could not capture preview errors.")?;
+        preview.errors = Some(
+            diagnostics::Capture::start(stderr)
+                .map_err(|e| format!("Could not capture preview errors: {e}"))?,
+        );
+        state.preview = Some(preview);
+        unsafe {
+            set_text(state.preview_button, "Close preview");
+        }
+        Ok(())
     }
     fn launch_target(
         state: &mut State,
@@ -1909,6 +1985,9 @@ mod ui {
                     160,
                     FIT,
                 );
+                let preview_button = control(
+                    hwnd, "BUTTON", "Preview", WS_TABSTOP, 460, 271, 95, 30, PREVIEW,
+                );
                 control(
                     hwnd,
                     "BUTTON",
@@ -2144,6 +2223,7 @@ mod ui {
                     || shuffle_rotation.is_null()
                     || restore_rotation.is_null()
                     || fit.is_null()
+                    || preview_button.is_null()
                     || pause_button.is_null()
                     || restore_checkbox.is_null()
                     || next_wallpaper.is_null()
@@ -2375,6 +2455,8 @@ mod ui {
                         status,
                         players: Sessions::default(),
                         pending: Sessions::default(),
+                        preview_button,
+                        preview: None,
                         last_timer: Instant::now(),
                         reported_running: false,
                         settings_readable,
@@ -2652,6 +2734,14 @@ mod ui {
                             }
                         });
                     }
+                    PREVIEW if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow_mut().as_mut() {
+                                let message = toggle_preview(state);
+                                set_text(state.status, &message);
+                            }
+                        });
+                    }
                     START | NEXT_WALLPAPER => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
                             disable_rotation(state);
@@ -2860,6 +2950,21 @@ mod ui {
                                 true
                             }
                         });
+                        let preview_message =
+                            state.preview.as_mut().and_then(poll_exit).map(|error| {
+                                let clean = state
+                                    .preview
+                                    .as_ref()
+                                    .and_then(|preview| preview.exited.as_ref())
+                                    .is_some_and(|(status, _)| status.success());
+                                state.preview = None;
+                                set_text(state.preview_button, "Preview");
+                                if clean {
+                                    "Preview closed.".to_string()
+                                } else {
+                                    format!("Preview ended: {error}")
+                                }
+                            });
                         let resumed_rotation = resume_rotation_when_ready(state, now);
                         if let Some(error) = failure {
                             state.playback_status.warn(error.clone());
@@ -2868,6 +2973,8 @@ mod ui {
                             if message.starts_with("Auto-change was not restored:") {
                                 state.playback_status.warn(message.clone());
                             }
+                            set_text(state.status, &message);
+                        } else if let Some(message) = preview_message {
                             set_text(state.status, &message);
                         } else if state.players.len() > 0 && !state.reported_running {
                             state.reported_running = true;

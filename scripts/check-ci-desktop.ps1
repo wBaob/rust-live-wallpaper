@@ -189,6 +189,14 @@ public static class WallpaperWindowProbe {
     }
     public static void DestroyLegacyHost(IntPtr hwnd) { if (hwnd != IntPtr.Zero) DestroyWindow(hwnd); }
     public static IntPtr ControlWindow() { return FindWindowW("RustLiveWallpaperControl", null); }
+    public static IntPtr PreviewWindow() { return FindWindowW(null, "Rust Live Wallpaper Preview"); }
+    public static int[] ClientCenter(IntPtr hwnd) {
+        Rect client; var point = new Point();
+        if (!GetClientRect(hwnd, out client)) return null;
+        point.X = client.Right / 2; point.Y = client.Bottom / 2;
+        if (!ClientToScreen(hwnd, ref point)) return null;
+        return new int[] { point.X, point.Y };
+    }
     public static uint WindowProcessId(IntPtr hwnd) { uint pid; GetWindowThreadProcessId(hwnd, out pid); return pid; }
     public static bool TrayRegistered(IntPtr hwnd) {
         var id = new NotifyIconIdentifier { Size = (uint)Marshal.SizeOf(typeof(NotifyIconIdentifier)), Window = hwnd, Id = 1 };
@@ -824,6 +832,70 @@ try {
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 120, '0') -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 126)) { throw 'Could not reset audio volume before playback.' }
     $volumeReset = (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).audio_volume -eq 0
     if (-not $volumeBeforeStart -or -not $volumeReset) { throw 'Audio volume was not saved before playback.' }
+    $settingsBeforePreview = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 101, $mpv) -or
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, (Join-Path $work 'preview-missing.gif')) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not test a missing preview file.' }
+    $previewMissingRejected = [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Media file is missing:' -and [WallpaperWindowProbe]::ControlText($appWindow, 128) -eq 'Preview' -and @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'").Count -eq 0
+    if (-not $previewMissingRejected) { throw 'A missing preview file was not rejected.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 101, $mpv) -or
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not start the preview.' }
+    $previewWindow = [IntPtr]::Zero
+    $previewProcess = $null
+    for ($i = 0; $i -lt 80; $i++) {
+        Start-Sleep -Milliseconds 250
+        $previewWindow = [WallpaperWindowProbe]::PreviewWindow()
+        $previewChildren = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'")
+        if ($previewWindow -ne [IntPtr]::Zero -and $previewChildren.Count -eq 1 -and [WallpaperWindowProbe]::WindowProcessId($previewWindow) -eq $previewChildren[0].ProcessId) { $previewProcess = $previewChildren[0]; break }
+    }
+    $previewStarted = $null -ne $previewProcess -and [WallpaperWindowProbe]::ControlVisible($previewWindow) -and $previewProcess.CommandLine -match '(?:^|\s)--audio=no(?:\s|$)' -and [WallpaperWindowProbe]::ControlText($appWindow, 128) -eq 'Close preview'
+    $previewNoWallpaper = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'").Count -eq 0
+    $previewSequence = ''
+    $previewForeground = $false
+    if ($previewStarted) {
+        [void][WallpaperWindowProbe]::ActivateWithForegroundInput($previewWindow)
+        $previewForeground = [WallpaperWindowProbe]::IsForeground($previewWindow)
+        $center = [WallpaperWindowProbe]::ClientCenter($previewWindow)
+        $pixel = [System.Drawing.Bitmap]::new(1, 1)
+        $graphics = [System.Drawing.Graphics]::FromImage($pixel)
+        try {
+            for ($i = 0; $i -lt 14; $i++) {
+                Start-Sleep -Milliseconds 450
+                $previewForeground = $previewForeground -and [WallpaperWindowProbe]::IsForeground($previewWindow)
+                if ($null -eq $center) { continue }
+                $graphics.CopyFromScreen($center[0], $center[1], 0, 0, [System.Drawing.Size]::new(1, 1))
+                $color = $pixel.GetPixel(0, 0)
+                $frame = if ($color.R -gt 160 -and $color.B -gt 120 -and $color.G -lt 100) { 'M' }
+                    elseif ($color.G -gt 150 -and $color.R -lt 100 -and $color.B -lt 150) { 'G' }
+                    else { '' }
+                if ($frame -and ($previewSequence.Length -eq 0 -or $previewSequence[$previewSequence.Length - 1] -ne $frame[0])) { $previewSequence += $frame }
+            }
+        } finally { $graphics.Dispose(); $pixel.Dispose() }
+    }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not stop the preview.' }
+    $previewStopped = $false
+    for ($i = 0; $i -lt 40; $i++) {
+        Start-Sleep -Milliseconds 100
+        $previewStopped = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'").Count -eq 0 -and [WallpaperWindowProbe]::ControlText($appWindow, 128) -eq 'Preview'
+        if ($previewStopped) { break }
+    }
+    $settingsAfterPreview = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    Write-Output ('Preview UI check: missingRejected=' + $previewMissingRejected + '; started=' + $previewStarted + '; noWallpaper=' + $previewNoWallpaper + '; foreground=' + $previewForeground + '; sequence=' + $previewSequence + '; stopped=' + $previewStopped + '; settingsUnchanged=' + ($settingsBeforePreview -eq $settingsAfterPreview))
+    if (-not $previewForeground) { Write-Output 'INCONCLUSIVE: preview foreground was unavailable for visual sampling.' }
+    if (-not $previewStarted -or -not $previewNoWallpaper -or -not $previewStopped -or $settingsBeforePreview -ne $settingsAfterPreview -or ($canAssertVisual -and $previewForeground -and $previewSequence -notmatch 'MGM|GMG')) { throw 'Preview did not start, animate, stop, or preserve settings.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not restart preview for the window-close check.' }
+    $previewWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 80 -and $previewWindow -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $previewWindow = [WallpaperWindowProbe]::PreviewWindow() }
+    if ($previewWindow -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::CloseControl($previewWindow)) { throw 'Could not close the preview window.' }
+    $previewClosedByWindow = $false
+    for ($i = 0; $i -lt 60; $i++) {
+        Start-Sleep -Milliseconds 250
+        $previewClosedByWindow = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'").Count -eq 0 -and [WallpaperWindowProbe]::ControlText($appWindow, 128) -eq 'Preview'
+        if ($previewClosedByWindow) { break }
+    }
+    Write-Output ('Preview window close check: reset=' + $previewClosedByWindow)
+    if (-not $previewClosedByWindow) { throw 'Closing the preview window did not reset the controls.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 101, $mpv) -or
         -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoFixture)) {
         throw 'Could not populate the isolated control window.'
@@ -859,6 +931,21 @@ try {
     $volumePlayerKept = $initialHosts.Count -eq 1 -and $volumeHosts.Count -eq 1 -and $initialHosts[0].ProcessId -eq $volumeHosts[0].ProcessId
     Write-Output ('Live volume UI check: savedBefore=' + $volumeBeforeStart + '; savedAfterReady=' + $volumeAfterReady + '; muteSaved=' + $volumeAfterMute + '; samePlayer=' + $volumePlayerKept)
     if (-not $volumeAfterReady -or -not $volumeAfterMute -or -not $volumePlayerKept) { throw 'Live volume was not saved or unexpectedly restarted the player.' }
+    $settingsDuringWallpaper = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not preview while wallpaper is running.' }
+    $previewWhilePlaying = $false
+    for ($i = 0; $i -lt 80; $i++) {
+        Start-Sleep -Milliseconds 250
+        $previewChildren = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'")
+        $currentHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $previewWhilePlaying = $previewChildren.Count -eq 1 -and $currentHosts.Count -eq 1 -and $currentHosts[0].ProcessId -eq $initialHosts[0].ProcessId -and [WallpaperWindowProbe]::PreviewWindow() -ne [IntPtr]::Zero
+        if ($previewWhilePlaying) { break }
+    }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not stop preview while wallpaper is running.' }
+    $settingsPreserved = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $settingsDuringWallpaper
+    Write-Output ('Preview with running wallpaper check: started=' + $previewWhilePlaying + '; settingsUnchanged=' + $settingsPreserved)
+    if (-not $previewWhilePlaying -or -not $settingsPreserved) { throw 'Preview interrupted the wallpaper or changed saved settings.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoFixture)) { throw 'Could not reset the wallpaper field after preview.' }
     $initialUsesDefault = $initialHosts.Count -eq 1 -and $initialHosts[0].CommandLine -notmatch '(?:^|\s)--fast-rendering(?:\s|$)'
     Write-Output ('Fast preference during startup: pendingObserved=' + $pendingObserved + '; savedAfterReady=' + $fastAfterReady + '; existingPlayerDefault=' + $initialUsesDefault)
     if (-not $fastAfterReady -or -not $initialUsesDefault) { throw 'Playback startup overwrote the newer fast rendering preference or changed the existing player.' }

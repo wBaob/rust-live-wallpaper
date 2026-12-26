@@ -11,6 +11,7 @@ available until you have checked it on your system.
 3. Run wallpaper-control.exe, choose mpv.exe and a local video or image, select
    the display and scaling mode, then choose Start wallpaper. A second launch
    in the same Windows session attempts to reopen the existing control window.
+   Choose Preview to open the selected file in a separate muted window first.
 4. Pause all and Resume all control the current session. Automatic pause rules
    can keep playback paused after a manual resume. Pause on maximized applies
    on the next start or restore and is off by default. Enter an Audio volume
