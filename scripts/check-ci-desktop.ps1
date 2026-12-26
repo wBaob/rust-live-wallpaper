@@ -178,6 +178,15 @@ public static class WallpaperWindowProbe {
     public static bool IsMaximized(IntPtr hwnd) { return IsZoomed(hwnd); }
     public static int ACStatus() { PowerStatus status; return GetSystemPowerStatus(out status) ? status.ACLineStatus : -1; }
     public static bool Activate(IntPtr hwnd) { return SetForegroundWindow(hwnd); }
+    public static bool ActivateWithForegroundInput(IntPtr hwnd) {
+        if (SetForegroundWindow(hwnd) && GetForegroundWindow() == hwnd) return true;
+        IntPtr foreground = GetForegroundWindow();
+        uint pid; uint foregroundThread = GetWindowThreadProcessId(foreground, out pid);
+        uint current = GetCurrentThreadId();
+        if (foregroundThread == 0 || foregroundThread == current || !AttachThreadInput(current, foregroundThread, true)) return false;
+        try { SetForegroundWindow(hwnd); } finally { AttachThreadInput(current, foregroundThread, false); }
+        return GetForegroundWindow() == hwnd;
+    }
     public static bool IsForeground(IntPtr hwnd) { return hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd; }
     public static uint ShellProcessId() {
         uint pid; IntPtr hwnd = GetShellWindow();
@@ -916,7 +925,7 @@ try {
         $rotationCover.Show()
         $rotationCover.Activate()
         for ($i = 0; $i -lt 10 -and -not $rotationCoverForeground; $i++) {
-            [void][WallpaperWindowProbe]::Activate($rotationCover.Handle)
+            [void][WallpaperWindowProbe]::ActivateWithForegroundInput($rotationCover.Handle)
             [System.Windows.Forms.Application]::DoEvents()
             Start-Sleep -Milliseconds 200
             $rotationCoverForeground = [WallpaperWindowProbe]::IsForeground($rotationCover.Handle)
@@ -1402,7 +1411,7 @@ try {
         $maxCover.Show()
         for ($i = 0; $i -lt 10 -and -not [WallpaperWindowProbe]::IsForeground($maxCover.Handle); $i++) {
             $maxCover.Activate()
-            [void][WallpaperWindowProbe]::Activate($maxCover.Handle)
+            [void][WallpaperWindowProbe]::ActivateWithForegroundInput($maxCover.Handle)
             [System.Windows.Forms.Application]::DoEvents()
             Start-Sleep -Milliseconds 200
         }
