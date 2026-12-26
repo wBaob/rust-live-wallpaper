@@ -222,7 +222,7 @@ mod experiment {
             .map(|seconds| Instant::now() + Duration::from_secs(seconds));
         let manual = options
             .manual
-            .map(|initial| manual::Listener::start(std::io::stdin(), initial))
+            .map(|initial| manual::Listener::start(std::io::stdin(), initial, options.audio_volume))
             .transpose()
             .map_err(|e| format!("Cannot start manual control: {e}"))?;
         let mut simulate_loss = options.simulate_loss;
@@ -587,7 +587,9 @@ mod experiment {
                     "--force-window=yes",
                     "--really-quiet",
                 ])
-                .args(volume::mpv_args(options.audio_volume))
+                .args(volume::mpv_args(
+                    manual.map_or(options.audio_volume, manual::Listener::volume),
+                ))
                 .args(options.fit.mpv_args())
                 .arg(format!("--wid={wid}"))
                 .arg("--")
@@ -731,6 +733,9 @@ mod experiment {
                     let automatic = power::combine(foreground_reason, battery_reason);
                     let manual_pause = manual.is_some_and(|state| state.paused());
                     controller.set_target(power::combine(automatic, Some(manual_pause)));
+                    if let Some(manual) = manual {
+                        controller.set_volume(manual.volume());
+                    }
                     if let Err(error) = controller.poll() {
                         if IsWindow(hwnd) == 0 || IsWindow(progman) == 0 || IsWindow(icons) == 0 {
                             return Ok(SessionEnd::DesktopLost {

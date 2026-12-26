@@ -1,19 +1,34 @@
-//! Bounded, asynchronous manual pause control over an inherited byte stream.
+//! Bounded, asynchronous pause and volume control over an inherited byte stream.
 use std::{
     io::{self, Read, Write},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc::{self, SyncSender, TrySendError},
         Arc,
     },
     thread,
 };
 
-pub struct Listener(Arc<AtomicBool>);
+pub struct Listener {
+    paused: Arc<AtomicBool>,
+    volume: Arc<AtomicU8>,
+}
 impl Listener {
-    pub fn start(mut input: impl Read + Send + 'static, initial: bool) -> io::Result<Self> {
+    pub fn start(
+        mut input: impl Read + Send + 'static,
+        initial: bool,
+        volume: u8,
+    ) -> io::Result<Self> {
+        if volume > 100 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid audio volume",
+            ));
+        }
         let state = Arc::new(AtomicBool::new(initial));
         let worker = state.clone();
+        let level = Arc::new(AtomicU8::new(volume));
+        let worker_level = level.clone();
         thread::Builder::new()
             .name("wallpaper-manual-input".into())
             .spawn(move || {
@@ -26,6 +41,7 @@ impl Listener {
                                 match byte {
                                     b'P' => worker.store(true, Ordering::Release),
                                     b'R' => worker.store(false, Ordering::Release),
+                                    128..=228 => worker_level.store(byte - 128, Ordering::Release),
                                     _ => {}
                                 }
                             }
@@ -35,33 +51,55 @@ impl Listener {
                     }
                 }
             })?;
-        Ok(Self(state))
+        Ok(Self {
+            paused: state,
+            volume: level,
+        })
     }
     pub fn paused(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.paused.load(Ordering::Acquire)
+    }
+    pub fn volume(&self) -> u8 {
+        self.volume.load(Ordering::Acquire)
     }
 }
 
 pub struct Sender {
     desired: Arc<AtomicBool>,
+    volume: Arc<AtomicU8>,
     notify: SyncSender<()>,
 }
 impl Sender {
-    pub fn start(mut output: impl Write + Send + 'static, initial: bool) -> io::Result<Self> {
+    pub fn start(
+        mut output: impl Write + Send + 'static,
+        initial: bool,
+        volume: u8,
+    ) -> io::Result<Self> {
+        if volume > 100 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid audio volume",
+            ));
+        }
         let desired = Arc::new(AtomicBool::new(initial));
         let worker = desired.clone();
+        let level = Arc::new(AtomicU8::new(volume));
+        let worker_level = level.clone();
         let (notify, events) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("wallpaper-manual-output".into())
             .spawn(move || {
                 while events.recv().is_ok() {
-                    let message = if worker.load(Ordering::Acquire) {
-                        b"P"
-                    } else {
-                        b"R"
-                    };
+                    let message = [
+                        if worker.load(Ordering::Acquire) {
+                            b'P'
+                        } else {
+                            b'R'
+                        },
+                        128 + worker_level.load(Ordering::Acquire),
+                    ];
                     if output
-                        .write_all(message)
+                        .write_all(&message)
                         .and_then(|_| output.flush())
                         .is_err()
                     {
@@ -69,12 +107,29 @@ impl Sender {
                     }
                 }
             })?;
-        let sender = Self { desired, notify };
+        let sender = Self {
+            desired,
+            volume: level,
+            notify,
+        };
         sender.set(initial)?;
         Ok(sender)
     }
     pub fn set(&self, paused: bool) -> io::Result<()> {
         self.desired.store(paused, Ordering::Release);
+        self.wake()
+    }
+    pub fn set_volume(&self, volume: u8) -> io::Result<()> {
+        if volume > 100 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid audio volume",
+            ));
+        }
+        self.volume.store(volume, Ordering::Release);
+        self.wake()
+    }
+    fn wake(&self) -> io::Result<()> {
         match self.notify.try_send(()) {
             Ok(()) | Err(TrySendError::Full(())) => Ok(()),
             Err(TrySendError::Disconnected(())) => Err(io::Error::new(
@@ -99,10 +154,17 @@ mod tests {
     #[test]
     fn commands_cross_pipe_and_converge_to_latest_value() {
         let (read, write) = io::pipe().unwrap();
-        let listener = Listener::start(read, false).unwrap();
-        let sender = Sender::start(write, false).unwrap();
+        let listener = Listener::start(read, false, 0).unwrap();
+        let sender = Sender::start(write, false, 0).unwrap();
         sender.set(true).unwrap();
         wait(&listener, true);
+        sender.set_volume(25).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while listener.volume() != 25 {
+            assert!(Instant::now() < deadline, "volume command timed out");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(sender.set_volume(101).is_err());
         for n in 0..1000 {
             sender.set(n % 2 == 0).unwrap();
         }

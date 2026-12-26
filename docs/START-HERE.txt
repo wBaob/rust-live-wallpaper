@@ -13,7 +13,9 @@ available until you have checked it on your system.
    in the same Windows session attempts to reopen the existing control window.
 4. Pause all and Resume all control the current session. Automatic pause rules
    can keep playback paused after a manual resume. Pause on maximized applies
-   on the next start or restore and is off by default.
+   on the next start or restore and is off by default. Enter an Audio volume
+   from 0 to 100 and choose Apply to all to change and save it. Volume 0 is
+   the default; it does not change Windows system volume.
 5. Stop selected or Stop all stops playback. Closing the window hides it to the
    notification area when available. Use the tray menu to reopen or exit.
    If the tray cannot be created, closing exits and stops playback.

@@ -80,6 +80,9 @@ pub struct PauseController {
     desired: Option<bool>,
     confirmed: Option<bool>,
     pending: Option<(u64, bool, std::time::Instant)>,
+    desired_volume: Option<u8>,
+    confirmed_volume: Option<u8>,
+    pending_volume: Option<(u64, u8, std::time::Instant)>,
     next_id: u64,
     file_loaded: bool,
     check_video: bool,
@@ -94,6 +97,9 @@ impl PauseController {
             desired: None,
             confirmed: None,
             pending: None,
+            desired_volume: None,
+            confirmed_volume: None,
+            pending_volume: None,
             next_id: 1,
             file_loaded: false,
             check_video: false,
@@ -118,6 +124,11 @@ impl PauseController {
             self.desired = Some(value);
         }
     }
+    #[allow(dead_code)]
+    pub fn set_volume(&mut self, volume: u8) {
+        debug_assert!(volume <= 100);
+        self.desired_volume = Some(volume);
+    }
     /// Preserve in-flight requests but restart their response timeouts after a long interruption.
     #[allow(dead_code)] // The wallpaper host uses this; standalone probes do not.
     pub fn after_interruption(&mut self, now: std::time::Instant) {
@@ -127,10 +138,17 @@ impl PauseController {
         if let Some((_, sent)) = &mut self.pending_video {
             *sent = now;
         }
+        if let Some((_, _, sent)) = &mut self.pending_volume {
+            *sent = now;
+        }
     }
     #[allow(dead_code)] // Used by the standalone IPC diagnostic.
     pub fn confirmed(&self) -> Option<bool> {
         self.confirmed
+    }
+    #[allow(dead_code)]
+    pub fn confirmed_volume(&self) -> Option<u8> {
+        self.confirmed_volume
     }
     pub fn poll(&mut self) -> io::Result<()> {
         use std::io::{Read, Write};
@@ -189,6 +207,17 @@ impl PauseController {
                     self.pending = None;
                 }
             }
+            if let Some((id, desired, _)) = self.pending_volume {
+                if value["request_id"].as_u64() == Some(id) {
+                    if value["error"] != "success" {
+                        return Err(io::Error::other(format!(
+                            "mpv rejected volume command: {value}"
+                        )));
+                    }
+                    self.confirmed_volume = Some(desired);
+                    self.pending_volume = None;
+                }
+            }
         }
         if self
             .pending_video
@@ -221,6 +250,27 @@ impl PauseController {
                 io::ErrorKind::TimedOut,
                 "mpv did not acknowledge pause command",
             ));
+        }
+        if self
+            .pending_volume
+            .is_some_and(|(_, _, sent)| sent.elapsed() > std::time::Duration::from_secs(5))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "mpv did not acknowledge volume command",
+            ));
+        }
+        if let (None, Some(desired)) = (self.pending_volume, self.desired_volume) {
+            if Some(desired) != self.confirmed_volume {
+                let id = self.next_id;
+                self.next_id = self.next_id.wrapping_add(1).max(1);
+                writeln!(
+                    self.pipe,
+                    "{}",
+                    serde_json::json!({"command": ["set_property", "volume", desired], "request_id": id})
+                )?;
+                self.pending_volume = Some((id, desired, std::time::Instant::now()));
+            }
         }
         if let (None, Some(desired)) = (self.pending, self.desired) {
             if Some(desired) == self.confirmed {
@@ -285,6 +335,7 @@ mod tests {
         let old = Instant::now() - Duration::from_secs(6);
         controller.pending = Some((11, true, old));
         controller.pending_video = Some((12, old));
+        controller.pending_volume = Some((13, 25, old));
         assert_eq!(
             controller.poll().unwrap_err().kind(),
             io::ErrorKind::TimedOut
@@ -293,6 +344,7 @@ mod tests {
         controller.after_interruption(resumed);
         assert_eq!(controller.pending, Some((11, true, resumed)));
         assert_eq!(controller.pending_video, Some((12, resumed)));
+        assert_eq!(controller.pending_volume, Some((13, 25, resumed)));
         controller.poll().unwrap();
     }
     #[test]

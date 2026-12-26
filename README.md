@@ -42,7 +42,7 @@ The control window's **Fast rendering (next start; may reduce quality)** option 
 
 [Playback performance observations](docs/performance.md) describes a short virtual-machine comparison and its limits.
 
-**Audio volume** accepts a whole number from 0 to 100. The default is 0, which disables audio for the player; a nonzero value enables audio at the selected mpv volume on the next start or restore. The choice is saved after a player becomes ready, and existing players keep their previous setting. Multiple wallpapers can play audio simultaneously. This controls mpv's volume, not the Windows system volume. The command-line host accepts `--volume N`. Audio output has not yet been verified with a file containing sound.
+**Audio volume** accepts a whole number from 0 to 100. Enter a value and choose **Apply to all** to save it and request a volume change for running and starting wallpapers; auto-change also uses the new value. Without pressing Apply, the entered value is used and saved when a new wallpaper starts successfully. The default is 0, which sets mpv's volume to zero; mpv may still open an audio device. Multiple wallpapers can play audio simultaneously. This controls mpv's volume, not the Windows system volume. The control reports that a request was queued, not that sound output was verified. The command-line host accepts `--volume N`. Audio output has not yet been verified with a file containing sound.
 
 ## Full-screen detection experiment
 

@@ -382,6 +382,13 @@ pub fn set_fast_rendering(path: &Path, enabled: bool) -> Result<(), PreferenceEr
     settings.fast_rendering = enabled;
     save(path, &settings).map_err(PreferenceError::Save)
 }
+pub fn set_audio_volume(path: &Path, volume: u8) -> Result<(), PreferenceError> {
+    let mut settings = load(path)
+        .map_err(PreferenceError::Read)?
+        .unwrap_or_default();
+    settings.audio_volume = volume;
+    save(path, &settings).map_err(PreferenceError::Save)
+}
 #[derive(Clone, Copy, Debug)]
 pub enum PausePreference {
     Battery,
@@ -729,6 +736,36 @@ mod tests {
         fs::write(&path, b"{broken").unwrap();
         assert!(matches!(
             set_fast_rendering(&path, true),
+            Err(PreferenceError::Read(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"{broken");
+        fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn audio_preference_preserves_other_settings_and_rejects_invalid_data() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-wallpaper-volume-preference-{}-{}.json",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut original = Settings {
+            mpv: PathBuf::from(r"C:\apps\mpv.exe"),
+            library: vec![PathBuf::from(r"C:\wallpapers\scene.mp4")],
+            fast_rendering: true,
+            ..Settings::default()
+        };
+        save(&path, &original).unwrap();
+        set_audio_volume(&path, 25).unwrap();
+        original.audio_volume = 25;
+        assert_eq!(load(&path).unwrap().as_ref(), Some(&original));
+        assert!(matches!(
+            set_audio_volume(&path, 101),
+            Err(PreferenceError::Save(_))
+        ));
+        assert_eq!(load(&path).unwrap(), Some(original));
+        fs::write(&path, b"{broken").unwrap();
+        assert!(matches!(
+            set_audio_volume(&path, 0),
             Err(PreferenceError::Read(_))
         ));
         assert_eq!(fs::read(&path).unwrap(), b"{broken");

@@ -475,6 +475,9 @@ function Write-PlaybackSample($label, $start, $end) {
     Write-Output ('Playback resource sample ({0}): duration={1:F2}s; hostCPU={2:F2}%; mpvCPU={3:F2}% of one logical CPU; hostWorkingSet={4:F1} MiB; mpvWorkingSet={5:F1} MiB' -f $label, $seconds, $hostCpu, $playerCpu, ($end.HostWorkingSet / 1MB), ($end.PlayerWorkingSet / 1MB))
 }
 
+Write-Output 'Headless pause and volume control check (null audio output):'
+& ./target/release/playback-check.exe $mpv $videoFixture
+if ($LASTEXITCODE -ne 0) { throw ('Headless playback control check failed with exit code ' + $LASTEXITCODE) }
 Write-Output 'Headless software decoding comparison (same synthetic GIF):'
 & ./target/release/playback-benchmark.exe $mpv $fixture 5
 if ($LASTEXITCODE -ne 0) { Write-Output ('INCONCLUSIVE: headless comparison failed with exit code ' + $LASTEXITCODE) }
@@ -756,12 +759,18 @@ try {
     $pauseDisabledBeforeStart = -not [WallpaperWindowProbe]::IsChecked($appWindow, 110) -and -not [WallpaperWindowProbe]::IsChecked($appWindow, 118) -and $pausePrefs.pause_on_battery -eq $false -and $pausePrefs.pause_on_maximized -eq $false
     Write-Output ('Pause preferences before playback: enabledSaved=' + $pauseEnabledBeforeStart + '; disabledSaved=' + $pauseDisabledBeforeStart + '; noPlayer=' + $noInitialPlayer)
     if (-not $pauseEnabledBeforeStart -or -not $pauseDisabledBeforeStart -or -not $noInitialPlayer) { throw 'Pause preferences were not saved before playback.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 120, '25') -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 126)) { throw 'Could not save audio volume before playback.' }
+    $volumeBeforeStart = (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).audio_volume -eq 25
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 120, '0') -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 126)) { throw 'Could not reset audio volume before playback.' }
+    $volumeReset = (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).audio_volume -eq 0
+    if (-not $volumeBeforeStart -or -not $volumeReset) { throw 'Audio volume was not saved before playback.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 101, $mpv) -or
         -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoFixture)) {
         throw 'Could not populate the isolated control window.'
     }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Start button is unavailable.' }
     $pendingObserved = [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Starting wallpaper'
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 120, '25') -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 126)) { throw 'Could not apply volume during playback startup.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Could not change the preference during playback startup.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 110) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 118)) { throw 'Could not change pause preferences during playback startup.' }
     [void][WallpaperWindowProbe]::HideControl($appWindow)
@@ -783,6 +792,13 @@ try {
     }
     $fastAfterReady = (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $true
     $initialHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    $volumeAfterReady = (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).audio_volume -eq 25
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 120, '0') -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 126)) { throw 'Could not mute the running player.' }
+    $volumeAfterMute = (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).audio_volume -eq 0
+    $volumeHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    $volumePlayerKept = $initialHosts.Count -eq 1 -and $volumeHosts.Count -eq 1 -and $initialHosts[0].ProcessId -eq $volumeHosts[0].ProcessId
+    Write-Output ('Live volume UI check: savedBefore=' + $volumeBeforeStart + '; savedAfterReady=' + $volumeAfterReady + '; muteSaved=' + $volumeAfterMute + '; samePlayer=' + $volumePlayerKept)
+    if (-not $volumeAfterReady -or -not $volumeAfterMute -or -not $volumePlayerKept) { throw 'Live volume was not saved or unexpectedly restarted the player.' }
     $initialUsesDefault = $initialHosts.Count -eq 1 -and $initialHosts[0].CommandLine -notmatch '(?:^|\s)--fast-rendering(?:\s|$)'
     Write-Output ('Fast preference during startup: pendingObserved=' + $pendingObserved + '; savedAfterReady=' + $fastAfterReady + '; existingPlayerDefault=' + $initialUsesDefault)
     if (-not $fastAfterReady -or -not $initialUsesDefault) { throw 'Playback startup overwrote the newer fast rendering preference or changed the existing player.' }

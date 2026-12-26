@@ -142,6 +142,7 @@ mod ui {
     const ROTATE_SECONDS: usize = 123;
     const IMPORT_FOLDER: usize = 124;
     const SHUFFLE_ROTATION: usize = 125;
+    const APPLY_VOLUME: usize = 126;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -170,6 +171,7 @@ mod ui {
         mpv: PathBuf,
         media: PathBuf,
         audio_volume: u8,
+        volume_generation: u64,
         fit: Fit,
     }
     #[derive(Clone, Copy)]
@@ -236,6 +238,8 @@ mod ui {
         fast_rendering: HWND,
         fast_rendering_enabled: bool,
         volume: HWND,
+        saved_volume: u8,
+        volume_generation: u64,
         fit: HWND,
         pause_button: HWND,
         restore_checkbox: HWND,
@@ -1015,7 +1019,7 @@ mod ui {
             .take()
             .ok_or("Could not open manual control.")?;
         player.manual = Some(
-            manual::Sender::start(input, state.manually_paused)
+            manual::Sender::start(input, state.manually_paused, audio_volume)
                 .map_err(|e| format!("Could not open manual control: {e}"))?,
         );
         let stderr = player
@@ -1045,6 +1049,7 @@ mod ui {
                     mpv: mpv.to_path_buf(),
                     media: video.to_path_buf(),
                     audio_volume,
+                    volume_generation: state.volume_generation,
                     fit,
                 }),
             },
@@ -1111,7 +1116,12 @@ mod ui {
                     .unwrap_or_else(|| "Saved settings are unavailable; original retained.".into()),
             );
         }
-        settings::location()
+        let saved_volume = if request.volume_generation == state.volume_generation {
+            request.audio_volume
+        } else {
+            state.saved_volume
+        };
+        let result = settings::location()
             .and_then(|path| {
                 settings::save(
                     &path,
@@ -1124,13 +1134,67 @@ mod ui {
                         pause_on_battery: state.battery_enabled,
                         pause_on_maximized: state.maximized_enabled,
                         fast_rendering: state.fast_rendering_enabled,
-                        audio_volume: request.audio_volume,
+                        audio_volume: saved_volume,
                         restore_on_launch: state.restore_on_launch,
                     },
                 )
             })
             .err()
-            .map(|e| format!("Settings not saved: {e}"))
+            .map(|e| format!("Settings not saved: {e}"));
+        if result.is_none() {
+            state.saved_volume = saved_volume;
+        }
+        result
+    }
+    fn apply_volume(state: &mut State) -> String {
+        let value = unsafe { text(state.volume) };
+        let Some(volume) = value.to_str().and_then(volume::parse) else {
+            return "Audio volume must be a whole number from 0 to 100.".into();
+        };
+        if !state.settings_readable {
+            return "Settings are unavailable; audio volume was not changed.".into();
+        }
+        let result = settings::location()
+            .map_err(settings::PreferenceError::Read)
+            .and_then(|path| settings::set_audio_volume(&path, volume));
+        if let Err(error) = result {
+            if matches!(error, settings::PreferenceError::Read(_)) {
+                state.settings_readable = false;
+            }
+            return format!("Could not save audio volume: {error}");
+        }
+        state.saved_volume = volume;
+        state.volume_generation = state.volume_generation.wrapping_add(1);
+        if let Some(rotation) = state.rotation.as_mut() {
+            rotation.options.audio_volume = volume;
+        }
+        let mut failures = 0usize;
+        state.players.retain_mut(|_, player| {
+            if player
+                .manual
+                .as_ref()
+                .is_none_or(|sender| sender.set_volume(volume).is_err())
+            {
+                failures += 1;
+            }
+            true
+        });
+        state.pending.retain_mut(|_, pending| {
+            if pending
+                .player
+                .manual
+                .as_ref()
+                .is_none_or(|sender| sender.set_volume(volume).is_err())
+            {
+                failures += 1;
+            }
+            true
+        });
+        if failures == 0 {
+            "Audio volume saved and requested for all wallpapers.".into()
+        } else {
+            format!("Audio volume saved; control unavailable for {failures} player(s).")
+        }
     }
     fn set_restore_preference(state: &mut State, enabled: bool) -> String {
         if !state.settings_readable {
@@ -1798,11 +1862,11 @@ mod ui {
                 control(
                     hwnd,
                     "STATIC",
-                    "Audio volume (0–100, 0 mutes; next start)",
+                    "Audio volume (0–100, 0 mutes)",
                     0,
                     18,
                     545,
-                    430,
+                    320,
                     20,
                     0,
                 );
@@ -1811,11 +1875,22 @@ mod ui {
                     "EDIT",
                     "0",
                     WS_BORDER | WS_TABSTOP | ES_NUMBER as u32,
-                    460,
+                    350,
                     541,
-                    95,
+                    75,
                     26,
                     VOLUME,
+                );
+                let apply_volume = control(
+                    hwnd,
+                    "BUTTON",
+                    "Apply to all",
+                    WS_TABSTOP,
+                    435,
+                    539,
+                    120,
+                    30,
+                    APPLY_VOLUME,
                 );
                 let rotate_checkbox = control(
                     hwnd,
@@ -1866,6 +1941,7 @@ mod ui {
                     || maximized.is_null()
                     || fast_rendering.is_null()
                     || volume.is_null()
+                    || apply_volume.is_null()
                     || rotate_checkbox.is_null()
                     || rotate_seconds.is_null()
                     || shuffle_rotation.is_null()
@@ -1929,6 +2005,7 @@ mod ui {
                 let mut fast_rendering_enabled = false;
                 let mut battery_enabled = false;
                 let mut maximized_enabled = false;
+                let mut saved_volume = 0;
                 let mut saved_monitor = None;
                 let mut saved_assignments = Vec::new();
                 let mut saved_library = Vec::new();
@@ -1939,6 +2016,7 @@ mod ui {
                         fast_rendering_enabled = saved.fast_rendering;
                         battery_enabled = saved.pause_on_battery;
                         maximized_enabled = saved.pause_on_maximized;
+                        saved_volume = saved.audio_volume;
                         let mpv_path: Vec<u16> =
                             saved.mpv.as_os_str().encode_wide().chain(Some(0)).collect();
                         let media_path: Vec<u16> = saved
@@ -2063,6 +2141,8 @@ mod ui {
                         fast_rendering,
                         fast_rendering_enabled,
                         volume,
+                        saved_volume,
+                        volume_generation: 0,
                         fit,
                         pause_button,
                         restore_checkbox,
@@ -2325,6 +2405,14 @@ mod ui {
                             set_text(state.status, &message);
                         }
                     }),
+                    APPLY_VOLUME if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        STATE.with(|s| {
+                            if let Some(state) = s.borrow_mut().as_mut() {
+                                let message = apply_volume(state);
+                                set_text(state.status, &message);
+                            }
+                        });
+                    }
                     START | NEXT_WALLPAPER => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
                             disable_rotation(state);

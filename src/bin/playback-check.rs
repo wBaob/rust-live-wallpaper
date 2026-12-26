@@ -121,7 +121,7 @@ mod test {
         }
     }
     pub fn manual_helper() -> io::Result<()> {
-        let listener = manual::Listener::start(io::stdin(), false)?;
+        let listener = manual::Listener::start(io::stdin(), false, 0)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         for expected in [true, false] {
             while listener.paused() != expected {
@@ -137,6 +137,20 @@ mod test {
             output.write_all(if expected { b"P" } else { b"R" })?;
             output.flush()?;
         }
+        for expected in [25, 0] {
+            while listener.volume() != expected {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "volume helper timed out",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            let mut output = io::stdout().lock();
+            output.write_all(&[128 + expected])?;
+            output.flush()?;
+        }
         Ok(())
     }
     fn verify_process_transport() -> Result<(), Box<dyn std::error::Error>> {
@@ -150,10 +164,10 @@ mod test {
         let mut process = Player(child);
         let input = process.0.stdin.take().ok_or("missing helper input")?;
         let mut output = process.0.stdout.take().ok_or("missing helper output")?;
-        let sender = manual::Sender::start(input, false)?;
+        let sender = manual::Sender::start(input, false, 0)?;
         let (send, receive) = std::sync::mpsc::channel();
         thread::spawn(move || {
-            for _ in 0..2 {
+            for _ in 0..4 {
                 let mut byte = [0u8];
                 if output.read_exact(&mut byte).is_err() || send.send(byte[0]).is_err() {
                     break;
@@ -167,6 +181,12 @@ mod test {
         sender.set(false)?;
         if receive.recv_timeout(Duration::from_secs(5))? != b'R' {
             return Err("manual resume transport failed".into());
+        }
+        for expected in [25, 0] {
+            sender.set_volume(expected)?;
+            if receive.recv_timeout(Duration::from_secs(5))? != 128 + expected {
+                return Err("volume transport failed".into());
+            }
         }
         Ok(())
     }
@@ -188,7 +208,8 @@ mod test {
                 "--no-config",
                 "--pause=yes",
                 "--vo=null",
-                "--audio=no",
+                "--ao=null",
+                "--volume=0",
                 "--input-ipc-client=fd://0",
                 "--no-input-terminal",
                 "--loop-file=inf",
@@ -205,8 +226,8 @@ mod test {
         let mut player = Player(child);
         let mut controller = ipc::PauseController::new(pipe.try_clone()?)?;
         let (manual_read, manual_write) = io::pipe()?;
-        let listener = manual::Listener::start(manual_read, true)?;
-        let sender = manual::Sender::start(manual_write, true)?;
+        let listener = manual::Listener::start(manual_read, true, 0)?;
+        let sender = manual::Sender::start(manual_write, true, 0)?;
         let mut client = Client {
             pipe,
             buffer: Vec::new(),
@@ -225,6 +246,29 @@ mod test {
             }
             thread::sleep(Duration::from_millis(50));
         }
+        for requested in [25, 0, 100, 0] {
+            sender.set_volume(requested)?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if listener.volume() == requested {
+                    controller.set_volume(listener.volume());
+                    controller.poll()?;
+                    if controller.confirmed_volume() == Some(requested) {
+                        break;
+                    }
+                }
+                if Instant::now() >= deadline {
+                    return Err("volume acknowledgement timeout".into());
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let actual = client.request(serde_json::json!(["get_property", "volume"]))?;
+            if actual["error"] != "success" || actual["data"].as_f64() != Some(f64::from(requested))
+            {
+                return Err("mpv volume did not match the requested value".into());
+            }
+        }
+        println!("volume control: 25, 0, 100, 0 acknowledged and read back (null audio output)");
         apply_manual(&sender, &listener, &mut controller, true, Some(false), true)?;
         let initial = client.position()?.ok_or("missing initial position")?;
         thread::sleep(Duration::from_millis(700));
