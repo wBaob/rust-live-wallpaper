@@ -915,6 +915,56 @@ try {
     }
     Write-Output ('Failed replacement UI check: reported=' + $failureReported + '; oldHostKept=' + $oldKept + '; oldAssignmentKept=' + $oldSaved)
     if (-not $failureReported -or -not $oldKept -or -not $oldSaved) { throw 'Failed wallpaper replacement did not retain the running assignment.' }
+    # Exercise the main Start button separately from Next wallpaper.
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Could not start a manual replacement.' }
+    $manualApplied = $false
+    for ($i = 0; $i -lt 60; $i++) {
+        Start-Sleep -Milliseconds 500
+        $manualHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $manualSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        $manualApplied = $manualHosts.Count -eq 1 -and $manualHosts[0].ProcessId -ne $stableHostPid -and $manualHosts[0].CommandLine.Contains($fixture) -and [string]::new([char[]]$manualSettings.media) -eq $fixture
+        if ($manualApplied) { break }
+    }
+    if (-not $manualApplied) { throw 'Manual replacement did not start and save the selected wallpaper.' }
+    $manualHostPid = $manualHosts[0].ProcessId
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $invalidFixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Could not start the invalid manual replacement.' }
+    $manualFailure = $false
+    $manualKept = $false
+    $manualSaved = $false
+    for ($i = 0; $i -lt 50; $i++) {
+        Start-Sleep -Milliseconds 500
+        $manualFailure = [WallpaperWindowProbe]::ControlStatus($appWindow) -match 'Player for'
+        $manualHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $manualKept = $manualHosts.Count -eq 1 -and $manualHosts[0].ProcessId -eq $manualHostPid
+        $manualSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        $manualSaved = [string]::new([char[]]$manualSettings.media) -eq $fixture
+        if ($manualFailure -and $manualKept -and $manualSaved) { break }
+    }
+    $manualSequence = ''
+    for ($i = 0; $i -lt 8; $i++) {
+        Start-Sleep -Milliseconds 700
+        $colors = Get-SampledColors
+        $frame = if ($colors.Magenta -gt ($baseline.Magenta + 100) -and $colors.Green -lt ($baseline.Green + 100)) { 'M' }
+            elseif ($colors.Green -gt ($baseline.Green + 100) -and $colors.Magenta -lt ($baseline.Magenta + 100)) { 'G' }
+            else { '' }
+        if ($frame -and ($manualSequence.Length -eq 0 -or $manualSequence[$manualSequence.Length - 1] -ne $frame[0])) { $manualSequence += $frame }
+    }
+    Write-Output ('Manual replacement UI check: applied=' + $manualApplied + '; failureReported=' + $manualFailure + '; oldHostKept=' + $manualKept + '; oldAssignmentKept=' + $manualSaved + '; sequence=' + $manualSequence)
+    if (-not $manualFailure -or -not $manualKept -or -not $manualSaved -or ($canAssertVisual -and $manualSequence -notmatch 'MGM|GMG')) { throw 'Failed manual replacement did not preserve the running wallpaper.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $secondFixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Could not restore the second test wallpaper.' }
+    $restoredForRotation = $false
+    for ($i = 0; $i -lt 60; $i++) {
+        Start-Sleep -Milliseconds 500
+        $restoredHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $restoredSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        $restoredForRotation = $restoredHosts.Count -eq 1 -and $restoredHosts[0].ProcessId -ne $manualHostPid -and $restoredHosts[0].CommandLine.Contains($secondFixture) -and [string]::new([char[]]$restoredSettings.media) -eq $secondFixture
+        if ($restoredForRotation) { break }
+    }
+    if (-not $restoredForRotation) { throw 'Could not restore the wallpaper for the auto-change test.' }
+    $stableHostPid = $restoredHosts[0].ProcessId
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $secondFixture)) { throw 'Could not restore the test selection.' }
     if (-not [WallpaperWindowProbe]::ShowAndActivate($appWindow)) { throw 'Could not activate the isolated control window for auto-change.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 123, '5') -or
