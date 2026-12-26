@@ -2828,6 +2828,104 @@ mod ui {
             Ok(())
         }
     }
+    #[cfg(test)]
+    mod drop_tests {
+        use super::*;
+        use windows_sys::Win32::System::Memory::{
+            GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+        };
+
+        unsafe fn send_drop(hwnd: HWND, paths: &[&str]) {
+            let mut names: Vec<u16> = Vec::new();
+            for path in paths {
+                names.extend(path.encode_utf16());
+                names.push(0);
+            }
+            names.push(0);
+            let size = 20 + names.len() * 2;
+            let memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size);
+            assert!(!memory.is_null());
+            let data = GlobalLock(memory).cast::<u8>();
+            assert!(!data.is_null());
+            ptr::write_unaligned(data.cast::<u32>(), 20);
+            ptr::write_unaligned(data.add(16).cast::<u32>(), 1);
+            ptr::copy_nonoverlapping(names.as_ptr().cast::<u8>(), data.add(20), names.len() * 2);
+            GlobalUnlock(memory);
+            SendMessageW(hwnd, WM_DROPFILES, memory as usize, 0);
+        }
+
+        #[test]
+        fn drop_message_selects_one_path_without_changing_library() {
+            if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+                || std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+                || std::env::var("RUST_WALLPAPER_CI_DROP_TEST").as_deref() != Ok("1")
+            {
+                return;
+            }
+            unsafe {
+                let instance = GetModuleHandleW(ptr::null());
+                assert!(!instance.is_null());
+                let class_name = wide("RustWallpaperDropTest");
+                let class = WNDCLASSW {
+                    lpfnWndProc: Some(wndproc),
+                    hInstance: instance,
+                    lpszClassName: class_name.as_ptr(),
+                    ..std::mem::zeroed()
+                };
+                assert_ne!(RegisterClassW(&class), 0);
+                let hwnd = CreateWindowExW(
+                    0,
+                    class_name.as_ptr(),
+                    wide("Drop test").as_ptr(),
+                    WS_OVERLAPPED,
+                    0,
+                    0,
+                    615,
+                    735,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    instance,
+                    ptr::null(),
+                );
+                assert!(!hwnd.is_null());
+                assert_ne!(
+                    GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_ACCEPTFILES as i32,
+                    0
+                );
+                let unicode = r"C:\Wallpapers\сцена.gif";
+                send_drop(hwnd, &[unicode]);
+                STATE.with(|slot| {
+                    let state = slot.borrow();
+                    let state = state.as_ref().unwrap();
+                    assert_eq!(text(state.video), OsString::from(unicode));
+                    assert!(state.library.is_empty());
+                    assert_eq!(state.players.len(), 0);
+                });
+                send_drop(hwnd, &[r"C:\first.gif", r"C:\second.gif"]);
+                STATE.with(|slot| {
+                    let state = slot.borrow();
+                    let state = state.as_ref().unwrap();
+                    assert_eq!(text(state.video), OsString::from(unicode));
+                    assert_eq!(
+                        text(state.status),
+                        OsString::from("Drop one file or folder at a time.")
+                    );
+                });
+                let folder = r"C:\Wallpapers";
+                send_drop(hwnd, &[folder]);
+                STATE.with(|slot| {
+                    let state = slot.borrow();
+                    let state = state.as_ref().unwrap();
+                    assert_eq!(text(state.video), OsString::from(folder));
+                    assert!(state.library.is_empty());
+                    assert_eq!(state.players.len(), 0);
+                });
+                assert_ne!(DestroyWindow(hwnd), 0);
+                assert_ne!(UnregisterClassW(class_name.as_ptr(), instance), 0);
+                println!("Drop message check: unicodePath=true; multipleRejected=true; folderPath=true; libraryUnchanged=true; noPlayerStarted=true");
+            }
+        }
+    }
 }
 fn main() {
     #[cfg(windows)]
