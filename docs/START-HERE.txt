@@ -22,7 +22,8 @@ available until you have checked it on your system.
    app with Windows to register the app for this user's Windows sign-in. Both
    options are needed to restore wallpapers after sign-in.
 
-Use Add file to keep the current wallpaper path in the library. Choose an entry
+Use Add file to keep the current wallpaper path in the library. Entries show
+the filename followed by its folder. Choose an entry
 from the list to put it in the wallpaper field. Remove only removes the entry;
 it does not delete the original file or stop a running wallpaper.
 Import folder opens a folder picker where you can choose a folder or type its

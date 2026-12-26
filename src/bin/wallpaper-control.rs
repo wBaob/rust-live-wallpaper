@@ -1260,7 +1260,10 @@ mod ui {
     unsafe fn refresh_library(state: &State, selected: Option<usize>) -> Result<(), String> {
         SendMessageW(state.library_control, CB_RESETCONTENT, 0, 0);
         for entry in &state.library {
-            let text: Vec<u16> = entry.as_os_str().encode_wide().chain(Some(0)).collect();
+            let text: Vec<u16> = library_import::display_label(entry)
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
             if SendMessageW(
                 state.library_control,
                 CB_ADDSTRING,

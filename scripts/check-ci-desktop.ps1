@@ -248,6 +248,19 @@ public static class WallpaperWindowProbe {
         IntPtr item = GetDlgItem(hwnd, 115);
         return item != IntPtr.Zero && SendMessageW(item, 0x014e, new UIntPtr(index), IntPtr.Zero).ToInt64() >= 0;
     }
+    public static bool SelectLibraryAndNotify(IntPtr hwnd, uint index) {
+        IntPtr item = GetDlgItem(hwnd, 115);
+        if (item == IntPtr.Zero || SendMessageW(item, 0x014e, new UIntPtr(index), IntPtr.Zero).ToInt64() < 0) return false;
+        SendMessageW(hwnd, 0x0111, new UIntPtr((1u << 16) | 115u), item); return true;
+    }
+    public static string LibraryLabel(IntPtr hwnd, uint index) {
+        IntPtr item = GetDlgItem(hwnd, 115);
+        if (item == IntPtr.Zero) return "";
+        long length = SendMessageW(item, 0x0149, new UIntPtr(index), IntPtr.Zero).ToInt64();
+        if (length < 0 || length > 65535) return "";
+        var value = new StringBuilder((int)length + 1);
+        return ReadText(item, 0x0148, new UIntPtr(index), value).ToInt64() < 0 ? "" : value.ToString();
+    }
     public static string CheckScrolling(IntPtr hwnd) {
         Rect original; if (!GetWindowRect(hwnd, out original)) return "window unavailable";
         if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 500, 400, 0x0016)) return "resize failed";
@@ -852,6 +865,12 @@ try {
         if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $entry) -or
             -not [WallpaperWindowProbe]::ClickControl($appWindow, 116)) { throw 'Could not add the test library entry.' }
     }
+    $firstLabel = [WallpaperWindowProbe]::LibraryLabel($appWindow, 0)
+    $secondLabel = [WallpaperWindowProbe]::LibraryLabel($appWindow, 2)
+    $labelsCorrect = $firstLabel -eq ([System.IO.Path]::GetFileName($fixture) + '  —  ' + [System.IO.Path]::GetDirectoryName($fixture)) -and $secondLabel -eq ([System.IO.Path]::GetFileName($secondFixture) + '  —  ' + [System.IO.Path]::GetDirectoryName($secondFixture))
+    $selectionCorrect = [WallpaperWindowProbe]::SelectLibraryAndNotify($appWindow, 2) -and [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $secondFixture
+    Write-Output ('Library display check: labelsCorrect=' + $labelsCorrect + '; selectionRetainsFullPath=' + $selectionCorrect)
+    if (-not $labelsCorrect -or -not $selectionCorrect) { throw 'Library labels or selection did not preserve the expected paths.' }
     Remove-Item -LiteralPath $missingFixture -Force
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture)) { throw 'Could not select the current test wallpaper.' }
     $beforeNext = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")

@@ -1,10 +1,27 @@
 //! Bounded, non-recursive discovery of media files in a chosen folder.
 use std::{
+    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
 };
 
 const MAX_ENTRIES: usize = 4096;
+
+/// Put the filename first while keeping the folder available to disambiguate it.
+pub fn display_label(path: &Path) -> OsString {
+    let Some(name) = path.file_name() else {
+        return path.as_os_str().to_os_string();
+    };
+    let mut label = name.to_os_string();
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        label.push("  —  ");
+        label.push(parent.as_os_str());
+    }
+    label
+}
 
 fn supported(path: &Path) -> bool {
     path.extension()
@@ -52,6 +69,39 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn labels_lead_with_filename_and_distinguish_folders() {
+        let first = Path::new(r"C:\Wallpapers\City\night.mp4");
+        let second = Path::new(r"D:\Videos\night.mp4");
+        assert_eq!(
+            display_label(first),
+            OsString::from(r"night.mp4  —  C:\Wallpapers\City")
+        );
+        assert_eq!(
+            display_label(second),
+            OsString::from(r"night.mp4  —  D:\Videos")
+        );
+        assert_ne!(display_label(first), display_label(second));
+        assert_eq!(
+            display_label(Path::new(r"C:\Фото\дождь.gif")),
+            OsString::from(r"дождь.gif  —  C:\Фото")
+        );
+        assert_eq!(display_label(Path::new(r"C:\")), OsString::from(r"C:\"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn labels_preserve_non_unicode_windows_names() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let name =
+            OsString::from_wide(&[0xd800, b'.' as u16, b'g' as u16, b'i' as u16, b'f' as u16]);
+        let path = Path::new(r"C:\Wallpapers").join(&name);
+        let label: Vec<u16> = display_label(&path).encode_wide().collect();
+        let mut expected: Vec<u16> = name.encode_wide().collect();
+        expected.extend("  —  C:\\Wallpapers".encode_utf16());
+        assert_eq!(label, expected);
+    }
 
     #[test]
     fn scans_supported_direct_files_without_descending() {
