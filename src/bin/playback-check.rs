@@ -194,28 +194,35 @@ mod test {
         let mut args = std::env::args_os().skip(1);
         let exe = args
             .next()
-            .ok_or("Usage: playback-check <mpv.exe> <video>")?;
+            .ok_or("Usage: playback-check <mpv.exe> <video> [audio-file]")?;
         let video = args
             .next()
-            .ok_or("Usage: playback-check <mpv.exe> <video>")?;
+            .ok_or("Usage: playback-check <mpv.exe> <video> [audio-file]")?;
+        let audio = args.next();
         if args.next().is_some() {
             return Err("Too many arguments".into());
         }
         verify_process_transport()?;
         let (server, pipe) = ipc::connected_pair()?;
-        let child = Command::new(exe)
-            .args([
-                "--no-config",
-                "--pause=yes",
-                "--vo=null",
-                "--ao=null",
-                "--volume=0",
-                "--input-ipc-client=fd://0",
-                "--no-input-terminal",
-                "--loop-file=inf",
-                "--image-display-duration=inf",
-                "--really-quiet",
-            ])
+        let mut command = Command::new(exe);
+        command.args([
+            "--no-config",
+            "--pause=yes",
+            "--vo=null",
+            "--ao=null",
+            "--volume=0",
+            "--input-ipc-client=fd://0",
+            "--no-input-terminal",
+            "--loop-file=inf",
+            "--image-display-duration=inf",
+            "--really-quiet",
+        ]);
+        if let Some(path) = &audio {
+            let mut argument = std::ffi::OsString::from("--audio-file=");
+            argument.push(path);
+            command.arg(argument);
+        }
+        let child = command
             .arg("--")
             .arg(video)
             .creation_flags(0x08000000)
@@ -245,6 +252,15 @@ mod test {
                 return Err("media did not load".into());
             }
             thread::sleep(Duration::from_millis(50));
+        }
+        if audio.is_some() {
+            let track = client.request(serde_json::json!([
+                "get_property",
+                "current-tracks/audio/type"
+            ]))?;
+            if track["error"] != "success" || track["data"] != "audio" {
+                return Err("mpv did not select the supplied audio track".into());
+            }
         }
         for requested in [25, 0, 100, 0] {
             sender.set_volume(requested)?;
@@ -299,6 +315,50 @@ mod test {
                 break position;
             }
         };
+        if audio.is_some() {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let output = client.request(serde_json::json!([
+                    "get_property",
+                    "audio-out-params/samplerate"
+                ]))?;
+                if output["error"] == "success"
+                    && output["data"].as_u64().is_some_and(|rate| rate > 0)
+                {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err("mpv did not initialize the null audio output".into());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            for requested in [25, 0] {
+                sender.set_volume(requested)?;
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    if listener.volume() == requested {
+                        controller.set_volume(requested);
+                        controller.poll()?;
+                        if controller.confirmed_volume() == Some(requested) {
+                            break;
+                        }
+                    }
+                    if Instant::now() >= deadline {
+                        return Err("active audio volume acknowledgement timeout".into());
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let actual = client.request(serde_json::json!(["get_property", "volume"]))?;
+                if actual["error"] != "success"
+                    || actual["data"].as_f64() != Some(f64::from(requested))
+                {
+                    return Err("active audio volume did not match the requested value".into());
+                }
+            }
+            println!(
+                "audio track selected, null output initialized, active volume changed 25 to 0"
+            );
+        }
         let pause_delta = (paused - initial).abs();
         let resume_delta = (resumed - paused).abs();
         println!(

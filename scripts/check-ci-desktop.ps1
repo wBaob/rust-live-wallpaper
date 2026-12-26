@@ -10,6 +10,7 @@ $mpvDir = Join-Path $work 'mpv'
 $fixture = Join-Path $work 'animation.gif'
 $videoFixture = (Resolve-Path -LiteralPath './tests/fixtures/alternating-silent.mp4').Path
 $videoFixture1080 = (Resolve-Path -LiteralPath './tests/fixtures/alternating-1080p-silent.mp4').Path
+$audioFixture = Join-Path $work 'test-tone.wav'
 $scalingFixture = Join-Path $work 'scaling.png'
 $secondFixture = Join-Path $work 'animation-second.gif'
 $missingFixture = Join-Path $work 'animation-missing.gif'
@@ -47,6 +48,27 @@ $gif = 'R0lGODlhQABAAIEAAPAQwAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwA
 [System.IO.File]::Copy($fixture, $secondFixture)
 [System.IO.File]::Copy($fixture, $missingFixture)
 [System.IO.File]::WriteAllBytes($invalidFixture, [byte[]]@())
+# A synthetic test tone is used only with mpv's null audio output below.
+$sampleRate = 16000
+$samples = $sampleRate * 2
+$writer = [System.IO.BinaryWriter]::new([System.IO.File]::Create($audioFixture))
+try {
+    $writer.Write([System.Text.Encoding]::ASCII.GetBytes('RIFF'))
+    $writer.Write([int](36 + $samples * 2))
+    $writer.Write([System.Text.Encoding]::ASCII.GetBytes('WAVEfmt '))
+    $writer.Write([int]16)
+    $writer.Write([int16]1)
+    $writer.Write([int16]1)
+    $writer.Write([int]$sampleRate)
+    $writer.Write([int]($sampleRate * 2))
+    $writer.Write([int16]2)
+    $writer.Write([int16]16)
+    $writer.Write([System.Text.Encoding]::ASCII.GetBytes('data'))
+    $writer.Write([int]($samples * 2))
+    for ($i = 0; $i -lt $samples; $i++) {
+        $writer.Write([int16](4000 * [Math]::Sin(2 * [Math]::PI * 440 * $i / $sampleRate)))
+    }
+} finally { $writer.Dispose() }
 [System.IO.Directory]::CreateDirectory($importNested) | Out-Null
 [System.IO.File]::Copy($fixture, $importFirst)
 [System.IO.File]::Copy($fixture, $importSecond)
@@ -476,7 +498,7 @@ function Write-PlaybackSample($label, $start, $end) {
 }
 
 Write-Output 'Headless pause and volume control check (null audio output):'
-& ./target/release/playback-check.exe $mpv $videoFixture
+& ./target/release/playback-check.exe $mpv $videoFixture $audioFixture
 if ($LASTEXITCODE -ne 0) { throw ('Headless playback control check failed with exit code ' + $LASTEXITCODE) }
 Write-Output 'Headless software decoding comparison (same synthetic GIF):'
 & ./target/release/playback-benchmark.exe $mpv $fixture 5
