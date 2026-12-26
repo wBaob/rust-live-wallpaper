@@ -13,6 +13,7 @@ $videoFixture1080 = (Resolve-Path -LiteralPath './tests/fixtures/alternating-108
 $audioFixture = Join-Path $work 'test-tone.wav'
 $scalingFixture = Join-Path $work 'scaling.png'
 $secondFixture = Join-Path $work 'animation-second.gif'
+$unicodeFixture = Join-Path $work 'сцена.gif'
 $missingFixture = Join-Path $work 'animation-missing.gif'
 $invalidFixture = Join-Path $work 'animation-invalid.gif'
 $importFolder = Join-Path $work 'import-folder'
@@ -46,6 +47,7 @@ $mpv = $players[0].FullName
 $gif = 'R0lGODlhQABAAIEAAPAQwAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwAAAAAQABAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAAh+QQBMgABACwAAAAAQABAAIEQ4FAAAAAAAAAAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAA7'
 [System.IO.File]::WriteAllBytes($fixture, [Convert]::FromBase64String($gif))
 [System.IO.File]::Copy($fixture, $secondFixture)
+[System.IO.File]::Copy($fixture, $unicodeFixture)
 [System.IO.File]::Copy($fixture, $missingFixture)
 [System.IO.File]::WriteAllBytes($invalidFixture, [byte[]]@())
 # A synthetic test tone is used only with mpv's null audio output below.
@@ -121,6 +123,11 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr memory);
+    [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr memory);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr memory);
+    [DllImport("user32.dll", EntryPoint="GetWindowLongW")] static extern int GetWindowLong(IntPtr hwnd, int index);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
@@ -217,6 +224,20 @@ public static class WallpaperWindowProbe {
     }
     public static bool SetControlText(IntPtr hwnd, int id, string text) {
         IntPtr item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && SendText(item, 0x000c, UIntPtr.Zero, text) != IntPtr.Zero;
+    }
+    public static bool AcceptsDrops(IntPtr hwnd) { return (GetWindowLong(hwnd, -20) & 0x10) != 0; }
+    public static bool SendDrop(IntPtr hwnd, string[] paths) {
+        byte[] names = Encoding.Unicode.GetBytes(String.Join("\0", paths) + "\0\0");
+        IntPtr memory = GlobalAlloc(0x42, new UIntPtr((uint)(20 + names.Length)));
+        if (memory == IntPtr.Zero) return false;
+        IntPtr data = GlobalLock(memory);
+        if (data == IntPtr.Zero) { GlobalFree(memory); return false; }
+        Marshal.WriteInt32(data, 0, 20);
+        Marshal.WriteInt32(data, 16, 1);
+        Marshal.Copy(names, 0, IntPtr.Add(data, 20), names.Length);
+        GlobalUnlock(memory);
+        SendMessageW(hwnd, 0x0233, new UIntPtr(unchecked((ulong)memory.ToInt64())), IntPtr.Zero);
+        return true;
     }
     public static bool ClickControl(IntPtr hwnd, int id) {
         IntPtr item = GetDlgItem(hwnd, id); if (item == IntPtr.Zero) return false;
@@ -821,6 +842,20 @@ try {
     $volumePlayerKept = $initialHosts.Count -eq 1 -and $volumeHosts.Count -eq 1 -and $initialHosts[0].ProcessId -eq $volumeHosts[0].ProcessId
     Write-Output ('Live volume UI check: savedBefore=' + $volumeBeforeStart + '; savedAfterReady=' + $volumeAfterReady + '; muteSaved=' + $volumeAfterMute + '; samePlayer=' + $volumePlayerKept)
     if (-not $volumeAfterReady -or -not $volumeAfterMute -or -not $volumePlayerKept) { throw 'Live volume was not saved or unexpectedly restarted the player.' }
+    $dropEnabled = [WallpaperWindowProbe]::AcceptsDrops($appWindow)
+    $libraryBeforeDrop = @((Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).library).Count
+    if (-not [WallpaperWindowProbe]::SendDrop($appWindow, [string[]]@($unicodeFixture))) { throw 'Could not send the single-file drop message.' }
+    $dropSelected = [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $unicodeFixture
+    if (-not [WallpaperWindowProbe]::SendDrop($appWindow, [string[]]@($fixture, $secondFixture))) { throw 'Could not send the multi-file drop message.' }
+    $multipleRejected = [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $unicodeFixture -and [WallpaperWindowProbe]::ControlStatus($appWindow) -eq 'Drop one file or folder at a time.'
+    if (-not [WallpaperWindowProbe]::SendDrop($appWindow, [string[]]@($importFolder))) { throw 'Could not send the folder drop message.' }
+    $folderSelected = [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $importFolder
+    $libraryAfterDrop = @((Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).library).Count
+    $dropHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    $dropKeptPlayer = $dropHosts.Count -eq 1 -and $dropHosts[0].ProcessId -eq $initialHosts[0].ProcessId
+    Write-Output ('Drop message check: enabled=' + $dropEnabled + '; unicodePath=' + $dropSelected + '; multipleRejected=' + $multipleRejected + '; folderPath=' + $folderSelected + '; libraryUnchanged=' + ($libraryBeforeDrop -eq $libraryAfterDrop) + '; playerKept=' + $dropKeptPlayer)
+    if (-not $dropEnabled -or -not $dropSelected -or -not $multipleRejected -or -not $folderSelected -or $libraryBeforeDrop -ne $libraryAfterDrop -or -not $dropKeptPlayer) { throw 'Drop message did not preserve the expected selection or running player.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoFixture)) { throw 'Could not restore the media field after the drop check.' }
     $initialUsesDefault = $initialHosts.Count -eq 1 -and $initialHosts[0].CommandLine -notmatch '(?:^|\s)--fast-rendering(?:\s|$)'
     Write-Output ('Fast preference during startup: pendingObserved=' + $pendingObserved + '; savedAfterReady=' + $fastAfterReady + '; existingPlayerDefault=' + $initialUsesDefault)
     if (-not $fastAfterReady -or -not $initialUsesDefault) { throw 'Playback startup overwrote the newer fast rendering preference or changed the existing player.' }

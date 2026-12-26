@@ -28,6 +28,8 @@ Use Add file to keep the current wallpaper path in the library. Entries show
 the filename followed by its folder. Choose an entry
 from the list to put it in the wallpaper field. Remove only removes the entry;
 it does not delete the original file or stop a running wallpaper.
+You can drop one file or folder onto the controls to select its path. Then use
+Start wallpaper, Add file, or Import folder; dropping does not start playback.
 Import folder opens a folder picker where you can choose a folder or type its
 path. It adds supported files directly in that folder, up to the library limit;
 it does not scan subfolders or follow links.

@@ -110,9 +110,10 @@ mod ui {
             Controls::{SetScrollInfo, BST_CHECKED},
             Input::KeyboardAndMouse::{EnableWindow, GetFocus},
             Shell::{
-                SHBrowseForFolderW, SHGetPathFromIDListEx, Shell_NotifyIconW, BIF_EDITBOX,
-                BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, NIF_ICON, NIF_MESSAGE,
-                NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+                DragAcceptFiles, DragFinish, DragQueryFileW, SHBrowseForFolderW,
+                SHGetPathFromIDListEx, Shell_NotifyIconW, BIF_EDITBOX, BIF_NEWDIALOGSTYLE,
+                BIF_RETURNONLYFSDIRS, BROWSEINFOW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD,
+                NIM_DELETE, NOTIFYICONDATAW,
             },
             WindowsAndMessaging::*,
         },
@@ -1620,6 +1621,40 @@ mod ui {
                 }
                 0
             }
+            WM_DROPFILES => {
+                let drop = w as *mut std::ffi::c_void;
+                let count = DragQueryFileW(drop, u32::MAX, ptr::null_mut(), 0);
+                let path = if count == 1 {
+                    let length = DragQueryFileW(drop, 0, ptr::null_mut(), 0);
+                    if (1..=32767).contains(&length) {
+                        let mut buffer = vec![0u16; length as usize + 1];
+                        let copied = DragQueryFileW(drop, 0, buffer.as_mut_ptr(), length + 1);
+                        (copied == length).then_some(buffer)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                DragFinish(drop);
+                STATE.with(|slot| {
+                    if let Some(state) = slot.borrow().as_ref() {
+                        let message = if count != 1 {
+                            "Drop one file or folder at a time."
+                        } else if let Some(path) = path {
+                            if SetWindowTextW(state.video, path.as_ptr()) != 0 {
+                                "Path selected. Start the wallpaper or import the folder."
+                            } else {
+                                "Could not set the dropped path."
+                            }
+                        } else {
+                            "Could not read the dropped path."
+                        };
+                        set_text(state.status, message);
+                    }
+                });
+                0
+            }
             WM_CREATE => {
                 control(hwnd, "STATIC", "mpv executable", 0, 18, 18, 430, 20, 0);
                 let mpv = control(
@@ -1644,7 +1679,17 @@ mod ui {
                     30,
                     MPV_BROWSE,
                 );
-                control(hwnd, "STATIC", "Wallpaper file", 0, 18, 86, 430, 20, 0);
+                control(
+                    hwnd,
+                    "STATIC",
+                    "Wallpaper file (or drop a path here)",
+                    0,
+                    18,
+                    86,
+                    430,
+                    20,
+                    0,
+                );
                 let video = control(
                     hwnd,
                     "EDIT",
@@ -2177,6 +2222,7 @@ mod ui {
                         }
                     }
                 });
+                DragAcceptFiles(hwnd, 1);
                 SetTimer(hwnd, 1, 500, None);
                 if restore_on_launch && PostMessageW(hwnd, RESTORE_ON_OPEN, 0, 0) == 0 {
                     set_text(
