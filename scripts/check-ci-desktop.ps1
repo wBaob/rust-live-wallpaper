@@ -1379,6 +1379,9 @@ try {
     $maxKept = $false
     $maxDeferred = $false
     $acStatus = [WallpaperWindowProbe]::ACStatus()
+    $maxInitiallyForeground = $false
+    $maxInitiallyZoomed = $false
+    $maxProbe = 'not checked'
     try {
         $maxCover.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
         $maxCover.WindowState = [System.Windows.Forms.FormWindowState]::Maximized
@@ -1392,7 +1395,9 @@ try {
             Start-Sleep -Milliseconds 200
         }
         $maxProbe = (& ./target/release/fullscreen-probe.exe | Out-String).Trim()
-        $maxPrerequisites = $acStatus -eq 1 -and [WallpaperWindowProbe]::IsForeground($maxCover.Handle) -and [WallpaperWindowProbe]::IsMaximized($maxCover.Handle) -and $maxProbe -eq 'Some(false)'
+        $maxInitiallyForeground = [WallpaperWindowProbe]::IsForeground($maxCover.Handle)
+        $maxInitiallyZoomed = [WallpaperWindowProbe]::IsMaximized($maxCover.Handle)
+        $maxPrerequisites = $acStatus -eq 1 -and $maxInitiallyForeground -and $maxInitiallyZoomed -and $maxProbe -eq 'Some(false)'
         if ($maxPrerequisites) {
             for ($i = 0; $i -lt 16; $i++) {
                 Start-Sleep -Milliseconds 500
@@ -1419,7 +1424,7 @@ try {
         }
     }
     [void][WallpaperWindowProbe]::ClickControl($pausePrefWindow, 122)
-    Write-Output ('Active pause-policy auto-change check: AC=' + $acStatus + '; prerequisites=' + $maxPrerequisites + '; previousHostKept=' + $maxKept + '; deferred=' + $maxDeferred + '; changedAfterClose=' + $changedAfterMax)
+    Write-Output ('Active pause-policy auto-change check: AC=' + $acStatus + '; initialForeground=' + $maxInitiallyForeground + '; initiallyMaximized=' + $maxInitiallyZoomed + '; fullscreenProbe=' + $maxProbe + '; prerequisites=' + $maxPrerequisites + '; previousHostKept=' + $maxKept + '; deferred=' + $maxDeferred + '; changedAfterClose=' + $changedAfterMax)
     if (-not $maxPrerequisites) { Write-Output 'INCONCLUSIVE: maximized-window or AC preconditions were unavailable for the active pause-policy check.' }
     if ($maxPrerequisites -and (-not $maxKept -or -not $maxDeferred -or -not $changedAfterMax)) { throw 'Auto-change did not respect the running player pause policy.' }
 } finally {
