@@ -169,7 +169,6 @@ mod ui {
         media: PathBuf,
         battery: bool,
         maximized: bool,
-        fast_rendering: bool,
         audio_volume: u8,
         fit: Fit,
     }
@@ -224,6 +223,7 @@ mod ui {
         battery: HWND,
         maximized: HWND,
         fast_rendering: HWND,
+        fast_rendering_enabled: bool,
         volume: HWND,
         fit: HWND,
         pause_button: HWND,
@@ -1014,7 +1014,6 @@ mod ui {
                     media: video.to_path_buf(),
                     battery,
                     maximized,
-                    fast_rendering,
                     audio_volume,
                     fit,
                 }),
@@ -1094,7 +1093,7 @@ mod ui {
                         library: state.library.clone(),
                         pause_on_battery: request.battery,
                         pause_on_maximized: request.maximized,
-                        fast_rendering: request.fast_rendering,
+                        fast_rendering: state.fast_rendering_enabled,
                         audio_volume: request.audio_volume,
                         restore_on_launch: state.restore_on_launch,
                     },
@@ -1125,6 +1124,40 @@ mod ui {
                     "Saved wallpapers will be restored when this app opens.".into()
                 } else {
                     "Automatic restore on app launch is off.".into()
+                }
+            }
+            Err(error) => {
+                if matches!(error, settings::PreferenceError::Read(_)) {
+                    state.settings_readable = false;
+                }
+                let warning = format!("Could not update settings: {error}");
+                state.settings_warning = Some(warning.clone());
+                warning
+            }
+        }
+    }
+    fn set_fast_rendering_preference(state: &mut State, enabled: bool) -> String {
+        if !state.settings_readable {
+            return "Settings are unavailable; the previous choice was retained.".into();
+        }
+        let path = match settings::location() {
+            Ok(path) => path,
+            Err(error) => return format!("Could not update settings: {error}"),
+        };
+        match settings::set_fast_rendering(&path, enabled) {
+            Ok(()) => {
+                state.fast_rendering_enabled = enabled;
+                if state
+                    .settings_warning
+                    .as_deref()
+                    .is_some_and(|warning| warning.starts_with("Could not update settings:"))
+                {
+                    state.settings_warning = None;
+                }
+                if enabled {
+                    "Fast rendering will apply to the next start or restore.".into()
+                } else {
+                    "Default rendering will apply to the next start or restore.".into()
                 }
             }
             Err(error) => {
@@ -1798,6 +1831,7 @@ mod ui {
                     0,
                 );
                 let mut restore_on_launch = false;
+                let mut fast_rendering_enabled = false;
                 let mut saved_monitor = None;
                 let mut saved_assignments = Vec::new();
                 let mut saved_library = Vec::new();
@@ -1805,6 +1839,7 @@ mod ui {
                 let mut settings_warning = None;
                 match settings::location().and_then(|path| settings::load(&path)) {
                     Ok(Some(saved)) => {
+                        fast_rendering_enabled = saved.fast_rendering;
                         let mpv_path: Vec<u16> =
                             saved.mpv.as_os_str().encode_wide().chain(Some(0)).collect();
                         let media_path: Vec<u16> = saved
@@ -1925,6 +1960,7 @@ mod ui {
                         battery,
                         maximized,
                         fast_rendering,
+                        fast_rendering_enabled,
                         volume,
                         fit,
                         pause_button,
@@ -2135,6 +2171,26 @@ mod ui {
                                 set_text(state.status, &message);
                             }
                         })
+                    }
+                    FAST_RENDERING if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow_mut().as_mut() {
+                                let enabled = SendMessageW(state.fast_rendering, BM_GETCHECK, 0, 0)
+                                    == BST_CHECKED as isize;
+                                let message = set_fast_rendering_preference(state, enabled);
+                                SendMessageW(
+                                    state.fast_rendering,
+                                    BM_SETCHECK,
+                                    if state.fast_rendering_enabled {
+                                        BST_CHECKED as usize
+                                    } else {
+                                        0
+                                    },
+                                    0,
+                                );
+                                set_text(state.status, &message);
+                            }
+                        });
                     }
                     PAUSE_ALL => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {

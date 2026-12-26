@@ -375,6 +375,13 @@ pub fn set_restore_on_launch(path: &Path, enabled: bool) -> Result<(), Preferenc
     settings.restore_on_launch = enabled;
     save(path, &settings).map_err(PreferenceError::Save)
 }
+pub fn set_fast_rendering(path: &Path, enabled: bool) -> Result<(), PreferenceError> {
+    let mut settings = load(path)
+        .map_err(PreferenceError::Read)?
+        .unwrap_or_default();
+    settings.fast_rendering = enabled;
+    save(path, &settings).map_err(PreferenceError::Save)
+}
 pub fn set_library(path: &Path, library: Vec<PathBuf>) -> Result<(), PreferenceError> {
     let mut settings = load(path)
         .map_err(PreferenceError::Read)?
@@ -669,6 +676,44 @@ mod tests {
         ));
         assert_eq!(fs::read(&blocked_parent).unwrap(), b"sentinel");
         fs::remove_file(blocked_parent).unwrap();
+    }
+    #[test]
+    fn fast_rendering_preference_preserves_settings_and_rejects_corrupt_files() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-wallpaper-fast-preference-{}-{}.json",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        set_fast_rendering(&path, true).unwrap();
+        assert!(load(&path).unwrap().unwrap().fast_rendering);
+        let mut original = Settings {
+            mpv: PathBuf::from(r"C:\apps\mpv.exe"),
+            media: PathBuf::from(r"C:\wallpapers\scene.mp4"),
+            library: vec![PathBuf::from(r"C:\wallpapers\scene.mp4")],
+            restore_on_launch: true,
+            audio_volume: 27,
+            ..Settings::default()
+        };
+        update_assignment(
+            &mut original.assignments,
+            None,
+            original.media.clone(),
+            Fit::Fill,
+        )
+        .unwrap();
+        save(&path, &original).unwrap();
+        set_fast_rendering(&path, true).unwrap();
+        original.fast_rendering = true;
+        assert_eq!(load(&path).unwrap(), Some(original));
+        set_fast_rendering(&path, false).unwrap();
+        assert!(!load(&path).unwrap().unwrap().fast_rendering);
+        fs::write(&path, b"{broken").unwrap();
+        assert!(matches!(
+            set_fast_rendering(&path, true),
+            Err(PreferenceError::Read(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"{broken");
+        fs::remove_file(path).unwrap();
     }
     #[test]
     fn assignment_updates_keep_monitors_independent_and_desktop_exclusive() {

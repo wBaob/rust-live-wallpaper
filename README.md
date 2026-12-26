@@ -38,7 +38,7 @@ Build the binaries with `cargo build --release --bins` on Windows, then run `wal
 
 The control window starts within the primary monitor's work area and can be resized. Scroll bars and the mouse wheel expose controls outside the visible area; keyboard navigation also attempts to reveal the focused control. Mixed-DPI behavior has not been validated.
 
-The control window's **Fast rendering (next start; may reduce quality)** option enables mpv's built-in `fast` profile for newly started or restored wallpapers. It defaults to off; existing players keep their current profile. The choice is saved after a player becomes ready. The command-line host accepts `--fast-rendering`. This profile can trade rendering quality for lower resource use, but its effect varies with the media, output size, and graphics hardware; it is not a guaranteed performance improvement.
+The control window's **Fast rendering (next start; may reduce quality)** option enables mpv's built-in `fast` profile for newly started or restored wallpapers. It defaults to off; existing players keep their current profile. The choice is saved when the checkbox changes, even before playback starts. If settings cannot be read or saved, the checkbox returns to its previous value. The command-line host accepts `--fast-rendering`. This profile can trade rendering quality for lower resource use, but its effect varies with the media, output size, and graphics hardware; it is not a guaranteed performance improvement.
 
 [Playback performance observations](docs/performance.md) describes a short virtual-machine comparison and its limits.
 

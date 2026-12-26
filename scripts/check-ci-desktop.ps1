@@ -707,11 +707,21 @@ try {
     if ($keyboardResult -notlike 'inconclusive:*' -and $keyboardResult -ne 'focused=True; visible=True') {
         throw 'Keyboard focus did not move to a visible volume field.'
     }
+    $settingsPath = Join-Path $work 'control-settings/RustLiveWallpaper/settings.json'
+    if ([WallpaperWindowProbe]::IsChecked($appWindow, 119) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Could not enable fast rendering in the empty setup.' }
+    $fastBeforeStart = [WallpaperWindowProbe]::IsChecked($appWindow, 119) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $true
+    $noInitialPlayer = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'").Count -eq 0
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Could not disable fast rendering in the empty setup.' }
+    $defaultBeforeStart = -not [WallpaperWindowProbe]::IsChecked($appWindow, 119) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $false
+    Write-Output ('Fast preference before playback: enabledSaved=' + $fastBeforeStart + '; disabledSaved=' + $defaultBeforeStart + '; noPlayer=' + $noInitialPlayer)
+    if (-not $fastBeforeStart -or -not $defaultBeforeStart -or -not $noInitialPlayer) { throw 'Fast rendering preference was not saved before playback.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 101, $mpv) -or
         -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoFixture)) {
         throw 'Could not populate the isolated control window.'
     }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Start button is unavailable.' }
+    $pendingObserved = [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Starting wallpaper'
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Could not change the preference during playback startup.' }
     [void][WallpaperWindowProbe]::HideControl($appWindow)
     $guiSequence = ''
     for ($i = 0; $i -lt 18; $i++) {
@@ -729,6 +739,12 @@ try {
             else { '' }
         if ($frame -and ($guiSequence.Length -eq 0 -or $guiSequence[$guiSequence.Length - 1] -ne $frame[0])) { $guiSequence += $frame }
     }
+    $fastAfterReady = (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $true
+    $initialHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    $initialUsesDefault = $initialHosts.Count -eq 1 -and $initialHosts[0].CommandLine -notmatch '(?:^|\s)--fast-rendering(?:\s|$)'
+    Write-Output ('Fast preference during startup: pendingObserved=' + $pendingObserved + '; savedAfterReady=' + $fastAfterReady + '; existingPlayerDefault=' + $initialUsesDefault)
+    if (-not $fastAfterReady -or -not $initialUsesDefault) { throw 'Playback startup overwrote the newer fast rendering preference or changed the existing player.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Could not restore the default rendering preference.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 112)) { throw 'Pause button is unavailable.' }
     Start-Sleep -Seconds 2
     $pausedStart = Get-PlaybackSample $app.Id
@@ -1241,6 +1257,13 @@ try {
     if (-not $restoredRunning -or -not $secondExited -or -not $sameWindowReopened -or -not $samePlayer -or ($canAssertVisual -and $restoreSequence -notmatch 'MGM|GMG')) {
         throw 'Restoring playback or reopening the existing control window failed.'
     }
+    $fastRestored = [WallpaperWindowProbe]::IsChecked($restoredWindow, 119)
+    if (-not $fastRestored -or -not [WallpaperWindowProbe]::ClickControl($restoredWindow, 119)) { throw 'Could not disable the restored fast rendering preference.' }
+    $fastDisabledSaved = -not [WallpaperWindowProbe]::IsChecked($restoredWindow, 119) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $false
+    $afterFastChange = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($restoredApp.Id) AND Name='video-experiment.exe'")
+    $fastChangeKeptPlayer = $afterFastChange.Count -eq 1 -and $afterFastChange[0].ProcessId -eq $restoredHost.ProcessId
+    Write-Output ('Fast preference after restart: restored=' + $fastRestored + '; disabledSaved=' + $fastDisabledSaved + '; existingPlayerKept=' + $fastChangeKeptPlayer)
+    if (-not $fastDisabledSaved -or -not $fastChangeKeptPlayer) { throw 'Changing fast rendering did not persist or unexpectedly replaced the player.' }
     if (-not [WallpaperWindowProbe]::ClickControl($restoredWindow, 113)) { throw 'Could not turn restore on launch off.' }
     $restoreDisabledSaved = -not [WallpaperWindowProbe]::IsChecked($restoredWindow, 113) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).restore_on_launch -eq $false
     if (-not $restoreDisabledSaved) { throw 'Disabling restore on launch was not saved.' }
@@ -1264,9 +1287,10 @@ try {
     Start-Sleep -Seconds 5
     $unexpectedHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($noRestoreApp.Id) AND Name='video-experiment.exe'")
     $restoreStillDisabled = -not [WallpaperWindowProbe]::IsChecked($noRestoreWindow, 113)
+    $fastStillDisabled = -not [WallpaperWindowProbe]::IsChecked($noRestoreWindow, 119)
     $noAutoPlayer = -not $noRestoreApp.HasExited -and $unexpectedHosts.Count -eq 0
-    Write-Output ('Restore disabled check: saved=' + $restoreDisabledSaved + '; stillDisabled=' + $restoreStillDisabled + '; noPlayer=' + $noAutoPlayer)
-    if (-not $restoreStillDisabled -or -not $noAutoPlayer) { throw 'Playback started despite restore on launch being disabled.' }
+    Write-Output ('Restore disabled check: saved=' + $restoreDisabledSaved + '; stillDisabled=' + $restoreStillDisabled + '; noPlayer=' + $noAutoPlayer + '; fastStillDisabled=' + $fastStillDisabled)
+    if (-not $restoreStillDisabled -or -not $noAutoPlayer -or -not $fastStillDisabled) { throw 'Disabled restore or fast rendering preference was not retained.' }
 } finally {
     if (-not $noRestoreApp.HasExited) { $noRestoreApp.Kill(); $noRestoreApp.WaitForExit() }
 }
