@@ -33,3 +33,35 @@ shows that the profile changes several rendering settings; other mpv versions
 may differ. Do not infer physical-PC performance from these virtual machines.
 Test representative videos, monitors, and graphics hardware before making a
 default-profile decision.
+
+In a [separate diagnostic run](https://github.com/wBaob/rust-live-wallpaper/actions/runs/51923279079),
+mpv played the same 64 × 64 clip in an ordinary 1024 × 768 window, without
+the wallpaper host. Each sample lasted about five seconds:
+
+| Runner | Default | Bilinear scaling only | Fast profile |
+| --- | ---: | ---: | ---: |
+| Windows Server 2022 | 135.69% | 23.19% | 22.51% |
+| Windows latest | 109.02% | 24.00% | 13.91% |
+
+Changing colors were observed in each sample. These results suggest that
+scaling contributed to the cost on these runners for this very small source;
+they do not establish the impact for normal-resolution videos, physical GPUs,
+or other mpv builds. Bilinear scaling can change image quality, which was not
+assessed in this test.
+
+A [follow-up run](https://github.com/wBaob/rust-live-wallpaper/actions/runs/51923961190)
+used a second silent H.264 clip with the same alternating solid colors and
+timing at 1920 × 1080. It rendered to an ordinary 1024 × 768 window and sampled
+mpv CPU for about five seconds per option:
+
+| Runner | Default | Bilinear scaling only | Fast profile |
+| --- | ---: | ---: | ---: |
+| Windows Server 2022 | 384.06% | 211.06% | 18.68% |
+| Windows latest | 364.92% | 233.06% | 22.03% |
+
+The Server 2022 capture observed alternating colors for each option. The
+Windows latest capture did not identify the expected colors for the 1080p
+clip, so those CPU figures do not establish visible playback. The clips contain
+solid-color frames and are much simpler to decode than typical video; frame
+pacing and image quality were not assessed. These measurements alone do not
+justify changing the default for physical hardware.
