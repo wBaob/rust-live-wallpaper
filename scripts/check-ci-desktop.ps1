@@ -9,6 +9,7 @@ $archive = Join-Path $work 'mpv.zip'
 $mpvDir = Join-Path $work 'mpv'
 $fixture = Join-Path $work 'animation.gif'
 $videoFixture = (Resolve-Path -LiteralPath './tests/fixtures/alternating-silent.mp4').Path
+$videoFixture1080 = (Resolve-Path -LiteralPath './tests/fixtures/alternating-1080p-silent.mp4').Path
 $scalingFixture = Join-Path $work 'scaling.png'
 $secondFixture = Join-Path $work 'animation-second.gif'
 $missingFixture = Join-Path $work 'animation-missing.gif'
@@ -568,8 +569,9 @@ try {
         @{ Name='bilinear'; Options=@('--scale=bilinear', '--dscale=bilinear') },
         @{ Name='fast'; Options=@('--profile=fast') }
     )
-    foreach ($variant in $variants) {
-        $profileArgs = @('--no-config', '--no-osc', '--no-input-default-bindings', '--no-input-terminal', '--audio=no', '--stop-screensaver=no', '--keepaspect-window=no', '--loop-file=inf', '--hwdec=auto-safe', '--force-window=yes', '--really-quiet', "--wid=$profileWid") + $variant.Options + @('--', ('"' + $videoFixture + '"'))
+    foreach ($sampleVideo in @(@{ Name='64x64'; Path=$videoFixture }, @{ Name='1920x1080'; Path=$videoFixture1080 })) {
+      foreach ($variant in $variants) {
+        $profileArgs = @('--no-config', '--no-osc', '--no-input-default-bindings', '--no-input-terminal', '--audio=no', '--stop-screensaver=no', '--keepaspect-window=no', '--loop-file=inf', '--hwdec=auto-safe', '--force-window=yes', '--really-quiet', "--wid=$profileWid") + $variant.Options + @('--', ('"' + $sampleVideo.Path + '"'))
         $profilePlayer = Start-Process -FilePath $mpv -ArgumentList $profileArgs -WindowStyle Hidden -PassThru
         try {
             $profileStart = $null
@@ -592,13 +594,14 @@ try {
             if ($null -ne $profileStart -and $null -ne $profileEnd) {
                 $seconds = ($profileEnd.Time - $profileStart.Time).TotalSeconds
                 $cpu = 100 * ($profileEnd.Cpu - $profileStart.Cpu) / $seconds
-                Write-Output ('Desktop-size MP4 profile sample: mode={0}; duration={1:F2}s; mpvCPU={2:F2}% of one core; sequence={3}; width={4}; height={5}' -f $variant.Name, $seconds, $cpu, $profileSequence, $profileWindow.ClientSize.Width, $profileWindow.ClientSize.Height)
+                Write-Output ('Desktop-size MP4 profile sample: input={0}; mode={1}; duration={2:F2}s; mpvCPU={3:F2}% of one core; sequence={4}; width={5}; height={6}' -f $sampleVideo.Name, $variant.Name, $seconds, $cpu, $profileSequence, $profileWindow.ClientSize.Width, $profileWindow.ClientSize.Height)
             } else {
                 Write-Output ('INCONCLUSIVE: desktop-size MP4 profile sample unavailable for ' + $variant.Name)
             }
         } finally {
             if (-not $profilePlayer.HasExited) { $profilePlayer.Kill(); $profilePlayer.WaitForExit() }
         }
+      }
     }
 } finally {
     if ($null -ne $profilePlayer -and -not $profilePlayer.HasExited) { $profilePlayer.Kill(); $profilePlayer.WaitForExit() }

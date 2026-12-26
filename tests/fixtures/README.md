@@ -13,3 +13,8 @@ ffmpeg -f lavfi -i 'color=c=0xf010c0:s=64x64:r=10:d=0.5' `
   -map '[v]' -an -c:v libx264 -preset veryslow -crf 12 -g 10 -bf 0 `
   -movflags +faststart alternating-silent.mp4
 ```
+
+`alternating-1080p-silent.mp4` uses the same colors, timing, and codec at
+1920 × 1080. It was generated with the command above using `s=1920x1080` for
+both inputs, `-preset medium -crf 18`, and the new output name. Its solid-color
+frames have far less visual detail and encoding complexity than typical video.
