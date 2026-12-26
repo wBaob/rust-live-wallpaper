@@ -153,6 +153,7 @@ mod ui {
     struct Player {
         child: Child,
         _job: Job,
+        pause_policy: rotation::PausePolicy,
         errors: Option<diagnostics::Capture>,
         manual: Option<manual::Sender>,
         exited: Option<(ExitStatus, Instant)>,
@@ -167,8 +168,6 @@ mod ui {
     struct SaveRequest {
         mpv: PathBuf,
         media: PathBuf,
-        battery: bool,
-        maximized: bool,
         audio_volume: u8,
         fit: Fit,
     }
@@ -178,6 +177,14 @@ mod ui {
         maximized: bool,
         fast_rendering: bool,
         audio_volume: u8,
+    }
+    impl PlaybackOptions {
+        fn pause_policy(self) -> rotation::PausePolicy {
+            rotation::PausePolicy {
+                battery: self.battery,
+                maximized: self.maximized,
+            }
+        }
     }
     struct Rotation {
         target: Target,
@@ -221,7 +228,9 @@ mod ui {
         video: HWND,
         monitor: HWND,
         battery: HWND,
+        battery_enabled: bool,
         maximized: HWND,
+        maximized_enabled: bool,
         fast_rendering: HWND,
         fast_rendering_enabled: bool,
         volume: HWND,
@@ -760,7 +769,7 @@ mod ui {
         }
         Ok(())
     }
-    fn rotation_deferred(rotation: &Rotation) -> bool {
+    fn rotation_deferred(rotation: &Rotation, active: rotation::PausePolicy) -> bool {
         let target = match &rotation.target {
             Target::Desktop => None,
             Target::Monitor(name) => {
@@ -776,10 +785,10 @@ mod ui {
                 Some(fullscreen::Rectangle::from(display.rect))
             }
         };
-        let foreground =
-            fullscreen::pause_for(fullscreen::observe(), target, rotation.options.maximized);
+        let policy = active.either(rotation.options.pause_policy());
+        let foreground = fullscreen::pause_for(fullscreen::observe(), target, policy.maximized);
         let foreground = session_lock::pause_target(rotation.session.state(), foreground);
-        let battery = if rotation.options.battery {
+        let battery = if policy.battery {
             power::battery_pause(power::observe())
         } else {
             Some(false)
@@ -790,7 +799,11 @@ mod ui {
         let Some(mut rotation) = state.rotation.take() else {
             return;
         };
-        if !state.players.contains(&rotation.target) {
+        let Some(active_policy) = state
+            .players
+            .get(&rotation.target)
+            .map(|player| player.pause_policy)
+        else {
             disable_rotation(state);
             unsafe {
                 set_text(
@@ -799,12 +812,12 @@ mod ui {
                 );
             }
             return;
-        }
+        };
         if interrupted || state.manually_paused || state.pending.has_conflict(&rotation.target) {
             rotation.schedule.postpone(now);
         } else if rotation.schedule.due(now) {
             rotation.schedule.postpone(now);
-            if rotation_deferred(&rotation) {
+            if rotation_deferred(&rotation, active_policy) {
                 unsafe {
                     set_text(
                         state.status,
@@ -972,6 +985,7 @@ mod ui {
         let mut player = Player {
             child,
             _job: job,
+            pause_policy: options.pause_policy(),
             errors: None,
             manual: None,
             exited: None,
@@ -1012,8 +1026,6 @@ mod ui {
                 save: save.then(|| SaveRequest {
                     mpv: mpv.to_path_buf(),
                     media: video.to_path_buf(),
-                    battery,
-                    maximized,
                     audio_volume,
                     fit,
                 }),
@@ -1091,8 +1103,8 @@ mod ui {
                         monitor,
                         assignments: state.assignments.clone(),
                         library: state.library.clone(),
-                        pause_on_battery: request.battery,
-                        pause_on_maximized: request.maximized,
+                        pause_on_battery: state.battery_enabled,
+                        pause_on_maximized: state.maximized_enabled,
                         fast_rendering: state.fast_rendering_enabled,
                         audio_volume: request.audio_volume,
                         restore_on_launch: state.restore_on_launch,
@@ -1162,6 +1174,44 @@ mod ui {
                 } else {
                     "Default rendering will apply to the next start or restore.".into()
                 }
+            }
+            Err(error) => {
+                if matches!(error, settings::PreferenceError::Read(_)) {
+                    state.settings_readable = false;
+                }
+                let warning = format!("Could not update settings: {error}");
+                state.settings_warning = Some(warning.clone());
+                warning
+            }
+        }
+    }
+    fn set_pause_preference(
+        state: &mut State,
+        preference: settings::PausePreference,
+        enabled: bool,
+    ) -> String {
+        if !state.settings_readable {
+            return "Settings are unavailable; the previous choice was retained.".into();
+        }
+        let path = match settings::location() {
+            Ok(path) => path,
+            Err(error) => return format!("Could not update settings: {error}"),
+        };
+        match settings::set_pause_preference(&path, preference, enabled) {
+            Ok(()) => {
+                match preference {
+                    settings::PausePreference::Battery => state.battery_enabled = enabled,
+                    settings::PausePreference::Maximized => state.maximized_enabled = enabled,
+                }
+                if state
+                    .settings_warning
+                    .as_deref()
+                    .is_some_and(|warning| warning.starts_with("Could not update settings:"))
+                {
+                    state.settings_warning = None;
+                }
+                "Pause preference saved. Restart playback or re-enable auto-change to apply it."
+                    .into()
             }
             Err(error) => {
                 if matches!(error, settings::PreferenceError::Read(_)) {
@@ -1835,6 +1885,8 @@ mod ui {
                 );
                 let mut restore_on_launch = false;
                 let mut fast_rendering_enabled = false;
+                let mut battery_enabled = false;
+                let mut maximized_enabled = false;
                 let mut saved_monitor = None;
                 let mut saved_assignments = Vec::new();
                 let mut saved_library = Vec::new();
@@ -1843,6 +1895,8 @@ mod ui {
                 match settings::location().and_then(|path| settings::load(&path)) {
                     Ok(Some(saved)) => {
                         fast_rendering_enabled = saved.fast_rendering;
+                        battery_enabled = saved.pause_on_battery;
+                        maximized_enabled = saved.pause_on_maximized;
                         let mpv_path: Vec<u16> =
                             saved.mpv.as_os_str().encode_wide().chain(Some(0)).collect();
                         let media_path: Vec<u16> = saved
@@ -1961,7 +2015,9 @@ mod ui {
                         video,
                         monitor,
                         battery,
+                        battery_enabled,
                         maximized,
+                        maximized_enabled,
                         fast_rendering,
                         fast_rendering_enabled,
                         volume,
@@ -2189,6 +2245,31 @@ mod ui {
                                     } else {
                                         0
                                     },
+                                    0,
+                                );
+                                set_text(state.status, &message);
+                            }
+                        });
+                    }
+                    BATTERY | MAXIMIZED if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow_mut().as_mut() {
+                                let (control, preference) = if id == BATTERY {
+                                    (state.battery, settings::PausePreference::Battery)
+                                } else {
+                                    (state.maximized, settings::PausePreference::Maximized)
+                                };
+                                let enabled = SendMessageW(control, BM_GETCHECK, 0, 0)
+                                    == BST_CHECKED as isize;
+                                let message = set_pause_preference(state, preference, enabled);
+                                let retained = match preference {
+                                    settings::PausePreference::Battery => state.battery_enabled,
+                                    settings::PausePreference::Maximized => state.maximized_enabled,
+                                };
+                                SendMessageW(
+                                    control,
+                                    BM_SETCHECK,
+                                    if retained { BST_CHECKED as usize } else { 0 },
                                     0,
                                 );
                                 set_text(state.status, &message);

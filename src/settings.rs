@@ -382,6 +382,25 @@ pub fn set_fast_rendering(path: &Path, enabled: bool) -> Result<(), PreferenceEr
     settings.fast_rendering = enabled;
     save(path, &settings).map_err(PreferenceError::Save)
 }
+#[derive(Clone, Copy, Debug)]
+pub enum PausePreference {
+    Battery,
+    Maximized,
+}
+pub fn set_pause_preference(
+    path: &Path,
+    preference: PausePreference,
+    enabled: bool,
+) -> Result<(), PreferenceError> {
+    let mut settings = load(path)
+        .map_err(PreferenceError::Read)?
+        .unwrap_or_default();
+    match preference {
+        PausePreference::Battery => settings.pause_on_battery = enabled,
+        PausePreference::Maximized => settings.pause_on_maximized = enabled,
+    }
+    save(path, &settings).map_err(PreferenceError::Save)
+}
 pub fn set_library(path: &Path, library: Vec<PathBuf>) -> Result<(), PreferenceError> {
     let mut settings = load(path)
         .map_err(PreferenceError::Read)?
@@ -710,6 +729,51 @@ mod tests {
         fs::write(&path, b"{broken").unwrap();
         assert!(matches!(
             set_fast_rendering(&path, true),
+            Err(PreferenceError::Read(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"{broken");
+        fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn pause_preferences_preserve_other_settings_and_reject_corrupt_files() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-wallpaper-pause-preference-{}-{}.json",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut original = Settings {
+            mpv: PathBuf::from(r"C:\apps\mpv.exe"),
+            media: PathBuf::from(r"C:\wallpapers\scene.mp4"),
+            library: vec![PathBuf::from(r"C:\wallpapers\scene.mp4")],
+            fast_rendering: true,
+            audio_volume: 27,
+            restore_on_launch: true,
+            ..Settings::default()
+        };
+        update_assignment(
+            &mut original.assignments,
+            None,
+            original.media.clone(),
+            Fit::Fill,
+        )
+        .unwrap();
+        save(&path, &original).unwrap();
+        set_pause_preference(&path, PausePreference::Battery, true).unwrap();
+        original.pause_on_battery = true;
+        assert_eq!(load(&path).unwrap(), Some(original));
+        set_pause_preference(&path, PausePreference::Maximized, true).unwrap();
+        let settings = load(&path).unwrap().unwrap();
+        assert!(
+            settings.pause_on_battery && settings.pause_on_maximized && settings.fast_rendering
+        );
+        set_pause_preference(&path, PausePreference::Battery, false).unwrap();
+        let settings = load(&path).unwrap().unwrap();
+        assert!(
+            !settings.pause_on_battery && settings.pause_on_maximized && settings.fast_rendering
+        );
+        fs::write(&path, b"{broken").unwrap();
+        assert!(matches!(
+            set_pause_preference(&path, PausePreference::Maximized, false),
             Err(PreferenceError::Read(_))
         ));
         assert_eq!(fs::read(&path).unwrap(), b"{broken");

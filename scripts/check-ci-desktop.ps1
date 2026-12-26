@@ -75,6 +75,10 @@ using System.Text;
 public static class WallpaperWindowProbe {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] public struct PowerStatus {
+        public byte ACLineStatus, BatteryFlag, BatteryLifePercent, SystemStatusFlag;
+        public uint BatteryLifeTime, BatteryFullLifeTime;
+    }
     [StructLayout(LayoutKind.Sequential)] public struct NotifyIconIdentifier {
         public uint Size; public IntPtr Window; public uint Id; public Guid Guid;
     }
@@ -101,6 +105,7 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] static extern int GetScrollPos(IntPtr hwnd, int bar);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
     delegate bool EnumChildProc(IntPtr hwnd, IntPtr data);
@@ -114,6 +119,7 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
     [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref NotifyIconIdentifier identifier, out Rect rect);
+    [DllImport("kernel32.dll")] static extern bool GetSystemPowerStatus(out PowerStatus status);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr SendText(IntPtr hwnd, uint msg, UIntPtr wParam, string text);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr ReadText(IntPtr hwnd, uint msg, UIntPtr wParam, StringBuilder text);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
@@ -169,6 +175,8 @@ public static class WallpaperWindowProbe {
     public static bool CloseControl(IntPtr hwnd) { return PostMessageW(hwnd, 0x0010, UIntPtr.Zero, IntPtr.Zero); }
     public static bool OpenFromTrayCallback(IntPtr hwnd) { return PostMessageW(hwnd, 0x8000 + 10, new UIntPtr(1), new IntPtr(0x0202)); }
     public static bool ControlVisible(IntPtr hwnd) { return IsWindowVisible(hwnd); }
+    public static bool IsMaximized(IntPtr hwnd) { return IsZoomed(hwnd); }
+    public static int ACStatus() { PowerStatus status; return GetSystemPowerStatus(out status) ? status.ACLineStatus : -1; }
     public static bool Activate(IntPtr hwnd) { return SetForegroundWindow(hwnd); }
     public static bool IsForeground(IntPtr hwnd) { return hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd; }
     public static uint ShellProcessId() {
@@ -715,6 +723,14 @@ try {
     $defaultBeforeStart = -not [WallpaperWindowProbe]::IsChecked($appWindow, 119) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $false
     Write-Output ('Fast preference before playback: enabledSaved=' + $fastBeforeStart + '; disabledSaved=' + $defaultBeforeStart + '; noPlayer=' + $noInitialPlayer)
     if (-not $fastBeforeStart -or -not $defaultBeforeStart -or -not $noInitialPlayer) { throw 'Fast rendering preference was not saved before playback.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 110) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 118)) { throw 'Could not enable pause preferences before playback.' }
+    $pausePrefs = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $pauseEnabledBeforeStart = [WallpaperWindowProbe]::IsChecked($appWindow, 110) -and [WallpaperWindowProbe]::IsChecked($appWindow, 118) -and $pausePrefs.pause_on_battery -eq $true -and $pausePrefs.pause_on_maximized -eq $true
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 110) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 118)) { throw 'Could not disable pause preferences before playback.' }
+    $pausePrefs = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $pauseDisabledBeforeStart = -not [WallpaperWindowProbe]::IsChecked($appWindow, 110) -and -not [WallpaperWindowProbe]::IsChecked($appWindow, 118) -and $pausePrefs.pause_on_battery -eq $false -and $pausePrefs.pause_on_maximized -eq $false
+    Write-Output ('Pause preferences before playback: enabledSaved=' + $pauseEnabledBeforeStart + '; disabledSaved=' + $pauseDisabledBeforeStart + '; noPlayer=' + $noInitialPlayer)
+    if (-not $pauseEnabledBeforeStart -or -not $pauseDisabledBeforeStart -or -not $noInitialPlayer) { throw 'Pause preferences were not saved before playback.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 101, $mpv) -or
         -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoFixture)) {
         throw 'Could not populate the isolated control window.'
@@ -722,6 +738,7 @@ try {
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Start button is unavailable.' }
     $pendingObserved = [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Starting wallpaper'
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Could not change the preference during playback startup.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 110) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 118)) { throw 'Could not change pause preferences during playback startup.' }
     [void][WallpaperWindowProbe]::HideControl($appWindow)
     $guiSequence = ''
     for ($i = 0; $i -lt 18; $i++) {
@@ -744,6 +761,12 @@ try {
     $initialUsesDefault = $initialHosts.Count -eq 1 -and $initialHosts[0].CommandLine -notmatch '(?:^|\s)--fast-rendering(?:\s|$)'
     Write-Output ('Fast preference during startup: pendingObserved=' + $pendingObserved + '; savedAfterReady=' + $fastAfterReady + '; existingPlayerDefault=' + $initialUsesDefault)
     if (-not $fastAfterReady -or -not $initialUsesDefault) { throw 'Playback startup overwrote the newer fast rendering preference or changed the existing player.' }
+    $pausePrefs = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $pausePrefsAfterReady = $pausePrefs.pause_on_battery -eq $true -and $pausePrefs.pause_on_maximized -eq $true
+    $initialPausePolicyKept = $initialHosts.Count -eq 1 -and $initialHosts[0].CommandLine -notmatch '(?:^|\s)--pause-on-battery(?:\s|$)' -and $initialHosts[0].CommandLine -notmatch '(?:^|\s)--pause-when-maximized(?:\s|$)'
+    Write-Output ('Pause preferences during startup: pendingObserved=' + $pendingObserved + '; savedAfterReady=' + $pausePrefsAfterReady + '; existingPlayerUnchanged=' + $initialPausePolicyKept)
+    if (-not $pausePrefsAfterReady -or -not $initialPausePolicyKept) { throw 'Playback startup overwrote newer pause preferences or changed the existing player.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 110) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 118)) { throw 'Could not restore the default pause preferences.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Could not restore the default rendering preference.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 112)) { throw 'Pause button is unavailable.' }
     Start-Sleep -Seconds 2
@@ -1305,8 +1328,102 @@ try {
     $noAutoPlayer = -not $noRestoreApp.HasExited -and $unexpectedHosts.Count -eq 0
     Write-Output ('Restore disabled check: saved=' + $restoreDisabledSaved + '; stillDisabled=' + $restoreStillDisabled + '; noPlayer=' + $noAutoPlayer + '; fastStillDisabled=' + $fastStillDisabled)
     if (-not $restoreStillDisabled -or -not $noAutoPlayer -or -not $fastStillDisabled) { throw 'Disabled restore or fast rendering preference was not retained.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($noRestoreWindow, 110) -or -not [WallpaperWindowProbe]::ClickControl($noRestoreWindow, 118)) { throw 'Could not enable pause preferences for restart.' }
+    $pausePrefs = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $pauseBeforeRestart = $pausePrefs.pause_on_battery -eq $true -and $pausePrefs.pause_on_maximized -eq $true
+    if (-not $pauseBeforeRestart) { throw 'Pause preferences were not saved for restart.' }
 } finally {
     if (-not $noRestoreApp.HasExited) { $noRestoreApp.Kill(); $noRestoreApp.WaitForExit() }
+}
+$originalLocalAppData = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = Join-Path $work 'control-settings'
+try { $pausePrefApp = Start-Process -FilePath $controlExe -ArgumentList '--background' -PassThru } finally { $env:LOCALAPPDATA = $originalLocalAppData }
+try {
+    $pausePrefWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 60 -and $pausePrefWindow -eq [IntPtr]::Zero; $i++) {
+        if ($pausePrefApp.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+        $candidate = [WallpaperWindowProbe]::ControlWindow()
+        if ($candidate -ne [IntPtr]::Zero -and [WallpaperWindowProbe]::WindowProcessId($candidate) -eq $pausePrefApp.Id) { $pausePrefWindow = $candidate }
+    }
+    if ($pausePrefWindow -eq [IntPtr]::Zero) { throw 'Control window did not reopen for the pause preference check.' }
+    [void][WallpaperWindowProbe]::HideControl($pausePrefWindow)
+    $pauseRestored = [WallpaperWindowProbe]::IsChecked($pausePrefWindow, 110) -and [WallpaperWindowProbe]::IsChecked($pausePrefWindow, 118)
+    $pauseRestartHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($pausePrefApp.Id) AND Name='video-experiment.exe'")
+    if (-not [WallpaperWindowProbe]::SetControlText($pausePrefWindow, 101, $mpv) -or -not [WallpaperWindowProbe]::SetControlText($pausePrefWindow, 102, $videoFixture) -or -not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 105)) { throw 'Could not start a wallpaper with restored pause preferences.' }
+    $policyHost = $null
+    for ($i = 0; $i -lt 60; $i++) {
+        Start-Sleep -Milliseconds 250
+        $policyHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($pausePrefApp.Id) AND Name='video-experiment.exe'")
+        if ($policyHosts.Count -eq 1) { $policyHost = $policyHosts[0]; break }
+    }
+    $policyFlagsApplied = $null -ne $policyHost -and $policyHost.CommandLine -match '(?:^|\s)--pause-on-battery(?:\s|$)' -and $policyHost.CommandLine -match '(?:^|\s)--pause-when-maximized(?:\s|$)'
+    if (-not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 110) -or -not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 118)) { throw 'Could not disable restored pause preferences.' }
+    $policyReady = $false
+    for ($i = 0; $i -lt 100; $i++) {
+        Start-Sleep -Milliseconds 250
+        $policyHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($pausePrefApp.Id) AND Name='video-experiment.exe'")
+        $policyReady = $policyHosts.Count -eq 1 -and $null -ne $policyHost -and $policyHosts[0].ProcessId -eq $policyHost.ProcessId -and [WallpaperWindowProbe]::ControlStatus($pausePrefWindow) -match 'player\(s\) running'
+        if ($policyReady) { break }
+    }
+    $pausePrefs = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $pauseDisabledSaved = $pausePrefs.pause_on_battery -eq $false -and $pausePrefs.pause_on_maximized -eq $false
+    Write-Output ('Pause preferences after restart: enabledSaved=' + $pauseBeforeRestart + '; restored=' + $pauseRestored + '; noPlayerBeforeStart=' + ($pauseRestartHosts.Count -eq 0) + '; flagsApplied=' + $policyFlagsApplied + '; samePlayerReady=' + $policyReady + '; disabledSaved=' + $pauseDisabledSaved)
+    if (-not $pauseRestored -or $pauseRestartHosts.Count -ne 0 -or -not $policyFlagsApplied -or -not $policyReady -or -not $pauseDisabledSaved) { throw 'Pause preferences were not restored, applied, or preserved during startup.' }
+    # The running host still has its original pause policy, while the controls
+    # now describe the next host. A maximized (not fullscreen) window must
+    # defer rotation until the running host's pause condition ends.
+    if (-not [WallpaperWindowProbe]::SetControlText($pausePrefWindow, 123, '5') -or -not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 122) -or -not [WallpaperWindowProbe]::IsChecked($pausePrefWindow, 122)) { throw 'Could not enable auto-change for the active pause-policy check.' }
+    $maxCover = [System.Windows.Forms.Form]::new()
+    $maxPrerequisites = $false
+    $maxKept = $false
+    $maxDeferred = $false
+    $acStatus = [WallpaperWindowProbe]::ACStatus()
+    try {
+        $maxCover.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+        $maxCover.WindowState = [System.Windows.Forms.FormWindowState]::Maximized
+        $maxCover.Opacity = 0.05
+        $maxCover.TopMost = $true
+        $maxCover.Show()
+        for ($i = 0; $i -lt 10 -and -not [WallpaperWindowProbe]::IsForeground($maxCover.Handle); $i++) {
+            $maxCover.Activate()
+            [void][WallpaperWindowProbe]::Activate($maxCover.Handle)
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 200
+        }
+        $maxProbe = (& ./target/release/fullscreen-probe.exe | Out-String).Trim()
+        $maxPrerequisites = $acStatus -eq 1 -and [WallpaperWindowProbe]::IsForeground($maxCover.Handle) -and [WallpaperWindowProbe]::IsMaximized($maxCover.Handle) -and $maxProbe -eq 'Some(false)'
+        if ($maxPrerequisites) {
+            for ($i = 0; $i -lt 16; $i++) {
+                Start-Sleep -Milliseconds 500
+                [System.Windows.Forms.Application]::DoEvents()
+                if (-not [WallpaperWindowProbe]::IsForeground($maxCover.Handle) -or -not [WallpaperWindowProbe]::IsMaximized($maxCover.Handle)) { $maxPrerequisites = $false }
+            }
+            $maxHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($pausePrefApp.Id) AND Name='video-experiment.exe'")
+            $maxKept = $maxHosts.Count -eq 1 -and $maxHosts[0].ProcessId -eq $policyHost.ProcessId
+            $maxDeferred = [WallpaperWindowProbe]::ControlStatus($pausePrefWindow) -match '^Auto-change deferred'
+        }
+    } finally {
+        $maxCover.Close()
+        $maxCover.Dispose()
+        [System.Windows.Forms.Application]::DoEvents()
+        [void][WallpaperWindowProbe]::ShowAndActivate($pausePrefWindow)
+    }
+    $changedAfterMax = $false
+    if ($maxPrerequisites) {
+        for ($i = 0; $i -lt 100; $i++) {
+            Start-Sleep -Milliseconds 250
+            $maxHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($pausePrefApp.Id) AND Name='video-experiment.exe'")
+            $changedAfterMax = $maxHosts.Count -eq 1 -and $maxHosts[0].ProcessId -ne $policyHost.ProcessId -and [WallpaperWindowProbe]::ControlStatus($pausePrefWindow) -match 'player\(s\) running'
+            if ($changedAfterMax) { break }
+        }
+    }
+    [void][WallpaperWindowProbe]::ClickControl($pausePrefWindow, 122)
+    Write-Output ('Active pause-policy auto-change check: AC=' + $acStatus + '; prerequisites=' + $maxPrerequisites + '; previousHostKept=' + $maxKept + '; deferred=' + $maxDeferred + '; changedAfterClose=' + $changedAfterMax)
+    if (-not $maxPrerequisites) { Write-Output 'INCONCLUSIVE: maximized-window or AC preconditions were unavailable for the active pause-policy check.' }
+    if ($maxPrerequisites -and (-not $maxKept -or -not $maxDeferred -or -not $changedAfterMax)) { throw 'Auto-change did not respect the running player pause policy.' }
+} finally {
+    if (-not $pausePrefApp.HasExited) { $pausePrefApp.Kill(); $pausePrefApp.WaitForExit() }
 }
 # Exercise close behavior in a fresh process even when the shell cannot report an icon rectangle.
 $originalLocalAppData = $env:LOCALAPPDATA
@@ -1366,6 +1483,12 @@ try {
     $originalKept = [System.IO.File]::ReadAllText($corruptPath) -eq '{broken'
     Write-Output ('Fast preference unreadable-settings check: choiceReverted=' + $choiceReverted + '; errorReported=' + $errorReported + '; originalKept=' + $originalKept)
     if (-not $choiceReverted -or -not $errorReported -or -not $originalKept) { throw 'A failed preference save did not preserve the previous choice and settings.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($corruptWindow, 110) -or -not [WallpaperWindowProbe]::ClickControl($corruptWindow, 118)) { throw 'Could not test pause preferences with unreadable settings.' }
+    $pauseChoicesReverted = -not [WallpaperWindowProbe]::IsChecked($corruptWindow, 110) -and -not [WallpaperWindowProbe]::IsChecked($corruptWindow, 118)
+    $pauseErrorReported = [WallpaperWindowProbe]::ControlStatus($corruptWindow) -match '^Settings are unavailable'
+    $pauseOriginalKept = [System.IO.File]::ReadAllText($corruptPath) -eq '{broken'
+    Write-Output ('Pause preferences unreadable-settings check: choicesReverted=' + $pauseChoicesReverted + '; errorReported=' + $pauseErrorReported + '; originalKept=' + $pauseOriginalKept)
+    if (-not $pauseChoicesReverted -or -not $pauseErrorReported -or -not $pauseOriginalKept) { throw 'Unreadable settings were changed by pause preferences.' }
 } finally {
     if (-not $corruptApp.HasExited) { $corruptApp.Kill(); $corruptApp.WaitForExit() }
 }

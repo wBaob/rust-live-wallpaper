@@ -27,10 +27,14 @@ impl<T> Default for Sessions<T> {
     }
 }
 impl<T> Sessions<T> {
-    pub fn contains(&self, target: &Target) -> bool {
+    pub fn get(&self, target: &Target) -> Option<&T> {
         self.entries
             .iter()
-            .any(|(existing, _)| existing.same(target))
+            .find(|(existing, _)| existing.same(target))
+            .map(|(_, value)| value)
+    }
+    pub fn contains(&self, target: &Target) -> bool {
+        self.get(target).is_some()
     }
     pub fn has_conflict(&self, target: &Target) -> bool {
         self.entries
@@ -83,6 +87,8 @@ mod tests {
         s.insert(Target::Monitor("DISPLAY1".into()), 1);
         s.insert(Target::Monitor("DISPLAY2".into()), 2);
         assert!(s.contains(&Target::Monitor("display1".into())));
+        assert_eq!(s.get(&Target::Monitor("display1".into())), Some(&1));
+        assert_eq!(s.get(&Target::Desktop), None);
         assert!(!s.contains(&Target::Desktop));
         assert!(s.has_conflict(&Target::Desktop));
         assert!(!s.has_conflict(&Target::Monitor("DISPLAY3".into())));

@@ -5,6 +5,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PausePolicy {
+    pub battery: bool,
+    pub maximized: bool,
+}
+impl PausePolicy {
+    /// A change must respect both the playing and the next player's pause rules.
+    pub fn either(self, other: Self) -> Self {
+        Self {
+            battery: self.battery || other.battery,
+            maximized: self.maximized || other.maximized,
+        }
+    }
+}
+
 /// Continue after the last attempted file without restarting the active wallpaper.
 pub fn next_candidate(
     library: &[PathBuf],
@@ -105,5 +120,29 @@ mod tests {
         ));
         assert!(!field_follows_playback(None, Some(playing)));
         assert!(!field_follows_playback(Some(playing), None));
+    }
+
+    #[test]
+    fn combines_pause_rules_for_playing_and_replacement_wallpapers() {
+        for old_battery in [false, true] {
+            for new_battery in [false, true] {
+                for old_maximized in [false, true] {
+                    for new_maximized in [false, true] {
+                        let old = PausePolicy {
+                            battery: old_battery,
+                            maximized: old_maximized,
+                        };
+                        let new = PausePolicy {
+                            battery: new_battery,
+                            maximized: new_maximized,
+                        };
+                        let both = old.either(new);
+                        assert_eq!(both.battery, old_battery || new_battery);
+                        assert_eq!(both.maximized, old_maximized || new_maximized);
+                        assert_eq!(both, new.either(old));
+                    }
+                }
+            }
+        }
     }
 }
