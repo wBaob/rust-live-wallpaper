@@ -76,7 +76,7 @@ The host reports mpv playback failures when they arrive as an `end-file` error e
 
 ## Replacing a running wallpaper
 
-The control window keeps existing sessions and saved assignments while a replacement starts. It switches after the host reports that mpv selected a video track and created an embedded child window, or stops waiting after 20 seconds. These signals do not prove that frames are visible. A failed start leaves the previous sessions and settings in place. Stop selected and Stop all cancel pending starts as well. The transition has not yet been verified in the desktop UI.
+The control window keeps existing sessions and saved assignments while a replacement starts. It switches after the host reports that mpv selected a video track and created an embedded child window, or stops waiting after 20 seconds. These signals do not prove that frames are visible. A failed start leaves the previous sessions and settings in place. Stop selected and Stop all cancel pending starts as well. On isolated GitHub-hosted Windows and Windows Server 2022 runners, a test using the Start button replaced one synthetic GIF with another. After a subsequent attempt to start an invalid file, the previous player and saved assignment remained and alternating frames were observed. This does not verify all media, desktop configurations, or physical hardware.
 
 ## Video scaling
 
