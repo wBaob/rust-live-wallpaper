@@ -470,6 +470,9 @@ try {
     [System.Windows.Forms.Application]::DoEvents()
 }
 Start-Sleep -Milliseconds 500
+$calibrationTerminal = [WallpaperWindowProbe]::HideTerminalAt(200, 125)
+Write-Output ('Temporarily hid terminal for window calibration: ' + ($calibrationTerminal -ne [IntPtr]::Zero))
+try {
 $control = [System.Windows.Forms.Form]::new()
 $controlPlayer = $null
 try {
@@ -577,6 +580,10 @@ try {
             $profileStart = $null
             $profileEnd = $null
             $profileSequence = ''
+            $peakMagenta = 0
+            $peakGreen = 0
+            $profileCenter = ''
+            $profilePoint = ''
             for ($i = 0; $i -lt 10; $i++) {
                 [System.Windows.Forms.Application]::DoEvents()
                 Start-Sleep -Milliseconds 700
@@ -586,6 +593,9 @@ try {
                     if ($i -eq 2) { $profileStart = $sample } else { $profileEnd = $sample }
                 }
                 $colors = Get-SampledColors
+                $peakMagenta = [Math]::Max($peakMagenta, $colors.Magenta)
+                $peakGreen = [Math]::Max($peakGreen, $colors.Green)
+                if ($i -eq 5) { $profileCenter = $colors.Center; $profilePoint = [WallpaperWindowProbe]::PointChain(200, 125) }
                 $frame = if ($colors.Magenta -gt 100 -and $colors.Green -lt 100) { 'M' }
                     elseif ($colors.Green -gt 100 -and $colors.Magenta -lt 100) { 'G' }
                     else { '' }
@@ -594,7 +604,8 @@ try {
             if ($null -ne $profileStart -and $null -ne $profileEnd) {
                 $seconds = ($profileEnd.Time - $profileStart.Time).TotalSeconds
                 $cpu = 100 * ($profileEnd.Cpu - $profileStart.Cpu) / $seconds
-                Write-Output ('Desktop-size MP4 profile sample: input={0}; mode={1}; duration={2:F2}s; mpvCPU={3:F2}% of one core; sequence={4}; width={5}; height={6}' -f $sampleVideo.Name, $variant.Name, $seconds, $cpu, $profileSequence, $profileWindow.ClientSize.Width, $profileWindow.ClientSize.Height)
+                Write-Output ('Desktop-size MP4 profile sample: input={0}; mode={1}; duration={2:F2}s; mpvCPU={3:F2}% of one core; sequence={4}; width={5}; height={6}; peakMagenta={7}; peakGreen={8}; center={9}; point={10}' -f $sampleVideo.Name, $variant.Name, $seconds, $cpu, $profileSequence, $profileWindow.ClientSize.Width, $profileWindow.ClientSize.Height, $peakMagenta, $peakGreen, $profileCenter, $profilePoint)
+                if ($profileSequence -notmatch 'MGM|GMG') { Write-Output ('INCONCLUSIVE: changing colors were not established for ' + $sampleVideo.Name + ' ' + $variant.Name) }
             } else {
                 Write-Output ('INCONCLUSIVE: desktop-size MP4 profile sample unavailable for ' + $variant.Name)
             }
@@ -608,6 +619,9 @@ try {
     $profileWindow.Close()
     $profileWindow.Dispose()
     [System.Windows.Forms.Application]::DoEvents()
+}
+} finally {
+    [WallpaperWindowProbe]::RestoreTerminal($calibrationTerminal)
 }
 Start-Sleep -Milliseconds 500
 $terminal = [WallpaperWindowProbe]::HideTerminalAt(200, 125)
