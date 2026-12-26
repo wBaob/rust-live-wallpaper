@@ -65,3 +65,17 @@ clip, so those CPU figures do not establish visible playback. The clips contain
 solid-color frames and are much simpler to decode than typical video; frame
 pacing and image quality were not assessed. These measurements alone do not
 justify changing the default for physical hardware.
+
+In a [repeat run](https://github.com/wBaob/rust-live-wallpaper/actions/runs/51925726594),
+the test temporarily hid the runner terminal during window calibration and
+observed alternating colors for both clips on both runners. For the 1080p
+clip, the approximate five-second CPU samples were:
+
+| Runner | Default | Bilinear scaling only | Fast profile |
+| --- | ---: | ---: | ---: |
+| Windows Server 2022 | 388.71% | 233.75% | 24.43% |
+| Windows latest | 374.84% | 178.33% | 19.34% |
+
+The capture establishes changing colors, not the achieved frame rate. The
+same limitations concerning synthetic content, virtual graphics, image
+quality, and uncontrolled load apply.
