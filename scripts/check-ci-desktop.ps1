@@ -1341,6 +1341,34 @@ try {
 } finally {
     if (-not $trayApp.HasExited) { $trayApp.Kill(); $trayApp.WaitForExit() }
 }
+# Corrupt only an isolated test settings file after startup, so the checkbox
+# exercises a failed read while preserving the user's previous choice.
+$corruptRoot = Join-Path $work 'corrupt-settings'
+$corruptFolder = Join-Path $corruptRoot 'RustLiveWallpaper'
+[System.IO.Directory]::CreateDirectory($corruptFolder) | Out-Null
+$corruptPath = Join-Path $corruptFolder 'settings.json'
+$originalLocalAppData = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = $corruptRoot
+try { $corruptApp = Start-Process -FilePath $controlExe -PassThru } finally { $env:LOCALAPPDATA = $originalLocalAppData }
+try {
+    $corruptWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $corruptWindow -eq [IntPtr]::Zero; $i++) {
+        if ($corruptApp.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+        $candidate = [WallpaperWindowProbe]::ControlWindow()
+        if ($candidate -ne [IntPtr]::Zero -and [WallpaperWindowProbe]::WindowProcessId($candidate) -eq $corruptApp.Id) { $corruptWindow = $candidate }
+    }
+    if ($corruptWindow -eq [IntPtr]::Zero -or [WallpaperWindowProbe]::IsChecked($corruptWindow, 119)) { throw 'Could not prepare the unreadable-settings check.' }
+    [System.IO.File]::WriteAllText($corruptPath, '{broken', [System.Text.UTF8Encoding]::new($false))
+    if (-not [WallpaperWindowProbe]::ClickControl($corruptWindow, 119)) { throw 'Could not change the rendering preference.' }
+    $choiceReverted = -not [WallpaperWindowProbe]::IsChecked($corruptWindow, 119)
+    $errorReported = [WallpaperWindowProbe]::ControlStatus($corruptWindow) -match '^Could not update settings:'
+    $originalKept = [System.IO.File]::ReadAllText($corruptPath) -eq '{broken'
+    Write-Output ('Fast preference unreadable-settings check: choiceReverted=' + $choiceReverted + '; errorReported=' + $errorReported + '; originalKept=' + $originalKept)
+    if (-not $choiceReverted -or -not $errorReported -or -not $originalKept) { throw 'A failed preference save did not preserve the previous choice and settings.' }
+} finally {
+    if (-not $corruptApp.HasExited) { $corruptApp.Kill(); $corruptApp.WaitForExit() }
+}
 $hostExe = (Resolve-Path -LiteralPath './target/release/video-experiment.exe').Path
 $arguments = @('"' + $mpv + '"', '"' + $fixture + '"', '--seconds', '18', '--notify-ready', '--fit', 'fill', '--prepare-raised-desktop')
 $process = Start-Process -FilePath $hostExe -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
