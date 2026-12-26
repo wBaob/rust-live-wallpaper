@@ -145,4 +145,51 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn current_player_pause_is_not_lost_when_next_player_disables_it() {
+        use crate::fullscreen::{pause_for, Foreground, Rectangle};
+        use crate::power::{battery_pause, PowerSource};
+        let monitor = Rectangle {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let work_area = Rectangle {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let foreground = Foreground::Window {
+            bounds: work_area,
+            monitor,
+            maximized: true,
+        };
+        let playing = PausePolicy {
+            battery: true,
+            maximized: true,
+        };
+        let next = PausePolicy::default();
+        let effective = playing.either(next);
+        assert_eq!(pause_for(foreground, None, next.maximized), Some(false));
+        assert_eq!(pause_for(foreground, None, effective.maximized), Some(true));
+        assert_eq!(
+            if effective.battery {
+                battery_pause(PowerSource::Battery)
+            } else {
+                Some(false)
+            },
+            Some(true)
+        );
+        assert_eq!(
+            if effective.battery {
+                battery_pause(PowerSource::Unknown)
+            } else {
+                Some(false)
+            },
+            None
+        );
+    }
 }
