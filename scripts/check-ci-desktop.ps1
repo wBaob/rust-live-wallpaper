@@ -551,6 +551,61 @@ try {
     $control.Dispose()
     [System.Windows.Forms.Application]::DoEvents()
 }
+# Compare individual rendering choices at desktop-sized output. This is an
+# ordinary window, so it measures mpv rendering without the wallpaper host.
+$profileWindow = [System.Windows.Forms.Form]::new()
+$profilePlayer = $null
+try {
+    $profileWindow.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+    $profileWindow.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+    $profileWindow.Bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $profileWindow.TopMost = $true
+    $profileWindow.Show()
+    [System.Windows.Forms.Application]::DoEvents()
+    $profileWid = $profileWindow.Handle.ToInt64()
+    $variants = @(
+        @{ Name='default'; Options=@() },
+        @{ Name='bilinear'; Options=@('--scale=bilinear', '--dscale=bilinear') },
+        @{ Name='fast'; Options=@('--profile=fast') }
+    )
+    foreach ($variant in $variants) {
+        $profileArgs = @('--no-config', '--no-osc', '--no-input-default-bindings', '--no-input-terminal', '--audio=no', '--stop-screensaver=no', '--keepaspect-window=no', '--loop-file=inf', '--hwdec=auto-safe', '--force-window=yes', '--really-quiet', "--wid=$profileWid") + $variant.Options + @('--', ('"' + $videoFixture + '"'))
+        $profilePlayer = Start-Process -FilePath $mpv -ArgumentList $profileArgs -WindowStyle Hidden -PassThru
+        try {
+            $profileStart = $null
+            $profileEnd = $null
+            $profileSequence = ''
+            for ($i = 0; $i -lt 10; $i++) {
+                [System.Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 700
+                if ($profilePlayer.HasExited) { break }
+                if ($i -eq 2 -or $i -eq 9) {
+                    $sample = @{ Time=[DateTime]::UtcNow; Cpu=(Get-Process -Id $profilePlayer.Id -ErrorAction Stop).CPU }
+                    if ($i -eq 2) { $profileStart = $sample } else { $profileEnd = $sample }
+                }
+                $colors = Get-SampledColors
+                $frame = if ($colors.Magenta -gt 100 -and $colors.Green -lt 100) { 'M' }
+                    elseif ($colors.Green -gt 100 -and $colors.Magenta -lt 100) { 'G' }
+                    else { '' }
+                if ($frame -and ($profileSequence.Length -eq 0 -or $profileSequence[$profileSequence.Length - 1] -ne $frame[0])) { $profileSequence += $frame }
+            }
+            if ($null -ne $profileStart -and $null -ne $profileEnd) {
+                $seconds = ($profileEnd.Time - $profileStart.Time).TotalSeconds
+                $cpu = 100 * ($profileEnd.Cpu - $profileStart.Cpu) / $seconds
+                Write-Output ('Desktop-size MP4 profile sample: mode={0}; duration={1:F2}s; mpvCPU={2:F2}% of one core; sequence={3}; width={4}; height={5}' -f $variant.Name, $seconds, $cpu, $profileSequence, $profileWindow.ClientSize.Width, $profileWindow.ClientSize.Height)
+            } else {
+                Write-Output ('INCONCLUSIVE: desktop-size MP4 profile sample unavailable for ' + $variant.Name)
+            }
+        } finally {
+            if (-not $profilePlayer.HasExited) { $profilePlayer.Kill(); $profilePlayer.WaitForExit() }
+        }
+    }
+} finally {
+    if ($null -ne $profilePlayer -and -not $profilePlayer.HasExited) { $profilePlayer.Kill(); $profilePlayer.WaitForExit() }
+    $profileWindow.Close()
+    $profileWindow.Dispose()
+    [System.Windows.Forms.Application]::DoEvents()
+}
 Start-Sleep -Milliseconds 500
 $terminal = [WallpaperWindowProbe]::HideTerminalAt(200, 125)
 Write-Output ('Temporarily hid isolated runner terminal: ' + ($terminal -ne [IntPtr]::Zero))
