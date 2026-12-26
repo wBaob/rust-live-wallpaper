@@ -869,6 +869,10 @@ try {
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 123, '5') -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 122)) { throw 'Auto-change controls are unavailable.' }
     $rotationEnabled = [WallpaperWindowProbe]::IsChecked($appWindow, 122)
+    if ([WallpaperWindowProbe]::IsChecked($appWindow, 119) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Could not enable fast rendering during auto-change.' }
+    $fastDuringRotationSaved = [WallpaperWindowProbe]::IsChecked($appWindow, 119) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $true
+    $unchangedBeforeRotation = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    $initialProfileKept = $unchangedBeforeRotation.Count -eq 1 -and $unchangedBeforeRotation[0].ProcessId -eq $stableHostPid -and $unchangedBeforeRotation[0].CommandLine -notmatch '(?:^|\s)--fast-rendering(?:\s|$)'
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $missingFixture)) { throw 'Could not edit the test selection.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 112)) { throw 'Pause button is unavailable.' }
     Start-Sleep -Seconds 7
@@ -917,6 +921,15 @@ try {
         if ($rotationApplied -and $rotationSaved) { break }
     }
     $editedKept = [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $missingFixture
+    $rotationFast = $rotationApplied -and $autoHosts[0].CommandLine -match '(?:^|\s)--fast-rendering(?:\s|$)'
+    $rotationPlayers = if ($rotationApplied) { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($autoHosts[0].ProcessId) AND Name='mpv.exe'") } else { @() }
+    $rotationPlayerFast = $rotationPlayers.Count -eq 1 -and $rotationPlayers[0].CommandLine -match '(?:^|\s)--profile=fast(?:\s|$)'
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Could not disable fast rendering during auto-change.' }
+    $afterFastToggle = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    $fastPlayerKept = $rotationApplied -and $afterFastToggle.Count -eq 1 -and $afterFastToggle[0].ProcessId -eq $autoHosts[0].ProcessId -and $afterFastToggle[0].CommandLine -match '(?:^|\s)--fast-rendering(?:\s|$)'
+    $fastDisabledSaved = -not [WallpaperWindowProbe]::IsChecked($appWindow, 119) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $false
+    Write-Output ('Auto-change rendering preference check: enabledSaved=' + $fastDuringRotationSaved + '; initialPlayerKept=' + $initialProfileKept + '; nextHostFast=' + $rotationFast + '; nextPlayerFast=' + $rotationPlayerFast + '; disabledSaved=' + $fastDisabledSaved + '; fastPlayerKept=' + $fastPlayerKept)
+    if (-not $fastDuringRotationSaved -or -not $initialProfileKept -or -not $rotationFast -or -not $rotationPlayerFast -or -not $fastDisabledSaved -or -not $fastPlayerKept) { throw 'Fast rendering preference did not apply to the next automatic replacement.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 122)) { throw 'Could not disable auto-change.' }
     $disabled = -not [WallpaperWindowProbe]::IsChecked($appWindow, 122)
     $rotatedHostPid = if ($rotationApplied) { $autoHosts[0].ProcessId } else { 0 }
@@ -947,6 +960,7 @@ try {
         if ($followedFirst) { break }
     }
     $validHostPid = if ($followedFirst) { $rotationHosts[0].ProcessId } else { 0 }
+    $followedDefaultProfile = $followedFirst -and $rotationHosts[0].CommandLine -notmatch '(?:^|\s)--fast-rendering(?:\s|$)'
     $failedFieldKept = $false
     for ($i = 0; $i -lt 100 -and $followedFirst; $i++) {
         Start-Sleep -Milliseconds 250
@@ -962,8 +976,8 @@ try {
         if ($followedRecovery) { break }
     }
     [void][WallpaperWindowProbe]::ClickControl($appWindow, 122)
-    Write-Output ('Auto-change recovery check: firstFieldUpdated=' + $followedFirst + '; failedFieldKept=' + $failedFieldKept + '; nextFieldUpdated=' + $followedRecovery)
-    if (-not $followedFirst -or -not $failedFieldKept -or -not $followedRecovery) { throw 'Auto-change did not preserve selection across a failed replacement.' }
+    Write-Output ('Auto-change recovery check: firstFieldUpdated=' + $followedFirst + '; firstUsesDefault=' + $followedDefaultProfile + '; failedFieldKept=' + $failedFieldKept + '; nextFieldUpdated=' + $followedRecovery)
+    if (-not $followedFirst -or -not $followedDefaultProfile -or -not $failedFieldKept -or -not $followedRecovery) { throw 'Auto-change did not preserve selection or rendering preference across a failed replacement.' }
     # Leave only the playing file and the invalid candidate; the playing host must not restart.
     if (-not [WallpaperWindowProbe]::SelectLibraryItem($appWindow, 2) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 117) -or
         -not [WallpaperWindowProbe]::SelectLibraryItem($appWindow, 1) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 117)) {

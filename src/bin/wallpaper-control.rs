@@ -1147,6 +1147,9 @@ mod ui {
         match settings::set_fast_rendering(&path, enabled) {
             Ok(()) => {
                 state.fast_rendering_enabled = enabled;
+                if let Some(rotation) = state.rotation.as_mut() {
+                    rotation.options.fast_rendering = enabled;
+                }
                 if state
                     .settings_warning
                     .as_deref()
