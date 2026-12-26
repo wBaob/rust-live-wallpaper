@@ -1,6 +1,7 @@
 //! Session-only wallpaper rotation timing.
 use crate::settings;
 use std::{
+    hash::{BuildHasher, RandomState},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -9,6 +10,23 @@ use std::{
 pub struct PausePolicy {
     pub battery: bool,
     pub maximized: bool,
+}
+
+/// Use one randomized order for the session, while retaining original library indices.
+pub fn next_shuffled_candidate(
+    library: &[PathBuf],
+    last_attempt: &Path,
+    playing: Option<&Path>,
+    order: &RandomState,
+    available: impl FnMut(&Path) -> bool,
+) -> Option<usize> {
+    let mut indices: Vec<usize> = (0..library.len()).collect();
+    indices.sort_unstable_by_key(|&index| (order.hash_one(&library[index]), index));
+    let ordered: Vec<PathBuf> = indices
+        .iter()
+        .map(|&index| library[index].clone())
+        .collect();
+    next_candidate(&ordered, last_attempt, playing, available).map(|index| indices[index])
 }
 impl PausePolicy {
     /// A change must respect both the playing and the next player's pause rules.
@@ -103,6 +121,40 @@ mod tests {
         );
         assert_eq!(
             next_candidate(&files, &files[1], Some(&files[0]), |p| p != files[2]),
+            None
+        );
+    }
+
+    #[test]
+    fn shuffled_order_is_stable_and_skips_playing_and_unavailable_entries() {
+        let files = [r"C:\A.gif", r"C:\B.gif", r"C:\C.gif", r"C:\D.gif"].map(PathBuf::from);
+        let order = RandomState::new();
+        let mut cursor = files[0].clone();
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let index =
+                next_shuffled_candidate(&files, &cursor, Some(&cursor), &order, |_| true).unwrap();
+            assert_ne!(index, 0);
+            assert!(!seen.contains(&index));
+            seen.push(index);
+            cursor = files[index].clone();
+        }
+        assert_eq!(
+            next_shuffled_candidate(&files, &cursor, Some(&cursor), &order, |_| true),
+            Some(0)
+        );
+        let first = next_shuffled_candidate(&files, &files[0], Some(&files[0]), &order, |_| true);
+        assert_eq!(
+            first,
+            next_shuffled_candidate(&files, &files[0], Some(&files[0]), &order, |_| true)
+        );
+        assert_eq!(
+            next_shuffled_candidate(&files, &files[0], Some(&files[0]), &order, |p| p
+                == files[2]),
+            Some(2)
+        );
+        assert_eq!(
+            next_shuffled_candidate(&files, &files[0], Some(&files[0]), &order, |_| false),
             None
         );
     }

@@ -200,6 +200,9 @@ public static class WallpaperWindowProbe {
         IntPtr item = GetDlgItem(hwnd, id); if (item == IntPtr.Zero) return false;
         SendMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero); return true;
     }
+    public static bool ControlEnabled(IntPtr hwnd, int id) {
+        IntPtr item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && IsWindowEnabled(item);
+    }
     public static bool PostControlClick(IntPtr hwnd, int id) {
         IntPtr item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && PostMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero);
     }
@@ -1084,6 +1087,48 @@ try {
     [void][WallpaperWindowProbe]::ClickControl($appWindow, 122)
     Write-Output ('Auto-change recovery check: firstFieldUpdated=' + $followedFirst + '; firstUsesDefault=' + $followedDefaultProfile + '; failedFieldKept=' + $failedFieldKept + '; nextFieldUpdated=' + $followedRecovery)
     if (-not $followedFirst -or -not $followedDefaultProfile -or -not $failedFieldKept -or -not $followedRecovery) { throw 'Auto-change did not preserve selection or rendering preference across a failed replacement.' }
+    # Add a third valid candidate; the shuffle order is session-specific and can
+    # place the invalid candidate anywhere, so allow it to fail between changes.
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $importFirst) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 116) -or
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or
+        [WallpaperWindowProbe]::IsChecked($appWindow, 125) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 125) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 122)) { throw 'Could not enable shuffled auto-change.' }
+    $shuffleEnabled = [WallpaperWindowProbe]::IsChecked($appWindow, 122) -and [WallpaperWindowProbe]::IsChecked($appWindow, 125)
+    $shuffleLocked = -not [WallpaperWindowProbe]::ControlEnabled($appWindow, 125)
+    $shuffleSeen = [System.Collections.Generic.List[string]]::new()
+    $lastShufflePid = $rotationHosts[0].ProcessId
+    for ($i = 0; $i -lt 200 -and $shuffleSeen.Count -lt 2; $i++) {
+        Start-Sleep -Milliseconds 250
+        $shuffleHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        if ($shuffleHosts.Count -ne 1 -or $shuffleHosts[0].ProcessId -eq $lastShufflePid) { continue }
+        $shuffleSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        $shuffleMedia = [string]::new([char[]]$shuffleSettings.media)
+        if (($shuffleMedia -eq $secondFixture -or $shuffleMedia -eq $importFirst -or $shuffleMedia -eq $fixture) -and $shuffleHosts[0].CommandLine.Contains($shuffleMedia)) {
+            $shuffleSeen.Add($shuffleMedia)
+            $lastShufflePid = $shuffleHosts[0].ProcessId
+        }
+    }
+    [void][WallpaperWindowProbe]::ClickControl($appWindow, 122)
+    $shuffleUnlocked = [WallpaperWindowProbe]::ControlEnabled($appWindow, 125)
+    $shuffleUnique = $shuffleSeen.Count -eq 2 -and $shuffleSeen[0] -ne $shuffleSeen[1] -and $shuffleSeen -notcontains $fixture -and $shuffleSeen -contains $secondFixture -and $shuffleSeen -contains $importFirst
+    Write-Output ('Shuffle UI check: enabled=' + $shuffleEnabled + '; locked=' + $shuffleLocked + '; uniqueChanges=' + $shuffleUnique + '; unlocked=' + $shuffleUnlocked)
+    if (-not $shuffleEnabled -or -not $shuffleLocked -or -not $shuffleUnique -or -not $shuffleUnlocked) { throw 'Shuffled auto-change did not visit each other valid wallpaper.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 125) -or
+        -not [WallpaperWindowProbe]::SelectLibraryItem($appWindow, 4) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 117) -or
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Could not restore the rotation test setup.' }
+    $shuffleRestored = $false
+    for ($i = 0; $i -lt 60; $i++) {
+        Start-Sleep -Milliseconds 500
+        $rotationHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $restoredSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        $shuffleRestored = $rotationHosts.Count -eq 1 -and $rotationHosts[0].CommandLine.Contains($fixture) -and [string]::new([char[]]$restoredSettings.media) -eq $fixture
+        if ($shuffleRestored) { break }
+    }
+    if (-not $shuffleRestored) { throw 'Could not restore the wallpaper after the shuffle check.' }
     # Leave only the playing file and the invalid candidate; the playing host must not restart.
     if (-not [WallpaperWindowProbe]::SelectLibraryItem($appWindow, 2) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 117) -or
         -not [WallpaperWindowProbe]::SelectLibraryItem($appWindow, 1) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 117)) {

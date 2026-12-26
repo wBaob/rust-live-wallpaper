@@ -141,6 +141,7 @@ mod ui {
     const ROTATE: usize = 122;
     const ROTATE_SECONDS: usize = 123;
     const IMPORT_FOLDER: usize = 124;
+    const SHUFFLE_ROTATION: usize = 125;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -192,6 +193,7 @@ mod ui {
         fit: Fit,
         options: PlaybackOptions,
         cursor: PathBuf,
+        shuffle_order: Option<std::hash::RandomState>,
         schedule: rotation::Schedule,
         session: session_lock::SessionMonitor,
     }
@@ -246,6 +248,7 @@ mod ui {
         folder_scan: Option<Receiver<Result<Vec<PathBuf>, String>>>,
         rotate_checkbox: HWND,
         rotate_seconds: HWND,
+        shuffle_rotation: HWND,
         rotation: Option<Rotation>,
         manually_paused: bool,
         choices: Vec<monitor_choice::Choice>,
@@ -718,6 +721,7 @@ mod ui {
         unsafe {
             SendMessageW(state.rotate_checkbox, BM_SETCHECK, 0, 0);
             EnableWindow(state.rotate_seconds, 1);
+            EnableWindow(state.shuffle_rotation, 1);
         }
     }
     fn enable_rotation(state: &mut State, now: Instant) -> Result<(), String> {
@@ -761,11 +765,15 @@ mod ui {
             fit: assignment.fit,
             options,
             cursor,
+            shuffle_order: (unsafe { SendMessageW(state.shuffle_rotation, BM_GETCHECK, 0, 0) }
+                == BST_CHECKED as isize)
+                .then(std::hash::RandomState::new),
             schedule: rotation::Schedule::new(interval, now),
             session,
         });
         unsafe {
             EnableWindow(state.rotate_seconds, 0);
+            EnableWindow(state.shuffle_rotation, 0);
         }
         Ok(())
     }
@@ -834,9 +842,19 @@ mod ui {
                     .iter()
                     .find(|assignment| settings::same_target(&assignment.monitor, &monitor))
                     .map(|assignment| assignment.media.as_path());
-                rotation::next_candidate(&state.library, &rotation.cursor, playing, |path| {
-                    path.is_file()
-                })
+                if let Some(order) = rotation.shuffle_order.as_ref() {
+                    rotation::next_shuffled_candidate(
+                        &state.library,
+                        &rotation.cursor,
+                        playing,
+                        order,
+                        |path| path.is_file(),
+                    )
+                } else {
+                    rotation::next_candidate(&state.library, &rotation.cursor, playing, |path| {
+                        path.is_file()
+                    })
+                }
             } {
                 let next = state.library[index].clone();
                 rotation.cursor = next.clone();
@@ -1821,13 +1839,24 @@ mod ui {
                     26,
                     ROTATE_SECONDS,
                 );
+                let shuffle_rotation = control(
+                    hwnd,
+                    "BUTTON",
+                    "Shuffle auto-change order (this session)",
+                    WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                    18,
+                    615,
+                    430,
+                    24,
+                    SHUFFLE_ROTATION,
+                );
                 let status = control(
                     hwnd,
                     "STATIC",
                     "Choose mpv and a wallpaper file to begin.",
                     0,
                     18,
-                    615,
+                    650,
                     540,
                     50,
                     0,
@@ -1839,6 +1868,7 @@ mod ui {
                     || volume.is_null()
                     || rotate_checkbox.is_null()
                     || rotate_seconds.is_null()
+                    || shuffle_rotation.is_null()
                     || fit.is_null()
                     || pause_button.is_null()
                     || restore_checkbox.is_null()
@@ -2045,6 +2075,7 @@ mod ui {
                         folder_scan: None,
                         rotate_checkbox,
                         rotate_seconds,
+                        shuffle_rotation,
                         rotation: None,
                         manually_paused: false,
                         choices,

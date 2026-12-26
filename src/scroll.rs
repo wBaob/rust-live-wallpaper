@@ -1,6 +1,6 @@
 //! Scroll positions for a control window whose content can exceed its viewport.
 pub const CONTENT_WIDTH: i32 = 570;
-pub const CONTENT_HEIGHT: i32 = 675;
+pub const CONTENT_HEIGHT: i32 = 710;
 
 pub fn clamp(position: i32, content: i32, page: i32) -> i32 {
     position.clamp(0, content.saturating_sub(page.max(0)).max(0))
