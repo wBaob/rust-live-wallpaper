@@ -843,13 +843,23 @@ try {
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not start the preview.' }
     $previewWindow = [IntPtr]::Zero
     $previewProcess = $null
+    $previewStarted = $false
+    $previewVisible = $false
+    $previewMuted = $false
+    $previewButtonText = ''
     for ($i = 0; $i -lt 80; $i++) {
         Start-Sleep -Milliseconds 250
         $previewWindow = [WallpaperWindowProbe]::PreviewWindow()
         $previewChildren = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'")
-        if ($previewWindow -ne [IntPtr]::Zero -and $previewChildren.Count -eq 1 -and [WallpaperWindowProbe]::WindowProcessId($previewWindow) -eq $previewChildren[0].ProcessId) { $previewProcess = $previewChildren[0]; break }
+        if ($previewWindow -ne [IntPtr]::Zero -and $previewChildren.Count -eq 1 -and [WallpaperWindowProbe]::WindowProcessId($previewWindow) -eq $previewChildren[0].ProcessId) {
+            $previewProcess = $previewChildren[0]
+            $previewVisible = [WallpaperWindowProbe]::ControlVisible($previewWindow)
+            $previewMuted = $previewProcess.CommandLine -match '(?:^|\s)--audio=no(?:\s|$)'
+            $previewButtonText = [WallpaperWindowProbe]::ControlText($appWindow, 128)
+            $previewStarted = $previewVisible -and $previewMuted -and $previewButtonText -eq 'Close preview'
+            if ($previewStarted) { break }
+        }
     }
-    $previewStarted = $null -ne $previewProcess -and [WallpaperWindowProbe]::ControlVisible($previewWindow) -and $previewProcess.CommandLine -match '(?:^|\s)--audio=no(?:\s|$)' -and [WallpaperWindowProbe]::ControlText($appWindow, 128) -eq 'Close preview'
     $previewNoWallpaper = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'").Count -eq 0
     $previewSequence = ''
     $previewForeground = $false
@@ -881,7 +891,7 @@ try {
         if ($previewStopped) { break }
     }
     $settingsAfterPreview = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
-    Write-Output ('Preview UI check: missingRejected=' + $previewMissingRejected + '; started=' + $previewStarted + '; noWallpaper=' + $previewNoWallpaper + '; foreground=' + $previewForeground + '; sequence=' + $previewSequence + '; stopped=' + $previewStopped + '; settingsUnchanged=' + ($settingsBeforePreview -eq $settingsAfterPreview))
+    Write-Output ('Preview UI check: missingRejected=' + $previewMissingRejected + '; started=' + $previewStarted + '; visible=' + $previewVisible + '; muted=' + $previewMuted + '; button=' + $previewButtonText + '; noWallpaper=' + $previewNoWallpaper + '; foreground=' + $previewForeground + '; sequence=' + $previewSequence + '; stopped=' + $previewStopped + '; settingsUnchanged=' + ($settingsBeforePreview -eq $settingsAfterPreview))
     if (-not $previewForeground) { Write-Output 'INCONCLUSIVE: preview foreground was unavailable for visual sampling.' }
     if (-not $previewStarted -or -not $previewNoWallpaper -or -not $previewStopped -or $settingsBeforePreview -ne $settingsAfterPreview -or ($canAssertVisual -and $previewForeground -and $previewSequence -notmatch 'MGM|GMG')) { throw 'Preview did not start, animate, stop, or preserve settings.' }
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not restart preview for the window-close check.' }
