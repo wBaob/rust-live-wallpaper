@@ -776,6 +776,33 @@ try {
     if ($keyboardResult -notlike 'inconclusive:*' -and $keyboardResult -ne 'focused=True; visible=True') {
         throw 'Keyboard focus did not move to a visible volume field.'
     }
+    $dragFixture = Join-Path $work 'сцена.gif'
+    [System.IO.File]::Copy($fixture, $dragFixture)
+    if (-not [WallpaperWindowProbe]::ShowAndActivate($appWindow)) { throw 'Could not activate controls for the drag check.' }
+    $dragStart = [System.Diagnostics.ProcessStartInfo]::new()
+    $dragStart.FileName = (Get-Command pwsh -CommandType Application -ErrorAction Stop).Source
+    $dragStart.UseShellExecute = $false
+    $dragStart.CreateNoWindow = $true
+    $dragStart.RedirectStandardOutput = $true
+    $dragStart.RedirectStandardError = $true
+    foreach ($argument in @('-NoProfile', '-STA', '-File', (Resolve-Path './scripts/check-ci-drag.ps1').Path, '-TargetWindow', $appWindow.ToInt64().ToString(), '-FilePath', $dragFixture)) { [void]$dragStart.ArgumentList.Add($argument) }
+    $dragProcess = [System.Diagnostics.Process]::Start($dragStart)
+    try {
+        if (-not $dragProcess.WaitForExit(30000)) {
+            $dragProcess.Kill()
+            $dragProcess.WaitForExit()
+            throw 'The simulated OLE drag timed out.'
+        }
+        $dragOutput = $dragProcess.StandardOutput.ReadToEnd()
+        $dragError = $dragProcess.StandardError.ReadToEnd()
+        Write-Output $dragOutput
+        if ($dragProcess.ExitCode -ne 0) { throw ('The simulated OLE drag failed: ' + $dragError) }
+    } finally { $dragProcess.Dispose() }
+    $dragSelected = [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $dragFixture
+    $dragNoPlayer = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'").Count -eq 0
+    Write-Output ('Mouse drag check: unicodePath=' + $dragSelected + '; noPlayerStarted=' + $dragNoPlayer)
+    if (-not $dragSelected -or -not $dragNoPlayer) { throw 'The mouse drag did not select the expected path without starting playback.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, '')) { throw 'Could not reset the wallpaper field after the drag check.' }
     $settingsPath = Join-Path $work 'control-settings/RustLiveWallpaper/settings.json'
     if ([WallpaperWindowProbe]::IsChecked($appWindow, 119) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Could not enable fast rendering in the empty setup.' }
     $fastBeforeStart = [WallpaperWindowProbe]::IsChecked($appWindow, 119) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $true
