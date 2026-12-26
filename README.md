@@ -40,6 +40,8 @@ The control window starts within the primary monitor's work area and can be resi
 
 The control window's **Fast rendering (next start; may reduce quality)** option enables mpv's built-in `fast` profile for newly started or restored wallpapers. It defaults to off; existing players keep their current profile. The choice is saved after a player becomes ready. The command-line host accepts `--fast-rendering`. This profile can trade rendering quality for lower resource use, but its effect varies with the media, output size, and graphics hardware; it is not a guaranteed performance improvement.
 
+[Playback performance observations](docs/performance.md) describes a short virtual-machine comparison and its limits.
+
 **Audio volume** accepts a whole number from 0 to 100. The default is 0, which disables audio for the player; a nonzero value enables audio at the selected mpv volume on the next start or restore. The choice is saved after a player becomes ready, and existing players keep their previous setting. Multiple wallpapers can play audio simultaneously. This controls mpv's volume, not the Windows system volume. The command-line host accepts `--volume N`. Audio output has not yet been verified with a file containing sound.
 
 ## Full-screen detection experiment
