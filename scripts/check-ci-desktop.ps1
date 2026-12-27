@@ -117,6 +117,7 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
@@ -212,9 +213,20 @@ public static class WallpaperWindowProbe {
         IntPtr foreground = GetForegroundWindow();
         uint pid; uint foregroundThread = GetWindowThreadProcessId(foreground, out pid);
         uint current = GetCurrentThreadId();
-        if (foregroundThread == 0 || foregroundThread == current || !AttachThreadInput(current, foregroundThread, true)) return false;
-        try { SetForegroundWindow(hwnd); } finally { AttachThreadInput(current, foregroundThread, false); }
-        return GetForegroundWindow() == hwnd;
+        if (foregroundThread != 0 && foregroundThread != current && AttachThreadInput(current, foregroundThread, true)) {
+            try { SetForegroundWindow(hwnd); } finally { AttachThreadInput(current, foregroundThread, false); }
+            if (GetForegroundWindow() == hwnd) return true;
+        }
+        // This helper runs only on the disposable CI desktop. An Alt key event
+        // releases the foreground lock when a preview has just closed.
+        keybd_event(0x12, 0, 0, UIntPtr.Zero);
+        keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        for (int i = 0; i < 5; i++) {
+            SetForegroundWindow(hwnd);
+            if (GetForegroundWindow() == hwnd) return true;
+            System.Threading.Thread.Sleep(100);
+        }
+        return false;
     }
     public static bool IsForeground(IntPtr hwnd) { return hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd; }
     public static uint ShellProcessId() {
