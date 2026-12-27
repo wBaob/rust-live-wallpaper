@@ -90,3 +90,11 @@ clip and null video output. The probe reports inconclusive failures rather than
 enabling a filter in the application. mpv's estimate can be inaccurate when
 frames are dropped or timestamps are imprecise. This probe does not measure
 GPU rendering, power, image quality, or real-world performance.
+
+On both Windows Server 2022 and Windows latest in [this CI run](https://github.com/wBaob/rust-live-wallpaper/actions/runs/52136685837),
+the unfiltered probe reported a median estimated output rate of 10 fps and six
+observed loop transitions. With the experimental 5 fps selection filter, each
+reported 3.75 fps and no observed loop transitions over the same seven-second
+window. This suggests playback may stall at the loop boundary; the probe does
+not establish the cause. The filter is not used by the application. More
+testing is needed before adding any frame-rate limit.
