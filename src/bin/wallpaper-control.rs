@@ -146,6 +146,7 @@ mod ui {
     const APPLY_VOLUME: usize = 126;
     const RESTORE_ROTATION: usize = 127;
     const PREVIEW: usize = 128;
+    const PREVIOUS_WALLPAPER: usize = 129;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -1321,11 +1322,16 @@ mod ui {
         launch_target(state, &mpv, &video, target, fit, true)?;
         Ok(None)
     }
-    fn start_next(state: &mut State) -> Result<Option<String>, String> {
+    fn start_adjacent(state: &mut State, previous: bool) -> Result<Option<String>, String> {
         let current = paths::absolute_input(&PathBuf::from(unsafe { text(state.video) })).ok();
-        let index =
+        let index = if previous {
+            settings::previous_library_index(&state.library, current.as_deref(), |path| {
+                path.is_file()
+            })
+        } else {
             settings::next_library_index(&state.library, current.as_deref(), |path| path.is_file())
-                .ok_or("No other available wallpaper in the library.")?;
+        }
+        .ok_or("No other available wallpaper in the library.")?;
         let next = state.library[index].clone();
         let result = start_file(state, next.clone())?;
         let text: Vec<u16> = next.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -2081,18 +2087,29 @@ mod ui {
                     WS_TABSTOP | BS_AUTOCHECKBOX as u32,
                     180,
                     370,
-                    240,
+                    195,
                     24,
                     AUTO_RESTORE,
+                );
+                let previous_wallpaper = control(
+                    hwnd,
+                    "BUTTON",
+                    "Previous",
+                    WS_TABSTOP,
+                    380,
+                    365,
+                    82,
+                    34,
+                    PREVIOUS_WALLPAPER,
                 );
                 let next_wallpaper = control(
                     hwnd,
                     "BUTTON",
-                    "Next wallpaper",
+                    "Next",
                     WS_TABSTOP,
-                    430,
+                    470,
                     365,
-                    125,
+                    85,
                     34,
                     NEXT_WALLPAPER,
                 );
@@ -2265,6 +2282,7 @@ mod ui {
                     || preview_button.is_null()
                     || pause_button.is_null()
                     || restore_checkbox.is_null()
+                    || previous_wallpaper.is_null()
                     || next_wallpaper.is_null()
                     || startup_checkbox.is_null()
                     || mpv.is_null()
@@ -2781,12 +2799,13 @@ mod ui {
                             }
                         });
                     }
-                    START | NEXT_WALLPAPER => STATE.with(|s| {
+                    START | NEXT_WALLPAPER | PREVIOUS_WALLPAPER => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
                             disable_rotation(state);
                             state.playback_status.clear();
-                            let message = match if id == NEXT_WALLPAPER {
-                                start_next(state)
+                            let message = match if id == NEXT_WALLPAPER || id == PREVIOUS_WALLPAPER
+                            {
+                                start_adjacent(state, id == PREVIOUS_WALLPAPER)
                             } else {
                                 start(state)
                             } {

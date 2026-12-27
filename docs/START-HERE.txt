@@ -34,8 +34,10 @@ Start wallpaper, Add file, or Import folder; dropping does not start playback.
 Import folder opens a folder picker where you can choose a folder or type its
 path. It adds supported files directly in that folder, up to the library limit;
 it does not scan subfolders or follow links.
-Next wallpaper cycles through available library files for the selected display,
-starting after the file shown in the wallpaper field. Missing files are skipped.
+Previous and Next cycle through available library files for the selected display,
+starting before or after the file shown in the wallpaper field. Missing files
+are skipped. If the field is not in the library, Previous starts at the end and
+Next starts at the beginning.
 To cycle automatically for a running selected target, set the interval in seconds
 and enable Auto-change selected. It is session-only and stops after a manual
 start, stop, restore, or target/display change. Pauses defer the next change.

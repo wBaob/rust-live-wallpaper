@@ -336,6 +336,15 @@ public static class WallpaperWindowProbe {
         if (item == IntPtr.Zero || SendMessageW(item, 0x014e, new UIntPtr(index), IntPtr.Zero).ToInt64() < 0) return false;
         SendMessageW(hwnd, 0x0111, new UIntPtr((1u << 16) | 115u), item); return true;
     }
+    public static bool NavigationButtonsDoNotOverlap(IntPtr hwnd) {
+        Rect restore, previous, next;
+        return GetWindowRect(GetDlgItem(hwnd, 113), out restore) &&
+            GetWindowRect(GetDlgItem(hwnd, 129), out previous) &&
+            GetWindowRect(GetDlgItem(hwnd, 121), out next) &&
+            restore.Right <= previous.Left && previous.Right <= next.Left &&
+            previous.Left < previous.Right && next.Left < next.Right &&
+            previous.Top == next.Top && previous.Bottom == next.Bottom;
+    }
     public static string LibraryLabel(IntPtr hwnd, uint index) {
         IntPtr item = GetDlgItem(hwnd, 115);
         if (item == IntPtr.Zero) return "";
@@ -852,6 +861,9 @@ try {
         $appWindow = [WallpaperWindowProbe]::ControlWindow()
     }
     if ($appWindow -eq [IntPtr]::Zero) { throw 'Control window did not appear on the isolated runner.' }
+    $navigationLayout = [WallpaperWindowProbe]::NavigationButtonsDoNotOverlap($appWindow)
+    Write-Output ('Library navigation layout check: nonOverlapping=' + $navigationLayout)
+    if (-not $navigationLayout) { throw 'Library navigation controls overlap.' }
     $scrollResult = [WallpaperWindowProbe]::CheckScrolling($appWindow)
     Write-Output ('Control window scrolling check: ' + $scrollResult)
     if ($scrollResult -notmatch '^top=True; bottom=True;') { throw 'Controls did not reach the viewport when scrolling.' }
@@ -1263,6 +1275,32 @@ try {
     }
     Write-Output ('Next wallpaper UI check: missingSkipped=' + $nextApplied + '; newHost=' + $newHost + '; saved=' + $nextSaved + '; savedIsOriginalMP4=' + ($savedMedia -eq $videoFixture) + '; status=' + [WallpaperWindowProbe]::ControlStatus($appWindow))
     if (-not $nextApplied -or -not $newHost -or -not $nextSaved) { throw 'Next wallpaper did not select and save the expected available file.' }
+    $nextHostPid = $afterNext[0].ProcessId
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 129)) { throw 'Previous wallpaper button is unavailable.' }
+    $previousApplied = $false
+    for ($i = 0; $i -lt 60; $i++) {
+        Start-Sleep -Milliseconds 500
+        $previousHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $previousSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        $previousApplied = $previousHosts.Count -eq 1 -and $previousHosts[0].ProcessId -ne $nextHostPid -and
+            $previousHosts[0].CommandLine.Contains($fixture) -and [string]::new([char[]]$previousSettings.media) -eq $fixture -and
+            [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $fixture
+        if ($previousApplied) { break }
+    }
+    Write-Output ('Previous wallpaper UI check: missingSkipped=' + $previousApplied + '; savedAndSelected=' + $previousApplied)
+    if (-not $previousApplied) { throw 'Previous wallpaper did not select and save the expected available file.' }
+    $previousHostPid = $previousHosts[0].ProcessId
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 121)) { throw 'Could not return to the next wallpaper.' }
+    $returnedToNext = $false
+    for ($i = 0; $i -lt 60; $i++) {
+        Start-Sleep -Milliseconds 500
+        $afterNext = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $savedSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        $returnedToNext = $afterNext.Count -eq 1 -and $afterNext[0].ProcessId -ne $previousHostPid -and
+            $afterNext[0].CommandLine.Contains($secondFixture) -and [string]::new([char[]]$savedSettings.media) -eq $secondFixture
+        if ($returnedToNext) { break }
+    }
+    if (-not $returnedToNext) { throw 'Could not return to the next wallpaper after testing previous.' }
     $stableHostPid = $afterNext[0].ProcessId
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $invalidFixture) -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 116) -or

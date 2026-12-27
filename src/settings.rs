@@ -373,6 +373,41 @@ pub fn next_library_index(
                 && available(&library[index])
         })
 }
+/// Find the previous different available library entry, wrapping once.
+pub fn previous_library_index(
+    library: &[PathBuf],
+    current: Option<&Path>,
+    mut available: impl FnMut(&Path) -> bool,
+) -> Option<usize> {
+    if library.is_empty() {
+        return None;
+    }
+    let start = current
+        .and_then(|path| {
+            library
+                .iter()
+                .position(|entry| same_library_entry(entry, path))
+        })
+        .map_or(library.len() - 1, |index| {
+            if index == 0 {
+                library.len() - 1
+            } else {
+                index - 1
+            }
+        });
+    (0..library.len())
+        .map(|offset| {
+            if offset <= start {
+                start - offset
+            } else {
+                library.len() - (offset - start)
+            }
+        })
+        .find(|&index| {
+            current.is_none_or(|path| !same_library_entry(&library[index], path))
+                && available(&library[index])
+        })
+}
 fn valid_monitor(name: &str) -> bool {
     !name.is_empty() && name.len() <= 128 && !name.contains('\0')
 }
@@ -710,6 +745,30 @@ mod tests {
         );
         assert_eq!(next_library_index(&[], None, available), None);
         assert_eq!(next_library_index(&library, None, |_| false), None);
+    }
+    #[test]
+    fn previous_library_entry_wraps_skips_missing_and_keeps_current_out() {
+        let library = [r"C:\one.gif", r"C:\missing.gif", r"C:\two.gif"].map(PathBuf::from);
+        let available = |path: &Path| !path.ends_with("missing.gif");
+        assert_eq!(previous_library_index(&library, None, available), Some(2));
+        assert_eq!(
+            previous_library_index(&library, Some(Path::new(r"C:\unknown.gif")), available),
+            Some(2)
+        );
+        assert_eq!(
+            previous_library_index(&library, Some(Path::new(r"c:\TWO.gif")), available),
+            Some(0)
+        );
+        assert_eq!(
+            previous_library_index(&library, Some(&library[0]), available),
+            Some(2)
+        );
+        assert_eq!(
+            previous_library_index(&library[..1], Some(&library[0]), available),
+            None
+        );
+        assert_eq!(previous_library_index(&library, None, |_| false), None);
+        assert_eq!(previous_library_index(&[], None, available), None);
     }
     #[test]
     fn library_updates_preserve_settings_and_refuse_invalid_or_corrupt_data() {
