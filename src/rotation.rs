@@ -12,7 +12,7 @@ pub struct PausePolicy {
     pub maximized: bool,
 }
 
-/// Failed candidates are skipped until this rotation session is restarted.
+/// Remember failed candidates while they remain in the current library.
 #[derive(Default)]
 pub struct FailedCandidates(Vec<PathBuf>);
 impl FailedCandidates {
