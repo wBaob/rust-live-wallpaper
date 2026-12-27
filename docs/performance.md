@@ -85,9 +85,9 @@ quality, and uncontrolled load apply.
 
 The isolated CI desktop check also contains an exploratory frame-rate filter
 probe. It compares mpv's estimated filter-output frame rate and observed loop
-count with and without a frame-selection filter, using the short silent 10 fps
-clip and null video output. The probe reports inconclusive failures rather than
-enabling a filter in the application. mpv's estimate can be inaccurate when
+count with and without a frame-selection filter, using short silent 10 fps and
+2 fps fixtures and null video output. The probe reports inconclusive failures
+rather than enabling a filter in the application. mpv's estimate can be inaccurate when
 frames are dropped or timestamps are imprecise. This probe does not measure
 GPU rendering, power, image quality, or real-world performance.
 
@@ -97,4 +97,6 @@ observed loop transitions. With the experimental 5 fps selection filter, each
 reported 3.75 fps and no observed loop transitions over the same seven-second
 window. This suggests playback may stall at the loop boundary; the probe does
 not establish the cause. The filter is not used by the application. More
-testing is needed before adding any frame-rate limit.
+testing is needed before adding any frame-rate limit. The probe now tries a
+different expression that permits frames when timestamps move backwards; the
+historical measurements above apply only to the original expression.

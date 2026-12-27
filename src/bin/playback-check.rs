@@ -199,12 +199,22 @@ mod test {
         let mut args = std::env::args_os().skip(2);
         let exe = args.next().ok_or("missing mpv path")?;
         let video = args.next().ok_or("missing video path")?;
+        let slow_video = args.next().ok_or("missing low-frame-rate video path")?;
         if args.next().is_some() {
             return Err("unexpected argument".into());
         }
+        fps_probe_file(&exe, &video, "10fps")?;
+        fps_probe_file(&exe, &slow_video, "2fps")?;
+        Ok(())
+    }
+    fn fps_probe_file(
+        exe: &std::ffi::OsStr,
+        video: &std::ffi::OsStr,
+        source: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         for filtered in [false, true] {
             let (server, pipe) = ipc::connected_pair()?;
-            let mut command = Command::new(&exe);
+            let mut command = Command::new(exe);
             command.args([
                 "--no-config",
                 "--vo=null",
@@ -216,12 +226,13 @@ mod test {
                 "--really-quiet",
             ]);
             if filtered {
-                command
-                    .arg("--vf=lavfi=[select='isnan(prev_selected_t)+gte(t-prev_selected_t,0.2)']");
+                // Permit the first frame after timestamps move backwards at a loop boundary.
+                // This is an experiment, not a production frame limiter.
+                command.arg("--vf=lavfi=[select='isnan(prev_selected_t)+lt(t,prev_selected_t)+gte(t-prev_selected_t,0.199)']");
             }
             let child = command
                 .arg("--")
-                .arg(&video)
+                .arg(video)
                 .creation_flags(0x08000000)
                 .stdin(Stdio::from(server))
                 .stdout(Stdio::null())
@@ -259,7 +270,7 @@ mod test {
             }
             samples.sort_by(f64::total_cmp);
             let median = samples.get(samples.len() / 2).copied();
-            println!("FPS experiment: filtered={filtered}; samples={}; median={median:?}; observedLoops={loops}", samples.len());
+            println!("FPS experiment: source={source}; filtered={filtered}; samples={}; median={median:?}; observedLoops={loops}", samples.len());
         }
         Ok(())
     }

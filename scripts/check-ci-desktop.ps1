@@ -563,7 +563,7 @@ Write-Output 'Headless pause and volume control check (null audio output):'
 & ./target/release/playback-check.exe $mpv $videoFixture $audioFixture
 if ($LASTEXITCODE -ne 0) { throw ('Headless playback control check failed with exit code ' + $LASTEXITCODE) }
 Write-Output 'Exploratory FPS filter check (headless software decoding; no desktop rendering):'
-& ./target/release/playback-check.exe --fps-experiment $mpv $videoFixture
+& ./target/release/playback-check.exe --fps-experiment $mpv $videoFixture $fixture
 if ($LASTEXITCODE -ne 0) { Write-Output ('INCONCLUSIVE: FPS experiment failed with exit code ' + $LASTEXITCODE) }
 Write-Output 'Headless software decoding comparison (same synthetic GIF):'
 & ./target/release/playback-benchmark.exe $mpv $fixture 5
