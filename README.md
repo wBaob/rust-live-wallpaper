@@ -41,6 +41,9 @@ The control window starts within the primary monitor's work area and can be resi
 The status area at the bottom can be scrolled and its text selected and copied.
 New status messages replace the previous message; it is not an error history.
 Messages can contain local file paths, so review them before sharing.
+On isolated Windows and Windows Server 2022 runners, a long test message could
+be selected and scrolled, and typing did not alter it. Clipboard copying and
+physical keyboard interaction were not tested.
 
 **Preview** opens the selected file in a separate, muted mpv window without changing the wallpaper or saved settings. It uses the selected scaling mode and initially approximates the selected monitor's aspect ratio, or the bounding rectangle of the entire desktop. If display geometry is unavailable it falls back to 16:9 and reports this in the status. Resizing the preview, changing settings while it is open, mixed DPI, or unusual monitor layouts can make its framing differ from the wallpaper. Use **Close preview**, close that window, or choose **Stop all** to end it. On isolated Windows runners, a synthetic GIF visibly animated in the preview, the controls and window closed it, and its process ended after abrupt control-app termination. Physical hardware and other media have not been verified.
 
