@@ -146,6 +146,9 @@ You can also drop one file or folder onto the control window to put its path in 
 
 The media file picker shows the same extensions by default; its **All files**
 filter can be used for other formats supported by the selected mpv build.
+On isolated Windows and Windows Server 2022 runners, the picker displayed test
+WebP, BMP, and M4V filenames, excluded a TXT file, and returned the selected
+WebP path to the controls. The test did not play these files.
 
 **Next wallpaper** advances from the file shown in the wallpaper field, wraps around the library, and skips missing files. It starts the next available different file on the selected target using the current settings. The running wallpaper remains until the replacement reports readiness. If an existing file cannot be played, the attempted file remains in the field so the next press can move past it; the previous running assignment is retained.
 
