@@ -2180,6 +2180,67 @@ try {
 } finally {
     if (-not $trayApp.HasExited) { $trayApp.Kill(); $trayApp.WaitForExit() }
 }
+# A newer settings file appearing after launch must survive successful playback.
+$lateRoot = Join-Path $work 'later-version-settings'
+$lateFolder = Join-Path $lateRoot 'RustLiveWallpaper'
+[System.IO.Directory]::CreateDirectory($lateFolder) | Out-Null
+$latePath = Join-Path $lateFolder 'settings.json'
+$originalLocalAppData = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = $lateRoot
+try { $lateApp = Start-Process -FilePath $controlExe -PassThru } finally { $env:LOCALAPPDATA = $originalLocalAppData }
+try {
+    $lateWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $lateWindow -eq [IntPtr]::Zero; $i++) {
+        if ($lateApp.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+        $candidate = [WallpaperWindowProbe]::ControlWindow()
+        if ($candidate -ne [IntPtr]::Zero -and [WallpaperWindowProbe]::WindowProcessId($candidate) -eq $lateApp.Id) { $lateWindow = $candidate }
+    }
+    if ($lateWindow -eq [IntPtr]::Zero) { throw 'Could not open the later-version settings test.' }
+    $laterVersion = '{"version":99,"example":"keep this exact file"}'
+    [System.IO.File]::WriteAllText($latePath, $laterVersion, [System.Text.UTF8Encoding]::new($false))
+    if (-not [WallpaperWindowProbe]::SetControlText($lateWindow, 101, $mpv) -or
+        -not [WallpaperWindowProbe]::SetControlText($lateWindow, 102, $fixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($lateWindow, 105)) { throw 'Could not start the later-version settings test.' }
+    $lateWarning = $false
+    $latePlayback = $false
+    for ($i = 0; $i -lt 100; $i++) {
+        Start-Sleep -Milliseconds 250
+        $lateHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($lateApp.Id) AND Name='video-experiment.exe'")
+        $latePlayback = $lateHosts.Count -eq 1 -and [WallpaperWindowProbe]::ControlStatus($lateWindow) -match 'player\(s\) running'
+        $lateWarning = [WallpaperWindowProbe]::ControlStatus($lateWindow) -match 'Settings not saved:'
+        if ($latePlayback -and $lateWarning) { break }
+    }
+    $lateKept = [System.IO.File]::ReadAllText($latePath) -ceq $laterVersion
+    if (-not [WallpaperWindowProbe]::ClickControl($lateWindow, 119)) { throw 'Could not test the disabled settings state.' }
+    $lateChangesBlocked = -not [WallpaperWindowProbe]::IsChecked($lateWindow, 119) -and
+        [WallpaperWindowProbe]::ControlStatus($lateWindow) -match '^Settings are unavailable' -and
+        [System.IO.File]::ReadAllText($latePath) -ceq $laterVersion
+    Write-Output ('Later-version playback settings check: playerRunning=' + $latePlayback + '; warning=' + $lateWarning + '; originalKept=' + $lateKept + '; laterChangesBlocked=' + $lateChangesBlocked)
+    if (-not $latePlayback -or -not $lateWarning -or -not $lateKept -or -not $lateChangesBlocked) { throw 'Playback replaced or failed to report the unreadable settings file.' }
+} finally {
+    if (-not $lateApp.HasExited) { $lateApp.Kill(); $lateApp.WaitForExit() }
+}
+$originalLocalAppData = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = $lateRoot
+try { $lateApp = Start-Process -FilePath $controlExe -PassThru } finally { $env:LOCALAPPDATA = $originalLocalAppData }
+try {
+    $lateWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $lateWindow -eq [IntPtr]::Zero; $i++) {
+        if ($lateApp.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+        $candidate = [WallpaperWindowProbe]::ControlWindow()
+        if ($candidate -ne [IntPtr]::Zero -and [WallpaperWindowProbe]::WindowProcessId($candidate) -eq $lateApp.Id) { $lateWindow = $candidate }
+    }
+    if ($lateWindow -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::ClickControl($lateWindow, 119)) { throw 'Could not check later-version settings after restart.' }
+    $lateRestartKept = -not [WallpaperWindowProbe]::IsChecked($lateWindow, 119) -and
+        [WallpaperWindowProbe]::ControlStatus($lateWindow) -match '^Settings are unavailable' -and
+        [System.IO.File]::ReadAllText($latePath) -ceq $laterVersion
+    Write-Output ('Later-version settings restart check: originalKeptAndWritesBlocked=' + $lateRestartKept)
+    if (-not $lateRestartKept) { throw 'Later-version settings were not protected after restart.' }
+} finally {
+    if (-not $lateApp.HasExited) { $lateApp.Kill(); $lateApp.WaitForExit() }
+}
 # Corrupt only an isolated test settings file after startup, so the checkbox
 # exercises a failed read while preserving the user's previous choice.
 $corruptRoot = Join-Path $work 'corrupt-settings'

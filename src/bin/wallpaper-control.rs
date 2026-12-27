@@ -1391,8 +1391,9 @@ mod ui {
             state.saved_volume
         };
         let result = settings::location()
+            .map_err(settings::PreferenceError::Read)
             .and_then(|path| {
-                settings::save(
+                settings::save_if_readable(
                     &path,
                     &settings::Settings {
                         mpv: request.mpv,
@@ -1408,13 +1409,19 @@ mod ui {
                         rotation_on_launch: state.saved_rotation.clone(),
                     },
                 )
-            })
-            .err()
-            .map(|e| format!("Settings not saved: {e}"));
-        if result.is_none() {
-            state.saved_volume = saved_volume;
+            });
+        match result {
+            Ok(()) => {
+                state.saved_volume = saved_volume;
+                None
+            }
+            Err(error) => {
+                if matches!(error, settings::PreferenceError::Read(_)) {
+                    state.settings_readable = false;
+                }
+                Some(format!("Settings not saved: {error}"))
+            }
         }
-        result
     }
     fn apply_volume(state: &mut State) -> String {
         let value = unsafe { text(state.volume) };

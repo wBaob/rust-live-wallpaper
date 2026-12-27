@@ -45,6 +45,12 @@ On isolated Windows and Windows Server 2022 runners, a long test message could
 be selected and scrolled, and typing did not alter it. Clipboard copying and
 physical keyboard interaction were not tested.
 
+Before saving a newly started wallpaper, the app checks whether an existing
+settings file is still readable by this version. If it has become invalid or
+uses an unsupported version, playback can continue, but the app reports that
+settings were not saved and stops further settings writes for that session.
+This check does not coordinate concurrent changes by another process.
+
 **Preview** opens the selected file in a separate, muted mpv window without changing the wallpaper or saved settings. It uses the selected scaling mode and initially approximates the selected monitor's aspect ratio, or the bounding rectangle of the entire desktop. If display geometry is unavailable it falls back to 16:9 and reports this in the status. Resizing the preview, changing settings while it is open, mixed DPI, or unusual monitor layouts can make its framing differ from the wallpaper. Use **Close preview**, close that window, or choose **Stop all** to end it. On isolated Windows runners, a synthetic GIF visibly animated in the preview, the controls and window closed it, and its process ended after abrupt control-app termination. Physical hardware and other media have not been verified.
 
 The control window's **Fast rendering (next start; may reduce quality)** option enables mpv's built-in `fast` profile for newly started or restored wallpapers. It defaults to off; existing players keep their current profile. The choice is saved when the checkbox changes, even before playback starts. If settings cannot be read or saved, the checkbox returns to its previous value. The command-line host accepts `--fast-rendering`. This profile can trade rendering quality for lower resource use, but its effect varies with the media, output size, and graphics hardware; it is not a guaranteed performance improvement.

@@ -472,6 +472,11 @@ impl std::fmt::Display for PreferenceError {
         }
     }
 }
+/// Refuse to replace settings that are no longer readable by this version.
+pub fn save_if_readable(path: &Path, settings: &Settings) -> Result<(), PreferenceError> {
+    load(path).map_err(PreferenceError::Read)?;
+    save(path, settings).map_err(PreferenceError::Save)
+}
 pub fn set_restore_on_launch(path: &Path, enabled: bool) -> Result<(), PreferenceError> {
     let mut settings = load(path)
         .map_err(PreferenceError::Read)?
@@ -682,6 +687,29 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn checked_save_preserves_unreadable_and_newer_settings() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-wallpaper-checked-save-{}-{}.json",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let updated = Settings {
+            restore_on_launch: true,
+            ..Settings::default()
+        };
+        save_if_readable(&path, &updated).unwrap();
+        assert_eq!(load(&path).unwrap(), Some(updated));
+        for original in [br#"{broken"#.as_slice(), br#"{"version":99}"#.as_slice()] {
+            fs::write(&path, original).unwrap();
+            assert!(matches!(
+                save_if_readable(&path, &Settings::default()),
+                Err(PreferenceError::Read(_))
+            ));
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
+        fs::remove_file(path).unwrap();
+    }
     #[test]
     fn library_matches_unicode_case_and_preserves_old_entries() {
         let upper = PathBuf::from(r"C:\Обои\ДОЖДЬ.gif");
