@@ -82,3 +82,11 @@ clip, the approximate five-second CPU samples were:
 The capture establishes changing colors, not the achieved frame rate. The
 same limitations concerning synthetic content, virtual graphics, image
 quality, and uncontrolled load apply.
+
+The isolated CI desktop check also contains an exploratory frame-rate filter
+probe. It compares mpv's estimated filter-output frame rate and observed loop
+count with and without a frame-selection filter, using the short silent 10 fps
+clip and null video output. The probe reports inconclusive failures rather than
+enabling a filter in the application. mpv's estimate can be inaccurate when
+frames are dropped or timestamps are imprecise. This probe does not measure
+GPU rendering, power, image quality, or real-world performance.
