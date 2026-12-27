@@ -247,6 +247,8 @@ mod test {
             let deadline = Instant::now() + Duration::from_secs(7);
             let mut previous = None;
             let mut loops = 0;
+            let mut last_loop = None;
+            let mut loop_intervals = Vec::new();
             let mut samples = Vec::new();
             while Instant::now() < deadline {
                 if player.0.try_wait()?.is_some() {
@@ -255,6 +257,11 @@ mod test {
                 if let Some(position) = client.position()? {
                     if previous.is_some_and(|last| position + 0.5 < last) {
                         loops += 1;
+                        let now = Instant::now();
+                        if let Some(last) = last_loop {
+                            loop_intervals.push(now.duration_since(last).as_secs_f64());
+                        }
+                        last_loop = Some(now);
                     }
                     previous = Some(position);
                     let response =
@@ -270,7 +277,9 @@ mod test {
             }
             samples.sort_by(f64::total_cmp);
             let median = samples.get(samples.len() / 2).copied();
-            println!("FPS experiment: source={source}; filtered={filtered}; samples={}; median={median:?}; observedLoops={loops}", samples.len());
+            loop_intervals.sort_by(f64::total_cmp);
+            let median_loop = loop_intervals.get(loop_intervals.len() / 2).copied();
+            println!("FPS experiment: source={source}; filtered={filtered}; samples={}; median={median:?}; observedLoops={loops}; medianLoopSeconds={median_loop:?}", samples.len());
         }
         Ok(())
     }

@@ -100,3 +100,12 @@ not establish the cause. The filter is not used by the application. More
 testing is needed before adding any frame-rate limit. The probe now tries a
 different expression that permits frames when timestamps move backwards; the
 historical measurements above apply only to the original expression.
+
+In a [follow-up run](https://github.com/wBaob/rust-live-wallpaper/actions/runs/52138087628),
+both runners reported a 5 fps median with the revised filter on the 10 fps
+clip, compared with 10 fps unfiltered. The probe observed eight position wraps
+with the filter and six without it during seven seconds. This difference needs
+further investigation before the filter can be considered for use. On the
+2 fps GIF, both versions reported 2 fps; neither recorded a position wrap, so
+this check does not establish GIF looping. These estimated rates do not verify
+actual displayed frames or the impact on CPU, GPU, power, or image quality.
