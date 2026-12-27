@@ -260,7 +260,7 @@ public static class WallpaperWindowProbe {
         return PostMessageW(accept, 0x00f5, UIntPtr.Zero, IntPtr.Zero);
     }
     public static bool HideControl(IntPtr hwnd) { return ShowWindow(hwnd, 0); }
-    public static bool ShowAndActivate(IntPtr hwnd) { ShowWindow(hwnd, 5); return SetForegroundWindow(hwnd); }
+    public static bool ShowAndActivate(IntPtr hwnd) { ShowWindow(hwnd, 5); return ActivateWithForegroundInput(hwnd); }
     public static bool IsChecked(IntPtr hwnd, int id) {
         IntPtr item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && SendMessageW(item, 0x00f0, UIntPtr.Zero, IntPtr.Zero) == new IntPtr(1);
     }
@@ -906,6 +906,22 @@ try {
     }
     Write-Output ('Preview window close check: reset=' + $previewClosedByWindow)
     if (-not $previewClosedByWindow) { throw 'Closing the preview window did not reset the controls.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not restart preview for the stop-all check.' }
+    $previewForStop = $false
+    for ($i = 0; $i -lt 80; $i++) {
+        Start-Sleep -Milliseconds 250
+        $previewForStop = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'").Count -eq 1
+        if ($previewForStop) { break }
+    }
+    if (-not $previewForStop -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Could not stop the preview with Stop all.' }
+    $previewStoppedByAll = $false
+    for ($i = 0; $i -lt 40; $i++) {
+        Start-Sleep -Milliseconds 100
+        $previewStoppedByAll = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'").Count -eq 0 -and [WallpaperWindowProbe]::ControlText($appWindow, 128) -eq 'Preview'
+        if ($previewStoppedByAll) { break }
+    }
+    Write-Output ('Preview stop-all check: stopped=' + $previewStoppedByAll)
+    if (-not $previewStoppedByAll) { throw 'Stop all did not close the preview.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 101, $mpv) -or
         -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoFixture)) {
         throw 'Could not populate the isolated control window.'
@@ -1547,8 +1563,27 @@ try {
     $restorePreferenceSaved = [WallpaperWindowProbe]::IsChecked($appWindow, 113) -and $savedForRestore.restore_on_launch -eq $true -and $restoreMedia -eq $videoFixture
     Write-Output ('Restore preference check: saved=' + $restorePreferenceSaved)
     if (-not $restorePreferenceSaved) { throw 'Restore on launch did not preserve the saved assignment.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not start preview for the process cleanup check.' }
+    $previewForCleanup = $null
+    for ($i = 0; $i -lt 80; $i++) {
+        Start-Sleep -Milliseconds 250
+        $candidates = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'")
+        if ($candidates.Count -eq 1) { $previewForCleanup = $candidates[0]; break }
+    }
+    if ($null -eq $previewForCleanup) { throw 'Preview process was unavailable for cleanup check.' }
 } finally {
     if ($null -ne $app -and -not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
+}
+if ($null -ne $previewForCleanup) {
+    $previewGone = $false
+    for ($i = 0; $i -lt 80; $i++) {
+        Start-Sleep -Milliseconds 100
+        $remaining = Get-CimInstance Win32_Process -Filter "ProcessId=$($previewForCleanup.ProcessId)" -ErrorAction SilentlyContinue
+        $previewGone = $null -eq $remaining -or $remaining.CreationDate -ne $previewForCleanup.CreationDate
+        if ($previewGone) { break }
+    }
+    Write-Output ('Preview abrupt-exit cleanup check: exited=' + $previewGone)
+    if (-not $previewGone) { throw 'Preview survived an abrupt control-process exit.' }
 }
 # Restart using the saved test settings, then launch another copy in the same session.
 $originalLocalAppData = $env:LOCALAPPDATA
