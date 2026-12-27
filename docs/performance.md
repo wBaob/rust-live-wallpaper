@@ -7,6 +7,9 @@ video (`tests/fixtures/alternating-silent.mp4`) and a pinned mpv development
 build. The clip is 64 × 64 pixels at 10 frames per second and loops frequently.
 Desktop playback covered a 1024 × 768 virtual screen. The runners' GPU
 acceleration, graphics drivers, and background activity were not controlled.
+The development binary used for these historical measurements is no longer
+listed in mpv's rolling release. Current CI uses the separately pinned v0.42.0
+release, so new results are not direct repetitions of these measurements.
 
 In [this CI run](https://github.com/wBaob/rust-live-wallpaper/actions/runs/51830165436),
 the application sampled mpv process CPU over approximately seven seconds for

@@ -25,14 +25,13 @@ $pickerFolder = Join-Path $work 'picker-folder'
 $pickerFile = Join-Path $pickerFolder 'picked.gif'
 $stdoutPath = Join-Path $work 'host-out.txt'
 $stderrPath = Join-Path $work 'host-error.txt'
-$asset = 'https://github.com/mpv-player/mpv/releases/download/git-release/mpv-v0.42.0-dev-gaf4a2cd74-50751117642-x86_64-pc-windows-msvc.zip'
-$expectedHash = 'ad75fc67429a0ec73738e124960364a78f7eff645f8b277e8c7e5b038cb6b06c'
+$asset = 'https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-pc-windows-msvc.zip'
+$expectedHash = '8dd69cbab079086765fa5d873c09513b2834b85d146c1301718a757e8c0595ef'
 
 try {
     Invoke-WebRequest -Uri $asset -OutFile $archive -TimeoutSec 90
 } catch {
-    Write-Output 'INCONCLUSIVE: pinned mpv development build was unavailable.'
-    exit 0
+    throw 'Pinned mpv release build was unavailable; playback checks did not run.'
 }
 if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedHash) {
     throw 'Downloaded mpv archive did not match the pinned SHA-256.'
