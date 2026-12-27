@@ -142,6 +142,9 @@ Choose a local video or image and select **Add file** to keep its path in the li
 Select a library entry and use **Move up** or **Move down** to save its position.
 Previous, Next, and sequential auto-change use that order. Reordering does not
 restart the running wallpaper. Shuffled auto-change uses its own session order.
+On isolated Windows and Windows Server 2022 runners, moving a test entry in both
+directions saved the expected order and selection without restarting playback;
+moving past the beginning left settings unchanged.
 
 Library paths are compared with Windows ordinal case-insensitive string comparison,
 including non-ASCII letters. This is a comparison of path text, not file identity:
