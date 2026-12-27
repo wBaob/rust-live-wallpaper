@@ -1042,11 +1042,33 @@ mod ui {
             return "Preview closed.".into();
         }
         match start_preview(state) {
-            Ok(()) => "Preview started without sound. Playback is not yet verified.".into(),
+            Ok(true) => {
+                "Preview started without sound. Display ratio unavailable; using 16:9.".into()
+            }
+            Ok(false) => "Preview started without sound. Playback is not yet verified.".into(),
             Err(error) => error,
         }
     }
-    fn start_preview(state: &mut State) -> Result<(), String> {
+    fn preview_geometry(target: &Target) -> Option<(u32, u32)> {
+        let displays = monitors::enumerate().ok()?;
+        let rects: Vec<_> = displays
+            .iter()
+            .filter(|display| match target {
+                Target::Desktop => true,
+                Target::Monitor(name) => display.name.eq_ignore_ascii_case(name),
+            })
+            .map(|display| {
+                (
+                    display.rect.left,
+                    display.rect.top,
+                    display.rect.right,
+                    display.rect.bottom,
+                )
+            })
+            .collect();
+        crate::fit::preview_display_bounds(&rects)
+    }
+    fn start_preview(state: &mut State) -> Result<bool, String> {
         let mpv = paths::absolute_input(&PathBuf::from(unsafe { text(state.mpv) }))
             .map_err(|e| format!("Could not resolve mpv path: {e}"))?;
         let media = paths::absolute_input(&PathBuf::from(unsafe { text(state.video) }))
@@ -1057,6 +1079,15 @@ mod ui {
         if !media.is_file() {
             return Err(format!("Media file is missing: {}", media.display()));
         }
+        let fit_index = unsafe { SendMessageW(state.fit, CB_GETCURSEL, 0, 0) };
+        let fit = usize::try_from(fit_index)
+            .ok()
+            .and_then(Fit::from_index)
+            .ok_or("Choose a scaling mode.")?;
+        let geometry = selected_target(state)
+            .ok()
+            .and_then(|target| preview_geometry(&target));
+        let (width, height) = geometry.unwrap_or((640, 360));
         let job = Job::new()?;
         let child = Command::new(mpv)
             .args([
@@ -1068,10 +1099,12 @@ mod ui {
                 "--image-display-duration=inf",
                 "--force-window=yes",
                 "--title=Rust Live Wallpaper Preview",
-                "--geometry=640x360",
+                "--keepaspect-window=no",
                 "--really-quiet",
-                "--",
             ])
+            .args(fit.mpv_args())
+            .arg(format!("--geometry={width}x{height}"))
+            .arg("--")
             .arg(media)
             .creation_flags(0x08000000)
             .stdin(Stdio::null())
@@ -1101,7 +1134,7 @@ mod ui {
         unsafe {
             set_text(state.preview_button, "Close preview");
         }
-        Ok(())
+        Ok(geometry.is_none())
     }
     fn launch_target(
         state: &mut State,

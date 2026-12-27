@@ -197,6 +197,11 @@ public static class WallpaperWindowProbe {
         if (!ClientToScreen(hwnd, ref point)) return null;
         return new int[] { point.X, point.Y };
     }
+    public static int[] ClientBounds(IntPtr hwnd) {
+        Rect client; var point = new Point();
+        if (!GetClientRect(hwnd, out client) || !ClientToScreen(hwnd, ref point)) return null;
+        return new int[] { point.X, point.Y, client.Right, client.Bottom };
+    }
     public static uint WindowProcessId(IntPtr hwnd) { uint pid; GetWindowThreadProcessId(hwnd, out pid); return pid; }
     public static bool TrayRegistered(IntPtr hwnd) {
         var id = new NotifyIconIdentifier { Size = (uint)Marshal.SizeOf(typeof(NotifyIconIdentifier)), Window = hwnd, Id = 1 };
@@ -282,6 +287,10 @@ public static class WallpaperWindowProbe {
     }
     public static int MonitorCount(IntPtr hwnd) {
         IntPtr item = GetDlgItem(hwnd, 107); return item == IntPtr.Zero ? 0 : SendMessageW(item, 0x0146, UIntPtr.Zero, IntPtr.Zero).ToInt32();
+    }
+    public static bool SelectFit(IntPtr hwnd, uint index) {
+        IntPtr item = GetDlgItem(hwnd, 111);
+        return item != IntPtr.Zero && SendMessageW(item, 0x014e, new UIntPtr(index), IntPtr.Zero).ToInt64() >= 0;
     }
     public static bool SelectMonitor(IntPtr hwnd, uint index) {
         IntPtr item = GetDlgItem(hwnd, 107); if (item == IntPtr.Zero) return false;
@@ -481,6 +490,29 @@ function Get-ScalingPattern {
             }
         }
         return @{ Pattern=$pattern; Detail=($details -join ' ') }
+    } finally { $graphics.Dispose(); $bitmap.Dispose() }
+}
+
+function Get-PreviewScalePattern([int[]]$bounds) {
+    if ($null -eq $bounds -or $bounds.Count -ne 4 -or $bounds[2] -le 0 -or $bounds[3] -le 0) { return '??????' }
+    $bitmap = [System.Drawing.Bitmap]::new(1, 1)
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $pattern = ''
+        foreach ($y in @(0.1, 0.5)) {
+            foreach ($x in @(0.2, 0.5, 0.8)) {
+                $sx = $bounds[0] + [int]($bounds[2] * $x)
+                $sy = $bounds[1] + [int]($bounds[3] * $y)
+                $graphics.CopyFromScreen($sx, $sy, 0, 0, [System.Drawing.Size]::new(1, 1))
+                $p = $bitmap.GetPixel(0, 0)
+                $pattern += if ($p.R -lt 60 -and $p.G -lt 60 -and $p.B -lt 60) { 'K' }
+                    elseif ($p.R -gt 150 -and $p.G -lt 100 -and $p.B -lt 100) { 'R' }
+                    elseif ($p.G -gt 150 -and $p.R -lt 100 -and $p.B -lt 100) { 'G' }
+                    elseif ($p.B -gt 150 -and $p.R -lt 100 -and $p.G -lt 100) { 'B' }
+                    else { '?' }
+            }
+        }
+        return $pattern
     } finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
 
@@ -933,6 +965,57 @@ try {
     }
     Write-Output ('Preview stop-all check: stopped=' + $previewStoppedByAll)
     if (-not $previewStoppedByAll) { throw 'Stop all did not close the preview.' }
+    $screenBounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $screenRatio = $screenBounds.Width / $screenBounds.Height
+    $canCheckPreviewPixels = $canAssertVisual -and [System.Windows.Forms.Screen]::AllScreens.Count -eq 1 -and $screenRatio -ge 1.25 -and $screenRatio -le 1.45
+    $previewModes = @(
+        @{ Index=0; Name='fit'; Keep='yes'; Pan='0'; Pattern='KKKRGB' },
+        @{ Index=1; Name='fill'; Keep='yes'; Pan='1'; Pattern='GGGGGG' },
+        @{ Index=2; Name='stretch'; Keep='no'; Pan='0'; Pattern='RGBRGB' }
+    )
+    foreach ($mode in $previewModes) {
+        if (-not [WallpaperWindowProbe]::SelectFit($appWindow, [uint32]$mode.Index) -or
+            -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $scalingFixture) -or
+            -not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not start the scaling preview.' }
+        $scaleWindow = [IntPtr]::Zero
+        $scaleChild = $null
+        $scaleBounds = $null
+        for ($i = 0; $i -lt 80; $i++) {
+            Start-Sleep -Milliseconds 250
+            $scaleWindow = [WallpaperWindowProbe]::PreviewWindow()
+            $scaleChildren = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'")
+            if ($scaleWindow -ne [IntPtr]::Zero -and $scaleChildren.Count -eq 1 -and [WallpaperWindowProbe]::WindowProcessId($scaleWindow) -eq $scaleChildren[0].ProcessId -and [WallpaperWindowProbe]::ControlVisible($scaleWindow)) {
+                $scaleChild = $scaleChildren[0]
+                $scaleBounds = [WallpaperWindowProbe]::ClientBounds($scaleWindow)
+                if ($null -ne $scaleBounds -and $scaleBounds[3] -gt 0) { break }
+            }
+        }
+        $scaleArgs = $null -ne $scaleChild -and $scaleChild.CommandLine -match ('(?:^|\s)--keepaspect=' + $mode.Keep + '(?:\s|$)') -and $scaleChild.CommandLine -match ('(?:^|\s)--panscan=' + $mode.Pan + '(?:\s|$)') -and $scaleChild.CommandLine -match '(?:^|\s)--keepaspect-window=no(?:\s|$)'
+        $scaleRatio = $null -ne $scaleBounds -and $scaleBounds[3] -gt 0 -and [Math]::Abs(($scaleBounds[2] / $scaleBounds[3]) - $screenRatio) -lt 0.05
+        $scaleForeground = $false
+        $scalePattern = ''
+        if ($scaleArgs -and $null -ne $scaleBounds) {
+            [void][WallpaperWindowProbe]::ActivateWithForegroundInput($scaleWindow)
+            $scaleForeground = [WallpaperWindowProbe]::IsForeground($scaleWindow)
+            for ($i = 0; $i -lt 12; $i++) {
+                Start-Sleep -Milliseconds 500
+                $scaleForeground = $scaleForeground -and [WallpaperWindowProbe]::IsForeground($scaleWindow)
+                $scalePattern = Get-PreviewScalePattern $scaleBounds
+                if ($scalePattern -eq $mode.Pattern) { break }
+            }
+        }
+        if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not stop the scaling preview.' }
+        $scaleStopped = $false
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 100
+            $scaleStopped = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'").Count -eq 0 -and [WallpaperWindowProbe]::ControlText($appWindow, 128) -eq 'Preview'
+            if ($scaleStopped) { break }
+        }
+        Write-Output ('Preview scaling check: mode=' + $mode.Name + '; args=' + $scaleArgs + '; ratio=' + $scaleRatio + '; foreground=' + $scaleForeground + '; observed=' + $scalePattern + '; expected=' + $mode.Pattern + '; stopped=' + $scaleStopped)
+        if (-not $canCheckPreviewPixels -or -not $scaleForeground) { Write-Output ('INCONCLUSIVE: preview pixels were not asserted for ' + $mode.Name + '.') }
+        if (-not $scaleArgs -or -not $scaleRatio -or -not $scaleStopped -or ($canCheckPreviewPixels -and $scaleForeground -and $scalePattern -ne $mode.Pattern)) { throw ('Preview scaling failed for ' + $mode.Name) }
+    }
+    if (-not [WallpaperWindowProbe]::SelectFit($appWindow, 0)) { throw 'Could not reset preview scaling.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 101, $mpv) -or
         -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoFixture)) {
         throw 'Could not populate the isolated control window.'
