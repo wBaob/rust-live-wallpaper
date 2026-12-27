@@ -139,6 +139,10 @@ Paths entered when starting a wallpaper are converted to absolute paths before t
 
 Choose a local video or image and select **Add file** to keep its path in the library. Entries show the filename first and its folder afterward, so files with the same name can be distinguished. Select an entry to put its full path in the wallpaper field, then choose a display and start it. **Remove** removes the selected entry from the list; it does not delete the file or change saved monitor assignments. Entries can be kept when files are temporarily unavailable. The library holds up to 256 paths and is stored in the same local settings file as assignments. Existing version 1 through 4 settings can be read. After this build saves settings in version 5, older builds refuse to update that file; keep a backup before downgrading. The controls have not yet been tested interactively.
 
+Select a library entry and use **Move up** or **Move down** to save its position.
+Previous, Next, and sequential auto-change use that order. Reordering does not
+restart the running wallpaper. Shuffled auto-change uses its own session order.
+
 Library paths are compared with Windows ordinal case-insensitive string comparison,
 including non-ASCII letters. This is a comparison of path text, not file identity:
 different aliases may refer to the same file, and distinct names in a

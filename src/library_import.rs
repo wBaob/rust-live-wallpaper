@@ -10,6 +10,25 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "webm", "mov", "avi", "m4v", "png", "jpg", "jpeg", "gif", "webp", "bmp",
 ];
 
+#[derive(Clone, Copy)]
+pub enum MoveDirection {
+    Up,
+    Down,
+}
+
+/// Move one selected entry without wrapping past the ends of the library.
+pub fn move_entry<T>(entries: &mut [T], index: usize, direction: MoveDirection) -> Option<usize> {
+    if index >= entries.len() {
+        return None;
+    }
+    let destination = match direction {
+        MoveDirection::Up => index.checked_sub(1)?,
+        MoveDirection::Down => index.checked_add(1).filter(|&next| next < entries.len())?,
+    };
+    entries.swap(index, destination);
+    Some(destination)
+}
+
 /// Share the folder import extensions with the native file picker.
 pub fn file_dialog_filter() -> Vec<u16> {
     let patterns = MEDIA_EXTENSIONS
@@ -81,6 +100,22 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn moving_entries_preserves_the_list_at_its_boundaries() {
+        let mut entries = ["one", "two", "three"];
+        assert_eq!(move_entry(&mut entries, 1, MoveDirection::Up), Some(0));
+        assert_eq!(entries, ["two", "one", "three"]);
+        assert_eq!(move_entry(&mut entries, 0, MoveDirection::Up), None);
+        assert_eq!(move_entry(&mut entries, 0, MoveDirection::Down), Some(1));
+        assert_eq!(entries, ["one", "two", "three"]);
+        assert_eq!(move_entry(&mut entries, 2, MoveDirection::Down), None);
+        assert_eq!(
+            move_entry(&mut entries, usize::MAX, MoveDirection::Up),
+            None
+        );
+        assert_eq!(entries, ["one", "two", "three"]);
+    }
 
     #[test]
     fn file_picker_includes_all_folder_import_formats() {

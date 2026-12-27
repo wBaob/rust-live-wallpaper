@@ -148,6 +148,8 @@ mod ui {
     const PREVIEW: usize = 128;
     const PREVIOUS_WALLPAPER: usize = 129;
     const STATUS: usize = 130;
+    const LIBRARY_MOVE_UP: usize = 131;
+    const LIBRARY_MOVE_DOWN: usize = 132;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -1748,6 +1750,34 @@ mod ui {
             "Removed from library; the file was not deleted.".into()
         }
     }
+    fn move_library_entry(state: &mut State, direction: library_import::MoveDirection) -> String {
+        if !state.settings_readable {
+            return "Settings are unavailable; library was not changed.".into();
+        }
+        let index = unsafe { SendMessageW(state.library_control, CB_GETCURSEL, 0, 0) };
+        let Ok(index) = usize::try_from(index) else {
+            return "Choose a library item to move.".into();
+        };
+        let mut next = state.library.clone();
+        let Some(selected) = library_import::move_entry(&mut next, index, direction) else {
+            return "The selected item cannot move in that direction.".into();
+        };
+        let path = match settings::location() {
+            Ok(path) => path,
+            Err(error) => return format!("Could not save library: {error}"),
+        };
+        if let Err(error) = settings::set_library(&path, next.clone()) {
+            if matches!(error, settings::PreferenceError::Read(_)) {
+                state.settings_readable = false;
+            }
+            return format!("Could not save library: {error}");
+        }
+        state.library = next;
+        if let Err(error) = unsafe { refresh_library(state, Some(selected)) } {
+            return error;
+        }
+        "Library order saved.".into()
+    }
     fn restore_saved(state: &mut State) -> String {
         disable_rotation(state);
         state.playback_status.clear();
@@ -2189,13 +2219,35 @@ mod ui {
                     30,
                     LIBRARY_REMOVE,
                 );
+                let move_up = control(
+                    hwnd,
+                    "BUTTON",
+                    "Move up",
+                    WS_TABSTOP,
+                    18,
+                    500,
+                    100,
+                    30,
+                    LIBRARY_MOVE_UP,
+                );
+                let move_down = control(
+                    hwnd,
+                    "BUTTON",
+                    "Move down",
+                    WS_TABSTOP,
+                    126,
+                    500,
+                    100,
+                    30,
+                    LIBRARY_MOVE_DOWN,
+                );
                 let fast_rendering = control(
                     hwnd,
                     "BUTTON",
                     "Fast rendering (next start; may reduce quality)",
                     WS_TABSTOP | BS_AUTOCHECKBOX as u32,
                     18,
-                    510,
+                    545,
                     500,
                     24,
                     FAST_RENDERING,
@@ -2206,7 +2258,7 @@ mod ui {
                     "Audio volume (0–100, 0 mutes)",
                     0,
                     18,
-                    545,
+                    580,
                     320,
                     20,
                     0,
@@ -2217,7 +2269,7 @@ mod ui {
                     "0",
                     WS_BORDER | WS_TABSTOP | ES_NUMBER as u32,
                     350,
-                    541,
+                    576,
                     75,
                     26,
                     VOLUME,
@@ -2228,7 +2280,7 @@ mod ui {
                     "Apply to all",
                     WS_TABSTOP,
                     435,
-                    539,
+                    574,
                     120,
                     30,
                     APPLY_VOLUME,
@@ -2239,7 +2291,7 @@ mod ui {
                     "Auto-change selected (seconds; this session)",
                     WS_TABSTOP | BS_AUTOCHECKBOX as u32,
                     18,
-                    580,
+                    615,
                     430,
                     24,
                     ROTATE,
@@ -2250,7 +2302,7 @@ mod ui {
                     "900",
                     WS_BORDER | WS_TABSTOP | ES_NUMBER as u32,
                     460,
-                    576,
+                    611,
                     95,
                     26,
                     ROTATE_SECONDS,
@@ -2261,7 +2313,7 @@ mod ui {
                     "Shuffle auto-change order (this session)",
                     WS_TABSTOP | BS_AUTOCHECKBOX as u32,
                     18,
-                    615,
+                    650,
                     430,
                     24,
                     SHUFFLE_ROTATION,
@@ -2272,7 +2324,7 @@ mod ui {
                     "Resume auto-change on app launch",
                     WS_TABSTOP | BS_AUTOCHECKBOX as u32,
                     18,
-                    650,
+                    685,
                     430,
                     24,
                     RESTORE_ROTATION,
@@ -2286,7 +2338,7 @@ mod ui {
                         | WS_VSCROLL
                         | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
                     18,
-                    685,
+                    720,
                     540,
                     50,
                     STATUS,
@@ -2315,6 +2367,8 @@ mod ui {
                     || import_button.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
+                    || move_up.is_null()
+                    || move_down.is_null()
                 {
                     return -1;
                 }
@@ -2677,6 +2731,21 @@ mod ui {
                         STATE.with(|slot| {
                             if let Some(state) = slot.borrow_mut().as_mut() {
                                 let message = change_library(state, id == LIBRARY_ADD);
+                                set_text(state.status, &message);
+                            }
+                        });
+                    }
+                    LIBRARY_MOVE_UP | LIBRARY_MOVE_DOWN
+                        if ((w >> 16) & 0xffff) == BN_CLICKED as usize =>
+                    {
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow_mut().as_mut() {
+                                let direction = if id == LIBRARY_MOVE_UP {
+                                    library_import::MoveDirection::Up
+                                } else {
+                                    library_import::MoveDirection::Down
+                                };
+                                let message = move_library_entry(state, direction);
                                 set_text(state.status, &message);
                             }
                         });

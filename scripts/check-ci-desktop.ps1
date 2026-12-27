@@ -332,6 +332,10 @@ public static class WallpaperWindowProbe {
         IntPtr item = GetDlgItem(hwnd, 115);
         return item != IntPtr.Zero && SendMessageW(item, 0x014e, new UIntPtr(index), IntPtr.Zero).ToInt64() >= 0;
     }
+    public static int LibrarySelectionIndex(IntPtr hwnd) {
+        IntPtr item = GetDlgItem(hwnd, 115);
+        return item == IntPtr.Zero ? -1 : SendMessageW(item, 0x0147, UIntPtr.Zero, IntPtr.Zero).ToInt32();
+    }
     public static bool SelectLibraryAndNotify(IntPtr hwnd, uint index) {
         IntPtr item = GetDlgItem(hwnd, 115);
         if (item == IntPtr.Zero || SendMessageW(item, 0x014e, new UIntPtr(index), IntPtr.Zero).ToInt64() < 0) return false;
@@ -1268,6 +1272,25 @@ try {
     $selectionCorrect = [WallpaperWindowProbe]::SelectLibraryAndNotify($appWindow, 2) -and [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $secondFixture
     Write-Output ('Library display check: labelsCorrect=' + $labelsCorrect + '; selectionRetainsFullPath=' + $selectionCorrect)
     if (-not $labelsCorrect -or -not $selectionCorrect) { throw 'Library labels or selection did not preserve the expected paths.' }
+    $beforeReorderHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 131)) { throw 'Move up button is unavailable.' }
+    $afterMoveUp = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $upOrder = @($afterMoveUp.library | ForEach-Object { [string]::new([char[]]$_) })
+    $movedUp = $upOrder.Count -eq 3 -and $upOrder[0] -eq $fixture -and $upOrder[1] -eq $secondFixture -and $upOrder[2] -eq $missingFixture -and
+        [WallpaperWindowProbe]::LibrarySelectionIndex($appWindow) -eq 1 -and [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $secondFixture
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 132)) { throw 'Move down button is unavailable.' }
+    $afterMoveDown = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $downOrder = @($afterMoveDown.library | ForEach-Object { [string]::new([char[]]$_) })
+    $movedDown = $downOrder.Count -eq 3 -and $downOrder[0] -eq $fixture -and $downOrder[1] -eq $missingFixture -and $downOrder[2] -eq $secondFixture -and
+        [WallpaperWindowProbe]::LibrarySelectionIndex($appWindow) -eq 2
+    $settingsBeforeBoundary = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::SelectLibraryItem($appWindow, 0) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 131)) { throw 'Could not test the library boundary.' }
+    $boundaryKept = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $settingsBeforeBoundary -and
+        [WallpaperWindowProbe]::ControlStatus($appWindow) -eq 'The selected item cannot move in that direction.'
+    $afterReorderHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    $reorderPlayerKept = $beforeReorderHosts.Count -eq 1 -and $afterReorderHosts.Count -eq 1 -and $beforeReorderHosts[0].ProcessId -eq $afterReorderHosts[0].ProcessId
+    Write-Output ('Library reorder check: upSaved=' + $movedUp + '; downSaved=' + $movedDown + '; boundaryKept=' + $boundaryKept + '; playerKept=' + $reorderPlayerKept)
+    if (-not $movedUp -or -not $movedDown -or -not $boundaryKept -or -not $reorderPlayerKept) { throw 'Library reorder did not preserve order, selection, or playback.' }
     Remove-Item -LiteralPath $missingFixture -Force
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture)) { throw 'Could not select the current test wallpaper.' }
     $beforeNext = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
