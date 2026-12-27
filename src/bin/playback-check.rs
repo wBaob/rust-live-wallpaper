@@ -190,6 +190,79 @@ mod test {
         }
         Ok(())
     }
+    pub fn fps_probe() -> Result<(), Box<dyn std::error::Error>> {
+        if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+            || std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+        {
+            return Err("FPS experiment requires an isolated GitHub-hosted runner".into());
+        }
+        let mut args = std::env::args_os().skip(2);
+        let exe = args.next().ok_or("missing mpv path")?;
+        let video = args.next().ok_or("missing video path")?;
+        if args.next().is_some() {
+            return Err("unexpected argument".into());
+        }
+        for filtered in [false, true] {
+            let (server, pipe) = ipc::connected_pair()?;
+            let mut command = Command::new(&exe);
+            command.args([
+                "--no-config",
+                "--vo=null",
+                "--audio=no",
+                "--hwdec=no",
+                "--loop-file=inf",
+                "--input-ipc-client=fd://0",
+                "--no-input-terminal",
+                "--really-quiet",
+            ]);
+            if filtered {
+                command
+                    .arg("--vf=lavfi=[select='isnan(prev_selected_t)+gte(t-prev_selected_t,0.2)']");
+            }
+            let child = command
+                .arg("--")
+                .arg(&video)
+                .creation_flags(0x08000000)
+                .stdin(Stdio::from(server))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let mut player = Player(child);
+            let mut client = Client {
+                pipe,
+                buffer: Vec::new(),
+                id: 0,
+            };
+            let deadline = Instant::now() + Duration::from_secs(7);
+            let mut previous = None;
+            let mut loops = 0;
+            let mut samples = Vec::new();
+            while Instant::now() < deadline {
+                if player.0.try_wait()?.is_some() {
+                    return Err(format!("mpv exited in filtered={filtered} experiment").into());
+                }
+                if let Some(position) = client.position()? {
+                    if previous.is_some_and(|last| position + 0.5 < last) {
+                        loops += 1;
+                    }
+                    previous = Some(position);
+                    let response =
+                        client.request(serde_json::json!(["get_property", "estimated-vf-fps"]))?;
+                    if let Some(fps) = response["data"]
+                        .as_f64()
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                    {
+                        samples.push(fps);
+                    }
+                }
+                thread::sleep(Duration::from_millis(137));
+            }
+            samples.sort_by(f64::total_cmp);
+            let median = samples.get(samples.len() / 2).copied();
+            println!("FPS experiment: filtered={filtered}; samples={}; median={median:?}; observedLoops={loops}", samples.len());
+        }
+        Ok(())
+    }
     pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut args = std::env::args_os().skip(1);
         let exe = args
@@ -375,6 +448,16 @@ mod test {
 }
 #[cfg(windows)]
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|value| value == "--fps-experiment")
+    {
+        if let Err(error) = test::fps_probe() {
+            eprintln!("FPS experiment inconclusive: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|value| value == "--manual-transport-helper")
