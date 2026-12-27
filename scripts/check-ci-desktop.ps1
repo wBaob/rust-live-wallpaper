@@ -13,6 +13,8 @@ $videoFixture1080 = (Resolve-Path -LiteralPath './tests/fixtures/alternating-108
 $audioFixture = Join-Path $work 'test-tone.wav'
 $scalingFixture = Join-Path $work 'scaling.png'
 $secondFixture = Join-Path $work 'animation-second.gif'
+$unicodeFixture = Join-Path $work 'ДОЖДЬ.gif'
+$unicodeCaseVariant = Join-Path $work 'дождь.gif'
 $missingFixture = Join-Path $work 'animation-missing.gif'
 $invalidFixture = Join-Path $work 'animation-invalid.gif'
 $importFolder = Join-Path $work 'import-folder'
@@ -45,6 +47,7 @@ $mpv = $players[0].FullName
 $gif = 'R0lGODlhQABAAIEAAPAQwAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwAAAAAQABAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAAh+QQBMgABACwAAAAAQABAAIEQ4FAAAAAAAAAAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAA7'
 [System.IO.File]::WriteAllBytes($fixture, [Convert]::FromBase64String($gif))
 [System.IO.File]::Copy($fixture, $secondFixture)
+[System.IO.File]::Copy($fixture, $unicodeFixture)
 [System.IO.File]::Copy($fixture, $missingFixture)
 [System.IO.File]::WriteAllBytes($invalidFixture, [byte[]]@())
 # A synthetic test tone is used only with mpv's null audio output below.
@@ -1150,6 +1153,17 @@ try {
         if ($frame -and ($autoResumedSequence.Length -eq 0 -or $autoResumedSequence[$autoResumedSequence.Length - 1] -ne $frame[0])) { $autoResumedSequence += $frame }
     }
     Write-Output ('Fullscreen automatic pause check: foreground=' + $fullscreenForeground + '; probe=' + $fullscreenProbe + '; paused=' + $autoPausedFrames + '; resumed=' + $autoResumedSequence)
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $unicodeFixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 116) -or
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $unicodeCaseVariant) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 116)) { throw 'Could not check Unicode library entries.' }
+    $unicodeDuplicate = [WallpaperWindowProbe]::ControlStatus($appWindow) -eq 'That file is already in the library.'
+    $unicodeSaved = @( (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).library ).Count -eq 1
+    if (-not [WallpaperWindowProbe]::SelectLibraryItem($appWindow, 0) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 117)) { throw 'Could not remove the Unicode test entry.' }
+    $unicodeRemoved = @( (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).library ).Count -eq 0
+    Write-Output ('Unicode library case check: duplicateRejected=' + $unicodeDuplicate + '; savedOnce=' + $unicodeSaved + '; removed=' + $unicodeRemoved)
+    if (-not $unicodeDuplicate -or -not $unicodeSaved -or -not $unicodeRemoved) { throw 'Unicode library case check failed.' }
     foreach ($entry in @($fixture, $missingFixture, $secondFixture)) {
         if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $entry) -or
             -not [WallpaperWindowProbe]::ClickControl($appWindow, 116)) { throw 'Could not add the test library entry.' }

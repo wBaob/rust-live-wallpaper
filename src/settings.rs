@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
 use windows_sys::Win32::Storage::FileSystem::{
     MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 };
@@ -184,7 +185,9 @@ pub fn load(path: &Path) -> io::Result<Option<Settings>> {
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             let entry = PathBuf::from(OsString::from_wide(&units));
             if !valid_library_entry(&entry)
-                || library.iter().any(|old| same_library_entry(old, &entry))
+                || library
+                    .iter()
+                    .any(|old| same_legacy_library_entry(old, &entry))
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -300,7 +303,9 @@ fn valid_library_entry(path: &Path) -> bool {
     let units: Vec<u16> = path.as_os_str().encode_wide().collect();
     path.is_absolute() && !units.is_empty() && units.len() <= 32767 && !units.contains(&0)
 }
-pub fn same_library_entry(a: &Path, b: &Path) -> bool {
+// Older versions allowed paths whose non-ASCII letters differ only in case.
+// Retain their validation rule when reading and writing existing settings.
+fn same_legacy_library_entry(a: &Path, b: &Path) -> bool {
     fn fold(c: u16) -> u16 {
         if (b'A' as u16..=b'Z' as u16).contains(&c) {
             c + 32
@@ -312,6 +317,19 @@ pub fn same_library_entry(a: &Path, b: &Path) -> bool {
         .encode_wide()
         .map(fold)
         .eq(b.as_os_str().encode_wide().map(fold))
+}
+pub fn same_library_entry(a: &Path, b: &Path) -> bool {
+    let a: Vec<u16> = a.as_os_str().encode_wide().collect();
+    let b: Vec<u16> = b.as_os_str().encode_wide().collect();
+    let (Ok(a_len), Ok(b_len)) = (i32::try_from(a.len()), i32::try_from(b.len())) else {
+        return a == b;
+    };
+    if a.is_empty() || b.is_empty() {
+        return a == b;
+    }
+    // Explicit lengths preserve Windows paths containing unpaired UTF-16 surrogates.
+    let result = unsafe { CompareStringOrdinal(a.as_ptr(), a_len, b.as_ptr(), b_len, 1) };
+    result == CSTR_EQUAL || (result == 0 && a == b)
 }
 pub fn add_to_library(library: &mut Vec<PathBuf>, path: PathBuf) -> io::Result<bool> {
     if !valid_library_entry(&path) {
@@ -520,13 +538,29 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
         )?;
     }
     let mut library: Vec<PathBuf> = Vec::new();
+    if settings.library.len() > 256 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "library is full",
+        ));
+    }
     for entry in &settings.library {
-        if !add_to_library(&mut library, entry.clone())? {
+        if !valid_library_entry(entry) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid library path",
+            ));
+        }
+        if library
+            .iter()
+            .any(|old| same_legacy_library_entry(old, entry))
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "duplicate library entry",
             ));
         }
+        library.push(entry.clone());
     }
     let library: Vec<Vec<u16>> = library
         .iter()
@@ -613,6 +647,46 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn library_matches_unicode_case_and_preserves_old_entries() {
+        let upper = PathBuf::from(r"C:\Обои\ДОЖДЬ.gif");
+        let lower = PathBuf::from(r"c:\обои\дождь.GIF");
+        let other = PathBuf::from(r"C:\Обои\снег.gif");
+        assert!(same_library_entry(&upper, &lower));
+        assert!(!same_library_entry(&upper, &other));
+        let unusual = PathBuf::from(OsString::from_wide(&[
+            b'C' as u16,
+            b':' as u16,
+            b'\\' as u16,
+            0xd800,
+        ]));
+        assert!(same_library_entry(&unusual, &unusual));
+        let mut library = vec![upper.clone(), other.clone()];
+        assert!(!add_to_library(&mut library, lower.clone()).unwrap());
+        assert_eq!(
+            next_library_index(&library, Some(&lower), |_| true),
+            Some(1)
+        );
+
+        // Existing files may have been saved with both spellings by older builds.
+        // Loading and changing another preference must preserve both paths.
+        let path = std::env::temp_dir().join(format!(
+            "rust-wallpaper-unicode-library-{}-{}.json",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let saved = Settings {
+            library: vec![upper, lower],
+            ..Settings::default()
+        };
+        save(&path, &saved).unwrap();
+        assert_eq!(load(&path).unwrap().unwrap().library, saved.library);
+        set_restore_on_launch(&path, true).unwrap();
+        let reloaded = load(&path).unwrap().unwrap();
+        assert!(reloaded.restore_on_launch);
+        assert_eq!(reloaded.library, saved.library);
+        fs::remove_file(path).unwrap();
+    }
     #[test]
     fn next_library_entry_wraps_skips_missing_and_does_not_restart_the_current_file() {
         let library = [

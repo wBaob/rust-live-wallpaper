@@ -132,6 +132,12 @@ Paths entered when starting a wallpaper are converted to absolute paths before t
 
 Choose a local video or image and select **Add file** to keep its path in the library. Entries show the filename first and its folder afterward, so files with the same name can be distinguished. Select an entry to put its full path in the wallpaper field, then choose a display and start it. **Remove** removes the selected entry from the list; it does not delete the file or change saved monitor assignments. Entries can be kept when files are temporarily unavailable. The library holds up to 256 paths and is stored in the same local settings file as assignments. Existing version 1 through 4 settings can be read. After this build saves settings in version 5, older builds refuse to update that file; keep a backup before downgrading. The controls have not yet been tested interactively.
 
+Library paths are compared with Windows ordinal case-insensitive string comparison,
+including non-ASCII letters. This is a comparison of path text, not file identity:
+different aliases may refer to the same file, and distinct names in a
+case-sensitive folder may compare equal. Paths already saved by older builds are
+preserved even if they now compare equal; remove unwanted duplicates manually.
+
 You can also drop one file or folder onto the control window to put its path in the wallpaper field. Dropping a file does not start it or add it to the library; use **Start wallpaper** or **Add file** afterward. A dropped folder can be used with **Import folder**. Multiple simultaneous paths are rejected without changing the field. On isolated Windows runners, a simulated mouse drag from a test window selected a file with a Unicode name without starting playback. The drop-message handler was also checked with a folder and multiple paths. Dragging from Explorer has not yet been verified interactively.
 
 **Import folder** opens a folder picker where you can select a folder or type its path; if the wallpaper field already contains a folder, it imports that folder directly. It scans direct files in a background thread, skips duplicates, and reports entries that do not fit in the library. It accepts MP4, MKV, WebM, MOV, AVI, M4V, PNG, JPEG, GIF, WebP and BMP extensions; matching an extension does not guarantee a file can be played. Subfolders and links inside the folder are not followed. A folder with more than 4096 entries is rejected without changing the library.
