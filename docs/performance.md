@@ -109,3 +109,10 @@ further investigation before the filter can be considered for use. On the
 2 fps GIF, both versions reported 2 fps; neither recorded a position wrap, so
 this check does not establish GIF looping. These estimated rates do not verify
 actual displayed frames or the impact on CPU, GPU, power, or image quality.
+
+A [repeat run](https://github.com/wBaob/rust-live-wallpaper/actions/runs/52139287631)
+also measured the time between observed position wraps. On both runners, the
+median was about 0.95 seconds unfiltered and 0.81 seconds with the filter.
+Position was sampled roughly every 137 milliseconds, so these timings are
+coarse. The shorter filtered interval is consistent with faster looping, and
+the expression is not suitable for application use without further work.
