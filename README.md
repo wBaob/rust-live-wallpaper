@@ -38,6 +38,10 @@ Build the binaries with `cargo build --release --bins` on Windows, then run `wal
 
 The control window starts within the primary monitor's work area and can be resized. Scroll bars and the mouse wheel expose controls outside the visible area; keyboard navigation also attempts to reveal the focused control. Mixed-DPI behavior has not been validated.
 
+The status area at the bottom can be scrolled and its text selected and copied.
+New status messages replace the previous message; it is not an error history.
+Messages can contain local file paths, so review them before sharing.
+
 **Preview** opens the selected file in a separate, muted mpv window without changing the wallpaper or saved settings. It uses the selected scaling mode and initially approximates the selected monitor's aspect ratio, or the bounding rectangle of the entire desktop. If display geometry is unavailable it falls back to 16:9 and reports this in the status. Resizing the preview, changing settings while it is open, mixed DPI, or unusual monitor layouts can make its framing differ from the wallpaper. Use **Close preview**, close that window, or choose **Stop all** to end it. On isolated Windows runners, a synthetic GIF visibly animated in the preview, the controls and window closed it, and its process ended after abrupt control-app termination. Physical hardware and other media have not been verified.
 
 The control window's **Fast rendering (next start; may reduce quality)** option enables mpv's built-in `fast` profile for newly started or restored wallpapers. It defaults to off; existing players keep their current profile. The choice is saved when the checkbox changes, even before playback starts. If settings cannot be read or saved, the checkbox returns to its previous value. The command-line host accepts `--fast-rendering`. This profile can trade rendering quality for lower resource use, but its effect varies with the media, output size, and graphics hardware; it is not a guaranteed performance improvement.

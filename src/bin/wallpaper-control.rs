@@ -147,6 +147,7 @@ mod ui {
     const RESTORE_ROTATION: usize = 127;
     const PREVIEW: usize = 128;
     const PREVIOUS_WALLPAPER: usize = 129;
+    const STATUS: usize = 130;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -2259,14 +2260,17 @@ mod ui {
                 );
                 let status = control(
                     hwnd,
-                    "STATIC",
+                    "EDIT",
                     "Choose mpv and a wallpaper file to begin.",
-                    0,
+                    WS_BORDER
+                        | WS_TABSTOP
+                        | WS_VSCROLL
+                        | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
                     18,
                     685,
                     540,
                     50,
-                    0,
+                    STATUS,
                 );
                 if monitor.is_null()
                     || battery.is_null()

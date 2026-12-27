@@ -152,6 +152,7 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
     [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr hwnd);
+    [DllImport("user32.dll", EntryPoint="GetWindowLongW")] static extern int GetWindowLongW(IntPtr hwnd, int index);
     [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
     [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref NotifyIconIdentifier identifier, out Rect rect);
@@ -416,15 +417,27 @@ public static class WallpaperWindowProbe {
         uint pid; GetWindowThreadProcessId(root, out pid);
         return ClassName(root) == "CabinetWClass" && pid == shellPid && PostMessageW(root, 0x0010, UIntPtr.Zero, IntPtr.Zero);
     }
-    public static string ControlStatus(IntPtr hwnd) {
-        IntPtr previous = IntPtr.Zero; string last = "";
-        for (int i=0; i<128; i++) {
-            IntPtr item = FindWindowExW(hwnd, previous, "Static", null);
-            if (item == IntPtr.Zero || item == previous) break;
-            var value = new StringBuilder(1024); GetWindowTextW(item, value, value.Capacity);
-            last = value.ToString(); previous = item;
-        }
-        return last;
+    public static string ControlStatus(IntPtr hwnd) { return ControlText(hwnd, 130); }
+    public static string CheckStatusArea(IntPtr hwnd) {
+        IntPtr item = GetDlgItem(hwnd, 130);
+        if (item == IntPtr.Zero || ClassName(item) != "Edit") return "missing";
+        string original = ControlText(hwnd, 130);
+        var builder = new StringBuilder();
+        for (int i = 0; i < 12; i++) { if (i > 0) builder.Append("\r\n"); builder.Append("Diagnostic line ").Append(i); }
+        string sample = builder.ToString();
+        try {
+            if (SendText(item, 0x000c, UIntPtr.Zero, sample) == IntPtr.Zero) return "set-failed";
+            int style = GetWindowLongW(item, -16);
+            bool readOnly = (style & 0x0800) != 0 && (style & 0x00010000) != 0;
+            SendMessageW(item, 0x00b1, UIntPtr.Zero, new IntPtr(6));
+            bool selectable = SendMessageW(item, 0x00b0, UIntPtr.Zero, IntPtr.Zero).ToInt64() != 0;
+            SendMessageW(item, 0x0102, new UIntPtr((uint)'X'), IntPtr.Zero);
+            bool unchanged = ControlText(hwnd, 130) == sample;
+            long lines = SendMessageW(item, 0x00ba, UIntPtr.Zero, IntPtr.Zero).ToInt64();
+            SendMessageW(item, 0x00b6, UIntPtr.Zero, new IntPtr(20));
+            bool scrollable = lines >= 12 && SendMessageW(item, 0x00ce, UIntPtr.Zero, IntPtr.Zero).ToInt64() > 0;
+            return "readOnly=" + readOnly + "; selectable=" + selectable + "; unchanged=" + unchanged + "; scrollable=" + scrollable;
+        } finally { SendText(item, 0x000c, UIntPtr.Zero, original); }
     }
     public static string DesktopTopology() {
         IntPtr previous = IntPtr.Zero; var rows = new System.Collections.Generic.List<string>();
@@ -861,6 +874,9 @@ try {
         $appWindow = [WallpaperWindowProbe]::ControlWindow()
     }
     if ($appWindow -eq [IntPtr]::Zero) { throw 'Control window did not appear on the isolated runner.' }
+    $statusArea = [WallpaperWindowProbe]::CheckStatusArea($appWindow)
+    Write-Output ('Status area check: ' + $statusArea)
+    if ($statusArea -ne 'readOnly=True; selectable=True; unchanged=True; scrollable=True') { throw 'Status area did not preserve selectable, read-only, scrollable text.' }
     $navigationLayout = [WallpaperWindowProbe]::NavigationButtonsDoNotOverlap($appWindow)
     Write-Output ('Library navigation layout check: nonOverlapping=' + $navigationLayout)
     if (-not $navigationLayout) { throw 'Library navigation controls overlap.' }
