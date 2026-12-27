@@ -41,6 +41,7 @@ Next starts at the beginning.
 To cycle automatically for a running selected target, set the interval in seconds
 and enable Auto-change selected. It is session-only and stops after a manual
 start, stop, restore, or target/display change. Pauses defer the next change.
+Failed files are skipped during auto-change. Disable and re-enable it to retry.
 Select Shuffle auto-change order before enabling auto-change to use a randomized
 order for that session. Stop auto-change before changing the shuffle choice.
 To resume it after reopening the app, enable Resume auto-change on app launch

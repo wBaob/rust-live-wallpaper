@@ -1504,9 +1504,22 @@ try {
         $followedRecovery = $rotationHosts.Count -eq 1 -and $rotationHosts[0].CommandLine.Contains($fixture) -and $rotationHosts[0].ProcessId -ne $validHostPid -and [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $fixture
         if ($followedRecovery) { break }
     }
+    $continuedPastBad = $false
+    $returnedWithoutRetry = $false
+    $repeatedFailure = $false
+    for ($i = 0; $i -lt 140 -and $followedRecovery; $i++) {
+        Start-Sleep -Milliseconds 250
+        $repeatedFailure = $repeatedFailure -or [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Player for'
+        $rotationHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        if ($rotationHosts.Count -ne 1) { continue }
+        $rotationSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        $rotationMedia = [string]::new([char[]]$rotationSettings.media)
+        if ($rotationMedia -eq $secondFixture -and $rotationHosts[0].CommandLine.Contains($secondFixture)) { $continuedPastBad = $true }
+        if ($continuedPastBad -and $rotationMedia -eq $fixture -and $rotationHosts[0].CommandLine.Contains($fixture)) { $returnedWithoutRetry = $true; break }
+    }
     [void][WallpaperWindowProbe]::ClickControl($appWindow, 122)
-    Write-Output ('Auto-change recovery check: firstFieldUpdated=' + $followedFirst + '; firstUsesDefault=' + $followedDefaultProfile + '; failedFieldKept=' + $failedFieldKept + '; nextFieldUpdated=' + $followedRecovery)
-    if (-not $followedFirst -or -not $followedDefaultProfile -or -not $failedFieldKept -or -not $followedRecovery) { throw 'Auto-change did not preserve selection or rendering preference across a failed replacement.' }
+    Write-Output ('Auto-change recovery check: firstFieldUpdated=' + $followedFirst + '; firstUsesDefault=' + $followedDefaultProfile + '; failedFieldKept=' + $failedFieldKept + '; nextFieldUpdated=' + $followedRecovery + '; continuedPastBad=' + $continuedPastBad + '; returnedWithoutRetry=' + $returnedWithoutRetry + '; repeatedFailure=' + $repeatedFailure)
+    if (-not $followedFirst -or -not $followedDefaultProfile -or -not $failedFieldKept -or -not $followedRecovery -or -not $continuedPastBad -or -not $returnedWithoutRetry -or $repeatedFailure) { throw 'Auto-change did not recover or skipped a failed candidate incorrectly.' }
     # Add a third valid candidate; the shuffle order is session-specific and can
     # place the invalid candidate anywhere, so allow it to fail between changes.
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $importFirst) -or

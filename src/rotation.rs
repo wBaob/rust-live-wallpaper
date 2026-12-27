@@ -12,6 +12,32 @@ pub struct PausePolicy {
     pub maximized: bool,
 }
 
+/// Failed candidates are skipped until this rotation session is restarted.
+#[derive(Default)]
+pub struct FailedCandidates(Vec<PathBuf>);
+impl FailedCandidates {
+    pub fn record(&mut self, path: &Path) {
+        if !self.contains(path) {
+            self.0.push(path.to_path_buf());
+        }
+    }
+    pub fn contains(&self, path: &Path) -> bool {
+        self.0
+            .iter()
+            .any(|old| settings::same_library_entry(old, path))
+    }
+    pub fn retain_library(&mut self, library: &[PathBuf]) {
+        self.0.retain(|failed| {
+            library
+                .iter()
+                .any(|item| settings::same_library_entry(item, failed))
+        });
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// Use one randomized order for the session, while retaining original library indices.
 pub fn next_shuffled_candidate(
     library: &[PathBuf],
@@ -89,6 +115,45 @@ impl Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_files_are_skipped_until_a_new_rotation_session() {
+        let files = [r"C:\one.gif", r"C:\broken.gif", r"C:\two.gif"].map(PathBuf::from);
+        let mut failed = FailedCandidates::default();
+        failed.record(&files[1]);
+        failed.record(Path::new(r"c:\BROKEN.gif"));
+        assert_eq!(failed.0.len(), 1);
+        assert_eq!(
+            next_candidate(&files, &files[0], Some(&files[0]), |path| !failed
+                .contains(path)),
+            Some(2)
+        );
+        assert_eq!(
+            next_candidate(&files, &files[2], Some(&files[2]), |path| !failed
+                .contains(path)),
+            Some(0)
+        );
+        assert_eq!(
+            next_candidate(&files[..2], &files[1], Some(&files[0]), |path| !failed
+                .contains(path)),
+            None
+        );
+        let order = RandomState::new();
+        assert_eq!(
+            next_shuffled_candidate(&files, &files[0], Some(&files[0]), &order, |path| !failed
+                .contains(path)),
+            Some(2)
+        );
+        failed.retain_library(&[files[0].clone(), files[2].clone()]);
+        assert!(failed.is_empty());
+        assert_eq!(
+            next_candidate(&files, &files[0], Some(&files[0]), |path| !failed
+                .contains(path)),
+            Some(1)
+        );
+        failed.record(&files[1]);
+        assert!(!failed.is_empty());
+        assert!(FailedCandidates::default().is_empty());
+    }
     #[test]
     fn interval_is_bounded_and_postponement_avoids_catch_up() {
         assert!(parse_interval("4").is_none());

@@ -200,6 +200,7 @@ mod ui {
         fit: Fit,
         options: PlaybackOptions,
         cursor: PathBuf,
+        failed: rotation::FailedCandidates,
         shuffle_order: Option<std::hash::RandomState>,
         seconds: u64,
         schedule: rotation::Schedule,
@@ -802,6 +803,7 @@ mod ui {
             fit: assignment.fit,
             options,
             cursor,
+            failed: rotation::FailedCandidates::default(),
             shuffle_order: shuffle.then(std::hash::RandomState::new),
             seconds: interval.as_secs(),
             schedule: rotation::Schedule::new(interval, now),
@@ -966,6 +968,7 @@ mod ui {
             rotation.schedule.postpone(now);
         } else if rotation.schedule.due(now) {
             rotation.schedule.postpone(now);
+            rotation.failed.retain_library(&state.library);
             if rotation_deferred(&rotation, active_policy) {
                 unsafe {
                     set_text(
@@ -989,11 +992,11 @@ mod ui {
                         &rotation.cursor,
                         playing,
                         order,
-                        |path| path.is_file(),
+                        |path| !rotation.failed.contains(path) && path.is_file(),
                     )
                 } else {
                     rotation::next_candidate(&state.library, &rotation.cursor, playing, |path| {
-                        path.is_file()
+                        !rotation.failed.contains(path) && path.is_file()
                     })
                 }
             } {
@@ -1012,6 +1015,17 @@ mod ui {
                         set_text(state.status, "Auto-change: starting the next wallpaper.");
                     },
                     Err(error) => {
+                        if !next.is_file() {
+                            rotation.failed.record(&next);
+                            unsafe {
+                                set_text(
+                                    state.status,
+                                    "Auto-change skipped a file that became unavailable.",
+                                );
+                            }
+                            state.rotation = Some(rotation);
+                            return;
+                        }
                         disable_rotation(state);
                         unsafe {
                             set_text(state.status, &format!("Auto-change stopped: {error}"));
@@ -1020,11 +1034,16 @@ mod ui {
                     }
                 }
             } else {
+                let failed = !rotation.failed.is_empty();
                 disable_rotation(state);
                 unsafe {
                     set_text(
                         state.status,
-                        "Auto-change stopped: no other available library file.",
+                        if failed {
+                            "Auto-change stopped: no other available library file. Re-enable to retry failed files."
+                        } else {
+                            "Auto-change stopped: no other available library file."
+                        },
                     );
                 }
                 return;
@@ -3000,6 +3019,18 @@ mod ui {
                                     state.reported_running = false;
                                 }
                                 Err(error) => {
+                                    if let (Some(rotation), Some(request)) =
+                                        (state.rotation.as_mut(), pending.save.as_ref())
+                                    {
+                                        if rotation.target == target
+                                            && settings::same_library_entry(
+                                                &rotation.cursor,
+                                                &request.media,
+                                            )
+                                        {
+                                            rotation.failed.record(&request.media);
+                                        }
+                                    }
                                     failure = Some(format!("Player for {target:?}: {error}"))
                                 }
                             }
