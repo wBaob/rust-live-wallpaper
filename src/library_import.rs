@@ -6,6 +6,21 @@ use std::{
 };
 
 const MAX_ENTRIES: usize = 4096;
+const MEDIA_EXTENSIONS: &[&str] = &[
+    "mp4", "mkv", "webm", "mov", "avi", "m4v", "png", "jpg", "jpeg", "gif", "webp", "bmp",
+];
+
+/// Share the folder import extensions with the native file picker.
+pub fn file_dialog_filter() -> Vec<u16> {
+    let patterns = MEDIA_EXTENSIONS
+        .iter()
+        .map(|extension| format!("*.{extension}"))
+        .collect::<Vec<_>>()
+        .join(";");
+    format!("Video and image files\0{patterns}\0All files\0*.*\0\0")
+        .encode_utf16()
+        .collect()
+}
 
 /// Put the filename first while keeping the folder available to disambiguate it.
 pub fn display_label(path: &Path) -> OsString {
@@ -27,12 +42,9 @@ fn supported(path: &Path) -> bool {
     path.extension()
         .and_then(|value| value.to_str())
         .is_some_and(|extension| {
-            [
-                "mp4", "mkv", "webm", "mov", "avi", "m4v", "png", "jpg", "jpeg", "gif", "webp",
-                "bmp",
-            ]
-            .iter()
-            .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+            MEDIA_EXTENSIONS
+                .iter()
+                .any(|candidate| extension.eq_ignore_ascii_case(candidate))
         })
 }
 
@@ -69,6 +81,19 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn file_picker_includes_all_folder_import_formats() {
+        let filter = String::from_utf16(&file_dialog_filter()).unwrap();
+        let parts: Vec<_> = filter.split('\0').collect();
+        assert_eq!(parts[0], "Video and image files");
+        for extension in MEDIA_EXTENSIONS {
+            assert!(parts[1]
+                .split(';')
+                .any(|pattern| pattern == format!("*.{extension}")));
+        }
+        assert_eq!(&parts[2..], &["All files", "*.*", "", ""]);
+    }
 
     #[test]
     fn labels_lead_with_filename_and_distinguish_folders() {
