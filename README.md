@@ -137,6 +137,8 @@ including non-ASCII letters. This is a comparison of path text, not file identit
 different aliases may refer to the same file, and distinct names in a
 case-sensitive folder may compare equal. Paths already saved by older builds are
 preserved even if they now compare equal; remove unwanted duplicates manually.
+On isolated Windows and Windows Server 2022 runners, the controls rejected a
+second spelling of a Cyrillic filename and removed the test entry successfully.
 
 You can also drop one file or folder onto the control window to put its path in the wallpaper field. Dropping a file does not start it or add it to the library; use **Start wallpaper** or **Add file** afterward. A dropped folder can be used with **Import folder**. Multiple simultaneous paths are rejected without changing the field. On isolated Windows runners, a simulated mouse drag from a test window selected a file with a Unicode name without starting playback. The drop-message handler was also checked with a folder and multiple paths. Dragging from Explorer has not yet been verified interactively.
 
