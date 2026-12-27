@@ -25,6 +25,11 @@ $importIgnored = Join-Path $importFolder 'ignored.txt'
 $importNestedFile = Join-Path $importNested 'nested.gif'
 $pickerFolder = Join-Path $work 'picker-folder'
 $pickerFile = Join-Path $pickerFolder 'picked.gif'
+$mediaPickerFolder = Join-Path $work 'media-picker'
+$mediaPickerWebp = Join-Path $mediaPickerFolder 'picker-webp.webp'
+$mediaPickerBmp = Join-Path $mediaPickerFolder 'picker-bmp.bmp'
+$mediaPickerM4v = Join-Path $mediaPickerFolder 'picker-m4v.m4v'
+$mediaPickerIgnored = Join-Path $mediaPickerFolder 'picker-ignored.txt'
 $stdoutPath = Join-Path $work 'host-out.txt'
 $stderrPath = Join-Path $work 'host-error.txt'
 $asset = 'https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-pc-windows-msvc.zip'
@@ -78,8 +83,13 @@ try {
 [System.IO.File]::Copy($fixture, $importNestedFile)
 [System.IO.Directory]::CreateDirectory($pickerFolder) | Out-Null
 [System.IO.File]::Copy($fixture, $pickerFile)
+[System.IO.Directory]::CreateDirectory($mediaPickerFolder) | Out-Null
+foreach ($path in @($mediaPickerWebp, $mediaPickerBmp, $mediaPickerM4v, $mediaPickerIgnored)) {
+    [System.IO.File]::WriteAllBytes($path, [byte[]]@())
+}
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName UIAutomationClient
 $scalingImage = [System.Drawing.Bitmap]::new(400, 100)
 $scalingGraphics = [System.Drawing.Graphics]::FromImage($scalingImage)
 try {
@@ -141,6 +151,7 @@ public static class WallpaperWindowProbe {
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
     [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref NotifyIconIdentifier identifier, out Rect rect);
@@ -274,6 +285,22 @@ public static class WallpaperWindowProbe {
             if (ClassName(item) == "Edit" && IsWindowVisible(item) && IsWindowEnabled(item)) { edit = item; return false; }
             return true;
         }, IntPtr.Zero);
+        IntPtr accept = GetDlgItem(dialog, 1);
+        if (edit == IntPtr.Zero || accept == IntPtr.Zero || SendText(edit, 0x000c, UIntPtr.Zero, path) == IntPtr.Zero) return false;
+        return PostMessageW(accept, 0x00f5, UIntPtr.Zero, IntPtr.Zero);
+    }
+    public static bool ChooseFilePickerPath(IntPtr dialog, string path) {
+        IntPtr edit = IntPtr.Zero;
+        EnumChildWindows(dialog, (item, unused) => {
+            if (GetDlgCtrlID(item) == 0x480 && ClassName(item) == "Edit" && IsWindowEnabled(item)) { edit = item; return false; }
+            return true;
+        }, IntPtr.Zero);
+        if (edit == IntPtr.Zero) {
+            EnumChildWindows(dialog, (item, unused) => {
+                if (ClassName(item) == "Edit" && IsWindowVisible(item) && IsWindowEnabled(item)) { edit = item; return false; }
+                return true;
+            }, IntPtr.Zero);
+        }
         IntPtr accept = GetDlgItem(dialog, 1);
         if (edit == IntPtr.Zero || accept == IntPtr.Zero || SendText(edit, 0x000c, UIntPtr.Zero, path) == IntPtr.Zero) return false;
         return PostMessageW(accept, 0x00f5, UIntPtr.Zero, IntPtr.Zero);
@@ -860,6 +887,45 @@ try {
     Write-Output ('Mouse drag check: unicodePath=' + $dragSelected + '; noPlayerStarted=' + $dragNoPlayer)
     if (-not $dragSelected -or -not $dragNoPlayer) { throw 'The mouse drag did not select the expected path without starting playback.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, '')) { throw 'Could not reset the wallpaper field after the drag check.' }
+    if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 104)) { throw 'Could not open the media picker.' }
+    $mediaDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $mediaDialog -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $mediaDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow)
+    }
+    $mediaVisible = $false
+    $ignoredHidden = $false
+    $mediaChosen = $false
+    try {
+        if ($mediaDialog -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::ChooseFilePickerPath($mediaDialog, $mediaPickerFolder)) {
+            throw 'Could not navigate the media picker to the test folder.'
+        }
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
+            if (-not [WallpaperWindowProbe]::WindowExists($mediaDialog)) { break }
+            try {
+                $root = [System.Windows.Automation.AutomationElement]::FromHandle($mediaDialog)
+                $elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                $names = @($elements | ForEach-Object { $_.Current.Name })
+                $mediaVisible = @($names | Where-Object { $_ -match '^picker-webp(\.webp)?$' }).Count -gt 0 -and
+                    @($names | Where-Object { $_ -match '^picker-bmp(\.bmp)?$' }).Count -gt 0 -and
+                    @($names | Where-Object { $_ -match '^picker-m4v(\.m4v)?$' }).Count -gt 0
+                $ignoredHidden = @($names | Where-Object { $_ -match '^picker-ignored(\.txt)?$' }).Count -eq 0
+                if ($mediaVisible) { break }
+            } catch { Write-Output ('Media picker accessibility query retry: ' + $_.Exception.GetType().Name) }
+        }
+        if ($mediaVisible -and $ignoredHidden) {
+            $mediaChosen = [WallpaperWindowProbe]::ChooseFilePickerPath($mediaDialog, $mediaPickerWebp)
+            for ($i = 0; $i -lt 40 -and [WallpaperWindowProbe]::WindowExists($mediaDialog); $i++) { Start-Sleep -Milliseconds 250 }
+        }
+    } finally {
+        if ([WallpaperWindowProbe]::WindowExists($mediaDialog)) { [void][WallpaperWindowProbe]::CloseDialog($mediaDialog) }
+    }
+    $mediaSelected = $mediaChosen -and -not [WallpaperWindowProbe]::WindowExists($mediaDialog) -and
+        [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $mediaPickerWebp
+    Write-Output ('Media picker filter check: formatsVisible=' + $mediaVisible + '; textHidden=' + $ignoredHidden + '; webpSelected=' + $mediaSelected)
+    if (-not $mediaVisible -or -not $ignoredHidden -or -not $mediaSelected) { throw 'Media picker filter or selection check failed.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, '')) { throw 'Could not reset the wallpaper field after the media picker check.' }
     $settingsPath = Join-Path $work 'control-settings/RustLiveWallpaper/settings.json'
     if ([WallpaperWindowProbe]::IsChecked($appWindow, 119) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 119)) { throw 'Could not enable fast rendering in the empty setup.' }
     $fastBeforeStart = [WallpaperWindowProbe]::IsChecked($appWindow, 119) -and (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).fast_rendering -eq $true
