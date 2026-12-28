@@ -206,6 +206,25 @@ try {
         if ($frame -and ($desktopSequence.Length -eq 0 -or $desktopSequence[$desktopSequence.Length - 1] -ne $frame[0])) { $desktopSequence += $frame }
     }
     if ($desktopProcess.HasExited) { throw 'Desktop web host exited before the stop request.' }
+    $desktopProcess.StandardInput.Write('P')
+    $desktopProcess.StandardInput.Flush()
+    Start-Sleep -Seconds 2
+    $pausedFrame = Get-TestFrame (Get-TestPixel 200 125)
+    if (-not $pausedFrame) { throw 'Paused HTML wallpaper did not retain a fixture frame.' }
+    for ($i = 0; $i -lt 12; $i++) {
+        Start-Sleep -Milliseconds 250
+        if ((Get-TestFrame (Get-TestPixel 200 125)) -ne $pausedFrame) { throw 'HTML wallpaper changed while paused.' }
+    }
+    $desktopProcess.StandardInput.Write('R')
+    $desktopProcess.StandardInput.Flush()
+    $resumed = ''
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Milliseconds 250
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($resumed.Length -eq 0 -or $resumed[$resumed.Length - 1] -ne $frame[0])) { $resumed += $frame }
+    }
+    if ($resumed -notmatch 'MGM|GMG') { throw ('HTML wallpaper did not resume animation: ' + $resumed) }
+    Write-Output ('Web pause check: stable=' + $pausedFrame + '; resumed=' + $resumed)
     $desktopProcess.StandardInput.Write('Q')
     $desktopProcess.StandardInput.Flush()
     if (-not $desktopProcess.WaitForExit(25000)) { throw 'Desktop web host did not stop after its stop request.' }

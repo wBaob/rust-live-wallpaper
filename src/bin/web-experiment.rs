@@ -20,7 +20,7 @@ mod preview {
         ptr,
         rc::Rc,
         sync::{
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicU8, Ordering},
             Arc,
         },
         thread,
@@ -185,9 +185,10 @@ mod preview {
             monitor,
             notify_ready,
         } = options(args)?;
-        let stop = Arc::new(AtomicBool::new(false));
+        // 0 = running, 1 = paused, 2 = stop. The input worker never touches COM.
+        let control = Arc::new(AtomicU8::new(0));
         if seconds.is_none() {
-            let stop_input = Arc::clone(&stop);
+            let input_control = Arc::clone(&control);
             thread::Builder::new()
                 .name("web-stop-input".into())
                 .spawn(move || {
@@ -196,13 +197,24 @@ mod preview {
                     loop {
                         match input.read(&mut buffer) {
                             Ok(0) => break,
-                            Ok(n) if buffer[..n].contains(&b'Q') => break,
-                            Ok(_) => {}
+                            Ok(n) => {
+                                for byte in &buffer[..n] {
+                                    match byte {
+                                        b'P' => input_control.store(1, Ordering::Release),
+                                        b'R' => input_control.store(0, Ordering::Release),
+                                        b'Q' => {
+                                            input_control.store(2, Ordering::Release);
+                                            return;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
                             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                             Err(_) => break,
                         }
                     }
-                    stop_input.store(true, Ordering::Release);
+                    input_control.store(2, Ordering::Release);
                 })
                 .map_err(error)?;
         }
@@ -420,8 +432,11 @@ mod preview {
         let mut end = None;
         let mut announced = false;
         let mut last_bounds = None;
+        let applied_pause = Rc::new(Cell::new(false));
+        let pause_in_flight = Rc::new(Cell::new(false));
+        let mut pause_requested_at: Option<Instant> = None;
         loop {
-            if stop.load(Ordering::Acquire) {
+            if control.load(Ordering::Acquire) == 2 {
                 break;
             }
             let mut message = MSG::default();
@@ -437,6 +452,13 @@ mod preview {
             }
             if let Some(error) = failure.borrow_mut().take() {
                 return Err(error);
+            }
+            if !pause_in_flight.get() {
+                pause_requested_at = None;
+            } else if pause_requested_at
+                .is_some_and(|when| when.elapsed() >= Duration::from_secs(10))
+            {
+                return Err("Web playback state change timed out.".into());
             }
             if unsafe { IsWindow(window) } == 0 {
                 if desktop {
@@ -460,6 +482,35 @@ mod preview {
                         .set_bounds(0, 0, bounds.right, bounds.bottom)
                         .map_err(error)?;
                     last_bounds = Some((bounds.right, bounds.bottom));
+                }
+                let paused = control.load(Ordering::Acquire) == 1;
+                if ready.get() && !pause_in_flight.get() && paused != applied_pause.get() {
+                    let applied = Rc::clone(&applied_pause);
+                    let pending = Rc::clone(&pause_in_flight);
+                    let failed = Rc::clone(&failure);
+                    pause_in_flight.set(true);
+                    pause_requested_at = Some(Instant::now());
+                    host.webview()
+                        .call_dev_tools_protocol_method(
+                            "Page.setWebLifecycleState",
+                            if paused {
+                                r#"{"state":"frozen"}"#
+                            } else {
+                                r#"{"state":"active"}"#
+                            },
+                            move |result| {
+                                pending.set(false);
+                                match result {
+                                    Ok(_) => applied.set(paused),
+                                    Err(e) => {
+                                        *failed.borrow_mut() = Some(format!(
+                                            "Could not change web playback state: {e}"
+                                        ))
+                                    }
+                                }
+                            },
+                        )
+                        .map_err(error)?;
                 }
             }
             if ready.get() && !announced {

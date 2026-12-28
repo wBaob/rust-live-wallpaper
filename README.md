@@ -31,7 +31,10 @@ Run `web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop|
 ordinary window, add `--desktop` to attempt to show it behind desktop icons,
 or use `--monitor` with a Windows display device name to select a monitor,
 for 1–60 seconds (15 by default). Instead of a duration, `--stay` keeps the host
-running until standard input receives `Q`, closes, or reports an error. Desktop
+running until standard input receives `Q`, closes, or reports an error.
+In this mode, `P` and `R` request pause and resume through the experimental
+Chromium page lifecycle protocol. The protocol and its effect on different page
+types are not guaranteed; a failed request stops the host with an error. Desktop
 mode is experimental: Explorer restart, display changes, fullscreen pausing,
 mixed DPI, and physical multi-monitor setups are not handled or verified.
 The specified profile folder
