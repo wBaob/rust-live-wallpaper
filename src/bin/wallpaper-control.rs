@@ -1075,7 +1075,7 @@ mod ui {
         let web = library_import::is_html(&PathBuf::from(unsafe { text(state.video) }));
         match start_preview(state) {
             Ok(_) if web => {
-                "Trusted HTML preview requested without sound; page loading is not yet verified."
+                "Trusted HTML preview requested; browser audio mute requested. Loading is not yet verified."
                     .into()
             }
             Ok(true) => {
@@ -1409,8 +1409,11 @@ mod ui {
         settings::update_assignment(&mut assignments, monitor, video.clone(), fit)
             .map_err(|e| format!("Could not update assignments: {e}"))?;
         launch_target(state, &mpv, &video, target, fit, true)?;
-        Ok(web
-            .then(|| "Starting trusted HTML wallpaper. It is muted and fills its viewport.".into()))
+        Ok(
+            web.then(|| {
+                "Starting trusted HTML wallpaper; browser audio is requested muted.".into()
+            }),
+        )
     }
     fn start_adjacent(state: &mut State, previous: bool) -> Result<Option<String>, String> {
         let current = paths::absolute_input(&PathBuf::from(unsafe { text(state.video) })).ok();
@@ -1545,8 +1548,7 @@ mod ui {
             true
         });
         if failures == 0 && muted_web > 0 {
-            "Audio volume saved and requested for media players. HTML wallpapers remain muted."
-                .into()
+            "Audio volume saved and requested for media players. HTML requests muted audio.".into()
         } else if failures == 0 {
             "Audio volume saved and requested for all wallpapers.".into()
         } else {
@@ -2336,7 +2338,7 @@ mod ui {
                 control(
                     hwnd,
                     "STATIC",
-                    "Video volume (0–100); HTML muted",
+                    "Video volume (0–100); HTML mute requested",
                     0,
                     18,
                     580,
