@@ -18,10 +18,12 @@ acceptance checks have passed. Record the environment and limits of each check.
    Compare the same media and settings, record hardware and drivers, and check
    quality and stability before accepting an optimization. Hosted virtual machines
    cannot establish physical GPU, battery or user-perceived performance.
-5. **Develop HTML wallpapers.** Validate the separate WebView2 host on CI first,
-   then design integration with the library, lifecycle, display selection,
-   fullscreen and power controls. Make dependencies and trust boundaries explicit;
+5. **Develop HTML wallpapers.** Validate the WebView2 host and its library,
+   lifecycle, display selection, fullscreen and power controls across supported
+   configurations. Make dependencies and trust boundaries explicit;
    investigate isolation and permissions before accepting untrusted content.
+   Measure pause latency and memory for large pages, and address the current
+   snapshot size limit and recovery after display or Explorer changes.
 6. **Prepare distribution.** Choose and document runtime dependencies and their
    licenses, produce a repeatable installer or archive, and verify clean install,
    upgrade, removal, startup and recovery on supported Windows versions.
