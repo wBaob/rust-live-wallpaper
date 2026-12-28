@@ -126,10 +126,11 @@ impl Snapshot {
             )
         };
         if window.is_null() {
+            let error = std::io::Error::last_os_error();
             unsafe {
                 DeleteObject(bitmap.cast());
             }
-            return Err("Could not create web snapshot window.".into());
+            return Err(format!("Could not create web snapshot window: {error}"));
         }
         let snapshot = Self { window, bitmap };
         trace("window created");
