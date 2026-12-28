@@ -1,5 +1,27 @@
 # Playback performance observations
 
+## HTML page on virtual runners
+
+In [this CI run](https://github.com/wBaob/rust-live-wallpaper/actions/runs/52377703377),
+a synthetic 1024 × 768 HTML page alternated two solid colors every 500 ms.
+The samples included the Rust host and the WebView2 processes found through its
+isolated profile and process tree. The same eight process identities were present
+at the beginning and end of each interval. CPU is relative to one logical core;
+working-set totals can count shared memory more than once.
+
+| Runner | Animated CPU | Paused CPU | Animated working set | Paused working set |
+| --- | ---: | ---: | ---: | ---: |
+| Windows Server 2022 | 0.64% over 9.77 s | 0.00% over 3.32 s | 265.02 MiB | 277.93 MiB |
+| Windows latest | 1.96% over 9.57 s | 0.00% over 3.31 s | 287.39 MiB | 299.89 MiB |
+
+The pause includes an in-memory snapshot and the browser remains open. These
+short observations do not measure GPU use, frame pacing, battery consumption,
+other pages, or physical hardware; 0.00% is rounded, not proof of zero work.
+Both jobs later failed their Explorer-recovery checks, after these samples were
+collected. They are not evidence that the complete workflow passed.
+
+## Video playback
+
 These measurements are a diagnostic snapshot, not a hardware benchmark or a
 performance guarantee. They were collected on two disposable GitHub-hosted
 Windows virtual machines using the same synthetic, silent, one-second H.264
