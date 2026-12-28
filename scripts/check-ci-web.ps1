@@ -41,6 +41,10 @@ public static class WebPreviewProbe {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, System.Text.StringBuilder name, int size);
     public static IntPtr Find(uint expectedPid) {
         var hwnd = FindWindowW(null, "Rust wallpaper web experiment");
         uint pid; GetWindowThreadProcessId(hwnd, out pid);
@@ -63,8 +67,30 @@ public static class WebPreviewProbe {
         }
         return GetForegroundWindow() == hwnd;
     }
+    public static IntPtr HideTerminalAt(int x, int y) {
+        IntPtr root = GetAncestor(WindowFromPoint(new Point { X=x, Y=y }), 2);
+        var name = new System.Text.StringBuilder(256);
+        if (GetClassNameW(root, name, name.Capacity) <= 0) return IntPtr.Zero;
+        string cls = name.ToString();
+        if (cls != "CASCADIA_HOSTING_WINDOW_CLASS" && cls != "ConsoleWindowClass") return IntPtr.Zero;
+        ShowWindow(root, 0); return root;
+    }
+    public static void RestoreTerminal(IntPtr hwnd) { if (hwnd != IntPtr.Zero) ShowWindow(hwnd, 8); }
 }
 '@
+function Get-TestPixel([int]$x, [int]$y) {
+    $bitmap = [System.Drawing.Bitmap]::new(1, 1)
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $graphics.CopyFromScreen($x, $y, 0, 0, [System.Drawing.Size]::new(1, 1))
+        return $bitmap.GetPixel(0, 0)
+    } finally { $graphics.Dispose(); $bitmap.Dispose() }
+}
+function Get-TestFrame($pixel) {
+    if ($pixel.R -gt 200 -and $pixel.G -lt 80 -and $pixel.B -gt 150) { return 'M' }
+    if ($pixel.R -lt 80 -and $pixel.G -gt 180 -and $pixel.B -lt 120) { return 'G' }
+    return ''
+}
 $start = [System.Diagnostics.ProcessStartInfo]::new()
 $start.FileName = $exe
 $start.UseShellExecute = $false
@@ -140,4 +166,59 @@ try {
         if ($diagnostic) { Write-Output ('Web preview stderr: ' + $diagnostic) }
     }
     $process.Dispose()
+}
+
+# The desktop test runs only on this disposable runner and restores its terminal.
+$terminal = [WebPreviewProbe]::HideTerminalAt(200, 125)
+$desktopProfile = Join-Path $work 'desktop-profile'
+$desktopStart = [System.Diagnostics.ProcessStartInfo]::new()
+$desktopStart.FileName = $exe
+$desktopStart.UseShellExecute = $false
+$desktopStart.CreateNoWindow = $true
+$desktopStart.RedirectStandardOutput = $true
+$desktopStart.RedirectStandardError = $true
+foreach ($argument in @($page, $desktopProfile, '12', '--desktop')) { [void]$desktopStart.ArgumentList.Add($argument) }
+$desktopProcess = $null
+$desktopErrorRead = $null
+try {
+    Start-Sleep -Milliseconds 500
+    $baseline = Get-TestFrame (Get-TestPixel 200 125)
+    if ($baseline) { throw 'Desktop baseline already matches the test colors; visual result would be ambiguous.' }
+    $desktopProcess = [System.Diagnostics.Process]::Start($desktopStart)
+    $desktopReadyRead = $desktopProcess.StandardOutput.ReadLineAsync()
+    $desktopErrorRead = $desktopProcess.StandardError.ReadToEndAsync()
+    $desktopReady = $false
+    for ($i = 0; $i -lt 100 -and -not $desktopReady; $i++) {
+        if ($desktopReadyRead.IsCompleted) {
+            $desktopReady = $desktopReadyRead.GetAwaiter().GetResult() -eq 'HTML navigation completed; desktop host running.'
+            break
+        }
+        if ($desktopProcess.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if (-not $desktopReady) { throw 'Desktop web host did not report navigation readiness.' }
+    $desktopSequence = ''
+    for ($i = 0; $i -lt 35; $i++) {
+        if ($desktopProcess.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($desktopSequence.Length -eq 0 -or $desktopSequence[$desktopSequence.Length - 1] -ne $frame[0])) { $desktopSequence += $frame }
+    }
+    if (-not $desktopProcess.WaitForExit(25000)) { throw 'Desktop web host did not stop after its time limit.' }
+    Start-Sleep -Milliseconds 500
+    $after = Get-TestFrame (Get-TestPixel 200 125)
+    $desktopError = if ($desktopErrorRead.Wait(5000)) { $desktopErrorRead.GetAwaiter().GetResult() } else { 'stderr did not close within five seconds' }
+    $desktopAnimated = $desktopSequence -match 'MGM|GMG'
+    Write-Output ('Desktop web check: ready=' + $desktopReady + '; animated=' + $desktopAnimated + '; sequence=' + $desktopSequence + '; after=' + $after + '; exit=' + $desktopProcess.ExitCode + '; error=' + $desktopError)
+    if ($desktopProcess.ExitCode -ne 0 -or -not $desktopAnimated -or $after) { throw 'Desktop web host did not render and clean up the fixture.' }
+} finally {
+    if ($null -ne $desktopProcess) {
+        if (-not $desktopProcess.HasExited) { $desktopProcess.Kill(); $desktopProcess.WaitForExit() }
+        if ($null -ne $desktopErrorRead -and $desktopErrorRead.IsCompleted) {
+            $diagnostic = $desktopErrorRead.GetAwaiter().GetResult()
+            if ($diagnostic) { Write-Output ('Desktop web stderr: ' + $diagnostic) }
+        }
+        $desktopProcess.Dispose()
+    }
+    [WebPreviewProbe]::RestoreTerminal($terminal)
 }

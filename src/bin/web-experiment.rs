@@ -1,6 +1,13 @@
 //! Experimental WebView2 preview for a local HTML file and its sibling assets.
 #[cfg(windows)]
+#[path = "../desktop_order.rs"]
+mod desktop_order;
+#[cfg(windows)]
+#[path = "../desktop_surface.rs"]
+mod desktop_surface;
+#[cfg(windows)]
 mod preview {
+    use crate::{desktop_order, desktop_surface};
     use std::{
         cell::{Cell, RefCell},
         env, fs,
@@ -17,9 +24,11 @@ mod preview {
             LibraryLoader::GetModuleHandleW,
         },
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, DispatchMessageW, GetClientRect, IsWindow,
-            MsgWaitForMultipleObjectsEx, PeekMessageW, TranslateMessage, CW_USEDEFAULT, MSG,
-            MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_QUIT, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+            CreateWindowExW, DestroyWindow, DispatchMessageW, GetClientRect, GetParent, GetWindow,
+            IsWindow, MsgWaitForMultipleObjectsEx, PeekMessageW, SetWindowPos, TranslateMessage,
+            CW_USEDEFAULT, GW_HWNDPREV, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
+            SWP_NOACTIVATE, SWP_SHOWWINDOW, WM_QUIT, WS_CHILD, WS_DISABLED, WS_EX_TRANSPARENT,
+            WS_OVERLAPPEDWINDOW, WS_VISIBLE,
         },
     };
     use windows_webview::{
@@ -91,26 +100,40 @@ mod preview {
         value.to_string()
     }
 
+    fn options(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(u64, bool), String> {
+        let mut seconds = None;
+        let mut desktop = false;
+        for value in args {
+            if value == "--desktop" && !desktop {
+                desktop = true;
+            } else if seconds.is_none() {
+                seconds = Some(
+                    value
+                        .to_str()
+                        .ok_or("Invalid duration")?
+                        .parse::<u64>()
+                        .map_err(|_| "Invalid duration")?,
+                );
+            } else {
+                return Err("Unexpected or repeated option.".into());
+            }
+        }
+        let seconds = seconds.unwrap_or(15);
+        if !(1..=60).contains(&seconds) {
+            return Err("Duration must be 1–60 seconds.".into());
+        }
+        Ok((seconds, desktop))
+    }
+
     pub fn run() -> Result<(), String> {
         let mut args = env::args_os().skip(1);
-        let page = PathBuf::from(
-            args.next()
-                .ok_or("Usage: web-experiment <page.html> <profile-directory> [seconds]")?,
-        );
-        let profile = PathBuf::from(
-            args.next()
-                .ok_or("Usage: web-experiment <page.html> <profile-directory> [seconds]")?,
-        );
-        let seconds = args.next().map_or(Ok(15u64), |value| {
-            value
-                .to_str()
-                .ok_or("Invalid duration")?
-                .parse()
-                .map_err(|_| "Invalid duration")
-        })?;
-        if args.next().is_some() || !(1..=60).contains(&seconds) {
-            return Err("Duration must be 1–60 seconds, with no extra arguments.".into());
-        }
+        let page = PathBuf::from(args.next().ok_or(
+            "Usage: web-experiment <page.html> <profile-directory> [seconds] [--desktop]",
+        )?);
+        let profile = PathBuf::from(args.next().ok_or(
+            "Usage: web-experiment <page.html> <profile-directory> [seconds] [--desktop]",
+        )?);
+        let (seconds, desktop) = options(args)?;
         let (folder, url) = local_page(&page)?;
         let profile = std::path::absolute(profile).map_err(error)?;
         fs::create_dir_all(&profile).map_err(error)?;
@@ -123,17 +146,40 @@ mod preview {
             return Err(format!("Cannot initialize COM: 0x{:08x}", result as u32));
         }
         let _com = Com;
+        let surface = if desktop {
+            Some(
+                unsafe { desktop_surface::locate(true)? }
+                    .ok_or("A supported desktop surface was not found.")?,
+            )
+        } else {
+            None
+        };
+        let mut desktop_bounds = RECT::default();
+        if let Some(surface) = &surface {
+            if unsafe { GetClientRect(surface.parent, &mut desktop_bounds) } == 0
+                || desktop_bounds.right <= 0
+                || desktop_bounds.bottom <= 0
+            {
+                return Err("Desktop dimensions are unavailable.".into());
+            }
+        }
         let window = unsafe {
             CreateWindowExW(
-                0,
+                if desktop { WS_EX_TRANSPARENT } else { 0 },
                 wide("STATIC").as_ptr(),
                 wide("Rust wallpaper web experiment").as_ptr(),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                800,
-                600,
-                ptr::null_mut(),
+                if desktop {
+                    WS_CHILD | WS_DISABLED
+                } else {
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE
+                },
+                if desktop { 0 } else { CW_USEDEFAULT },
+                if desktop { 0 } else { CW_USEDEFAULT },
+                if desktop { desktop_bounds.right } else { 800 },
+                if desktop { desktop_bounds.bottom } else { 600 },
+                surface
+                    .as_ref()
+                    .map_or(ptr::null_mut(), |value| value.parent),
                 ptr::null_mut(),
                 GetModuleHandleW(ptr::null()),
                 ptr::null(),
@@ -146,6 +192,42 @@ mod preview {
             ));
         }
         let _window = Window(window);
+        if let Some(surface) = &surface {
+            let insert_after = if surface.legacy {
+                ptr::null_mut()
+            } else {
+                surface.icons
+            };
+            if unsafe {
+                SetWindowPos(
+                    window,
+                    insert_after,
+                    0,
+                    0,
+                    desktop_bounds.right,
+                    desktop_bounds.bottom,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )
+            } == 0
+            {
+                return Err(format!(
+                    "Cannot position web wallpaper: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+            let (host, icons) = if surface.legacy {
+                (surface.parent, surface.icon_parent)
+            } else {
+                (window, surface.icons)
+            };
+            let ordered = desktop_order::is_above(host, icons, |item| {
+                let previous = unsafe { GetWindow(item, GW_HWNDPREV) };
+                (!previous.is_null()).then_some(previous)
+            });
+            if unsafe { GetParent(window) } != surface.parent || !ordered {
+                return Err("Web wallpaper is not below the desktop icon view.".into());
+            }
+        }
         let host: Rc<RefCell<Option<WebViewHost>>> = Rc::new(RefCell::new(None));
         let ready = Rc::new(Cell::new(false));
         let failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
@@ -262,7 +344,15 @@ mod preview {
                 return Err(error);
             }
             if unsafe { IsWindow(window) } == 0 {
+                if desktop {
+                    return Err("Desktop web host was destroyed.".into());
+                }
                 break;
+            }
+            if surface.as_ref().is_some_and(|surface| unsafe {
+                IsWindow(surface.parent) == 0 || IsWindow(surface.icons) == 0
+            }) {
+                return Err("Desktop surface was lost; web wallpaper stopped.".into());
             }
             if let Some(host) = host.borrow().as_ref() {
                 let mut bounds = RECT::default();
@@ -278,7 +368,10 @@ mod preview {
                 }
             }
             if ready.get() && end.is_none() {
-                println!("HTML navigation completed; preview running.");
+                println!(
+                    "HTML navigation completed; {} running.",
+                    if desktop { "desktop host" } else { "preview" }
+                );
                 io::stdout().flush().map_err(error)?;
                 end = Some(Instant::now() + Duration::from_secs(seconds));
             }
@@ -313,6 +406,20 @@ mod preview {
                 "%D0%B4%D0%BE%D0%B6%D0%B4%D1%8C.html"
             );
             assert_eq!(encode_segment("x/y?z"), "x%2Fy%3Fz");
+        }
+        #[test]
+        fn desktop_mode_and_duration_are_explicit_and_bounded() {
+            let args = |values: &[&str]| {
+                values
+                    .iter()
+                    .map(std::ffi::OsString::from)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(options(args(&[])).unwrap(), (15, false));
+            assert_eq!(options(args(&["12", "--desktop"])).unwrap(), (12, true));
+            assert_eq!(options(args(&["--desktop", "2"])).unwrap(), (2, true));
+            assert!(options(args(&["--desktop", "--desktop"])).is_err());
+            assert!(options(args(&["61"])).is_err());
         }
     }
 }
