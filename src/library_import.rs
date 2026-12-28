@@ -184,22 +184,28 @@ mod tests {
         fs::create_dir(&nested).unwrap();
         let a = folder.join("a.GIF");
         let b = folder.join("b.mp4");
+        let html = folder.join("scene.HTM");
         let ignored = folder.join("ignored.txt");
         let inside = nested.join("inside.gif");
-        for path in [&a, &b, &ignored, &inside] {
+        for path in [&a, &b, &html, &ignored, &inside] {
             fs::write(path, []).unwrap();
         }
-        assert_eq!(scan(&folder).unwrap(), vec![a.clone(), b.clone()]);
+        assert!(is_html(&html));
+        assert!(!is_html(&b));
         assert_eq!(
-            scan_bounded(&folder, 3).unwrap_err().kind(),
+            scan(&folder).unwrap(),
+            vec![a.clone(), b.clone(), html.clone()]
+        );
+        assert_eq!(
+            scan_bounded(&folder, 4).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
         assert_eq!(
-            scan_bounded(&folder, 4).unwrap(),
-            vec![a.clone(), b.clone()]
+            scan_bounded(&folder, 5).unwrap(),
+            vec![a.clone(), b.clone(), html.clone()]
         );
         assert!(scan(Path::new("relative-folder")).is_err());
-        for path in [&a, &b, &ignored, &inside] {
+        for path in [&a, &b, &html, &ignored, &inside] {
             fs::remove_file(path).unwrap();
         }
         fs::remove_dir(nested).unwrap();
