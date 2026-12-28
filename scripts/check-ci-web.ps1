@@ -65,9 +65,16 @@ public static class WebPreviewProbe {
     }
 }
 '@
-$stdout = Join-Path $work 'web-out.txt'
-$stderr = Join-Path $work 'web-err.txt'
-$process = Start-Process -FilePath $exe -ArgumentList @(('"' + $page + '"'), ('"' + $profile + '"'), '12') -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+$start = [System.Diagnostics.ProcessStartInfo]::new()
+$start.FileName = $exe
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
+foreach ($argument in @($page, $profile, '12')) { [void]$start.ArgumentList.Add($argument) }
+$process = [System.Diagnostics.Process]::Start($start)
+$readyRead = $process.StandardOutput.ReadLineAsync()
+$errorRead = $process.StandardError.ReadToEndAsync()
 try {
     $window = [IntPtr]::Zero
     for ($i = 0; $i -lt 120 -and $window -eq [IntPtr]::Zero; $i++) {
@@ -75,14 +82,19 @@ try {
         Start-Sleep -Milliseconds 250
         $window = [WebPreviewProbe]::Find([uint32]$process.Id)
     }
-    if ($window -eq [IntPtr]::Zero) { throw ('Web preview window unavailable. ' + [IO.File]::ReadAllText($stderr)) }
+    if ($window -eq [IntPtr]::Zero) { throw 'Web preview window unavailable.' }
     $ready = $false
+    $readyLine = ''
     for ($i = 0; $i -lt 100 -and -not $ready; $i++) {
+        if ($readyRead.IsCompleted) {
+            $readyLine = $readyRead.GetAwaiter().GetResult()
+            $ready = $readyLine -eq 'HTML navigation completed; preview running.'
+            break
+        }
         if ($process.HasExited) { break }
-        $ready = (Test-Path -LiteralPath $stdout) -and [IO.File]::ReadAllText($stdout) -match 'HTML navigation completed; preview running\.'
         if (-not $ready) { Start-Sleep -Milliseconds 250 }
     }
-    if (-not $ready) { throw ('Web preview did not report navigation readiness. ' + [IO.File]::ReadAllText($stderr)) }
+    if (-not $ready) { throw 'Web preview did not report navigation readiness.' }
     $foreground = $false
     for ($i = 0; $i -lt 20 -and -not $foreground; $i++) {
         $foreground = [WebPreviewProbe]::Activate($window)
@@ -108,9 +120,8 @@ try {
         } finally { $graphics.Dispose(); $bitmap.Dispose() }
     }
     if (-not $process.WaitForExit(25000)) { throw 'Web preview did not exit after its time limit.' }
-    $output = [IO.File]::ReadAllText($stdout)
-    $errors = [IO.File]::ReadAllText($stderr)
-    $navigated = $output -match 'HTML navigation completed; preview running\.'
+    $errors = if ($errorRead.Wait(5000)) { $errorRead.GetAwaiter().GetResult() } else { 'stderr did not close within five seconds' }
+    $navigated = $readyLine -eq 'HTML navigation completed; preview running.'
     $animated = $sequence -match 'MGM|GMG'
     Write-Output ('Web preview check: navigated=' + $navigated + '; localCssAndScriptAnimated=' + $animated + '; sequence=' + $sequence + '; samples=' + ($samples -join '|') + '; exit=' + $process.ExitCode + '; error=' + $errors)
     if ($process.ExitCode -ne 0 -or -not $navigated -or -not $animated) { throw 'Web preview did not load and animate the local fixture.' }
@@ -124,4 +135,9 @@ try {
     if ($profileProcesses.Count -ne 0) { throw 'WebView2 processes for the isolated profile remained after preview exit.' }
 } finally {
     if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
+    if ($errorRead.IsCompleted) {
+        $diagnostic = $errorRead.GetAwaiter().GetResult()
+        if ($diagnostic) { Write-Output ('Web preview stderr: ' + $diagnostic) }
+    }
+    $process.Dispose()
 }
