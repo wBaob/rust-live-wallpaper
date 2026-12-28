@@ -257,6 +257,22 @@ try {
     $finalGdi = [WebPreviewProbe]::GdiCount($desktopProcess.Handle)
     Write-Output ('Repeated web pause check: cycles=3; gdiBefore=' + $initialGdi + '; gdiAfter=' + $finalGdi)
     if ($finalGdi -eq 0 -or $finalGdi -gt $initialGdi + 4) { throw 'Web host GDI objects grew after repeated pauses.' }
+    for ($i = 0; $i -lt 8; $i++) {
+        $desktopProcess.StandardInput.Write('P')
+        $desktopProcess.StandardInput.Flush()
+        Start-Sleep -Milliseconds 50
+        $desktopProcess.StandardInput.Write('R')
+        $desktopProcess.StandardInput.Flush()
+        Start-Sleep -Milliseconds 50
+    }
+    $rapidSequence = ''
+    for ($i = 0; $i -lt 16; $i++) {
+        Start-Sleep -Milliseconds 250
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($rapidSequence.Length -eq 0 -or $rapidSequence[$rapidSequence.Length - 1] -ne $frame[0])) { $rapidSequence += $frame }
+    }
+    Write-Output ('Rapid web pause check: resumed=' + $rapidSequence)
+    if ($rapidSequence -notmatch 'MGM|GMG') { throw 'HTML wallpaper did not converge to running after rapid pause requests.' }
     $cover = [System.Windows.Forms.Form]::new()
     try {
         $cover.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None

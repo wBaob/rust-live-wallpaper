@@ -47,6 +47,9 @@ multi-monitor setups are not handled or verified. Optional desktop flags
 enabled. Fullscreen monitoring also observes the session lock. These policies
 for HTML playback are experimental and have not been validated on real games,
 battery power, or physical hardware.
+On both isolated Windows runner images, a nearly transparent fullscreen test
+window caused the synthetic HTML page to pause and it resumed after the test
+window closed. Battery and session-lock behavior were not exercised there.
 The specified profile folder
 is created if needed and WebView2 may write browser data there. Relative assets
 in the HTML file's folder are served through a virtual host. The preview requests
@@ -66,8 +69,9 @@ a separate preview exited after its input closed. These checks passed on both
 runner images. Selecting the primary virtual monitor also displayed and removed
 the animated fixture on both images; other monitor layouts were not tested.
 For one synthetic page on each runner, the pause test observed a fixed snapshot
-and animation resumed after `R`. Other page types, repeated pauses, physical
-displays, memory use, and performance while paused remain unverified.
+and animation resumed after `R`. Three more pause/resume cycles left the web
+host's GDI object count unchanged on both runners. Other page types, longer runs,
+physical displays, memory use, and performance while paused remain unverified.
 For a parent process, `--notify-ready` replaces the normal startup message with
 one `R` byte after the initial HTML navigation succeeds.
 

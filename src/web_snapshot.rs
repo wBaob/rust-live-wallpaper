@@ -14,7 +14,9 @@ use windows_sys::Win32::{
 const MAX_CAPTURE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_PIXELS: u64 = 32_000_000;
 
-fn decode(json: &str) -> Result<(u32, u32, Vec<u8>), String> {
+pub type Pixels = (u32, u32, Vec<u8>);
+
+pub fn decode(json: &str) -> Result<Pixels, String> {
     if json.len() > MAX_CAPTURE_BYTES {
         return Err("Web snapshot is too large.".into());
     }
@@ -60,8 +62,12 @@ pub struct Placement {
 }
 
 impl Snapshot {
-    pub fn create(placement: Placement, json: &str) -> Result<Self, String> {
-        let (width, height, pixels) = decode(json)?;
+    pub fn create(placement: Placement, frame: Pixels) -> Result<Self, String> {
+        let (width, height, pixels) = frame;
+        let pixel_count = u64::from(width) * u64::from(height);
+        if pixel_count == 0 || pixel_count > MAX_PIXELS || pixel_count * 4 != pixels.len() as u64 {
+            return Err("Invalid web snapshot pixels.".into());
+        }
         let width = i32::try_from(width).map_err(|_| "Invalid snapshot width.")?;
         let height = i32::try_from(height).map_err(|_| "Invalid snapshot height.")?;
         let mut info = BITMAPINFO::default();

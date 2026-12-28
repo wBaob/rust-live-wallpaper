@@ -489,6 +489,10 @@ mod preview {
         let capture_result: Rc<RefCell<Option<Result<String, String>>>> =
             Rc::new(RefCell::new(None));
         let mut capture_requested_at: Option<Instant> = None;
+        let mut decoding: Option<(
+            std::sync::mpsc::Receiver<Result<web_snapshot::Pixels, String>>,
+            Instant,
+        )> = None;
         let mut snapshot: Option<web_snapshot::Snapshot> = None;
         let mut last_foreground_check: Option<Instant> = None;
         let mut last_power_check: Option<Instant> = None;
@@ -583,8 +587,40 @@ mod preview {
                 }
                 let paused = desired_pause;
                 if let Some(result) = capture_result.borrow_mut().take() {
-                    let image = result?;
                     if paused {
+                        let image = result?;
+                        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+                        thread::Builder::new()
+                            .name("web-snapshot-decode".into())
+                            .spawn(move || {
+                                let _ = sender.send(web_snapshot::decode(&image));
+                            })
+                            .map_err(error)?;
+                        decoding = Some((receiver, Instant::now()));
+                    }
+                }
+                let decoded = if let Some((receiver, started)) = decoding.as_ref() {
+                    match receiver.try_recv() {
+                        Ok(result) => Some(result),
+                        Err(std::sync::mpsc::TryRecvError::Empty)
+                            if started.elapsed() < Duration::from_secs(10) =>
+                        {
+                            None
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            return Err("Web snapshot decoding timed out.".into())
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            return Err("Web snapshot decoding stopped unexpectedly.".into())
+                        }
+                    }
+                } else {
+                    None
+                };
+                if let Some(result) = decoded {
+                    decoding = None;
+                    if paused {
+                        let image = result?;
                         let position = if let Some(surface) =
                             surface.as_ref().filter(|surface| !surface.legacy)
                         {
@@ -608,7 +644,7 @@ mod preview {
                                 layered: false,
                             }
                         };
-                        let frame = web_snapshot::Snapshot::create(position, &image)?;
+                        let frame = web_snapshot::Snapshot::create(position, image)?;
                         if let Some(surface) = surface.as_ref().filter(|surface| !surface.legacy) {
                             let (host, icons) = (frame.window(), surface.icons);
                             let ordered = desktop_order::is_above(host, icons, |item| {
@@ -630,6 +666,7 @@ mod preview {
                     && snapshot.is_none()
                     && !capture_in_flight.get()
                     && !pause_in_flight.get()
+                    && decoding.is_none()
                 {
                     let result = Rc::clone(&capture_result);
                     let pending = Rc::clone(&capture_in_flight);
