@@ -51,6 +51,15 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn create(parent: HWND, json: &str) -> Result<Self, String> {
         let (width, height, pixels) = decode(json)?;
+        if std::env::var_os("WALLPAPER_WEB_TRACE").is_some() {
+            let center = ((height as usize / 2) * width as usize + (width as usize / 2)) * 4;
+            eprintln!(
+                "Snapshot dimensions: {width}x{height}; center RGB: {},{},{}",
+                pixels[center + 2],
+                pixels[center + 1],
+                pixels[center]
+            );
+        }
         let width = i32::try_from(width).map_err(|_| "Invalid snapshot width.")?;
         let height = i32::try_from(height).map_err(|_| "Invalid snapshot height.")?;
         let mut info = BITMAPINFO::default();

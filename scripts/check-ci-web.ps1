@@ -178,6 +178,7 @@ $desktopStart.CreateNoWindow = $true
 $desktopStart.RedirectStandardOutput = $true
 $desktopStart.RedirectStandardError = $true
 $desktopStart.RedirectStandardInput = $true
+$desktopStart.Environment['WALLPAPER_WEB_TRACE'] = '1'
 foreach ($argument in @($page, $desktopProfile, '--stay', '--desktop')) { [void]$desktopStart.ArgumentList.Add($argument) }
 $desktopProcess = $null
 $desktopErrorRead = $null
@@ -199,7 +200,7 @@ try {
     }
     if (-not $desktopReady) { throw 'Desktop web host did not report navigation readiness.' }
     $desktopSequence = ''
-    for ($i = 0; $i -lt 260; $i++) {
+    for ($i = 0; $i -lt 35; $i++) {
         if ($desktopProcess.HasExited) { break }
         Start-Sleep -Milliseconds 250
         $frame = Get-TestFrame (Get-TestPixel 200 125)
@@ -209,8 +210,12 @@ try {
     $desktopProcess.StandardInput.Write('P')
     $desktopProcess.StandardInput.Flush()
     Start-Sleep -Seconds 2
-    $pausedFrame = Get-TestFrame (Get-TestPixel 200 125)
-    if (-not $pausedFrame) { throw 'Paused HTML wallpaper did not retain a fixture frame.' }
+    $pausedPixel = Get-TestPixel 200 125
+    $pausedFrame = Get-TestFrame $pausedPixel
+    if (-not $pausedFrame) {
+        Write-Output ('Pause diagnostic: pixel=' + ('{0},{1},{2}' -f $pausedPixel.R, $pausedPixel.G, $pausedPixel.B) + '; hostExited=' + $desktopProcess.HasExited)
+        throw 'Paused HTML wallpaper did not retain a fixture frame.'
+    }
     for ($i = 0; $i -lt 12; $i++) {
         Start-Sleep -Milliseconds 250
         if ((Get-TestFrame (Get-TestPixel 200 125)) -ne $pausedFrame) { throw 'HTML wallpaper changed while paused.' }
@@ -225,6 +230,12 @@ try {
     }
     if ($resumed -notmatch 'MGM|GMG') { throw ('HTML wallpaper did not resume animation: ' + $resumed) }
     Write-Output ('Web pause check: stable=' + $pausedFrame + '; resumed=' + $resumed)
+    for ($i = 0; $i -lt 225; $i++) {
+        if ($desktopProcess.HasExited) { throw 'Desktop web host exited during sustained playback.' }
+        Start-Sleep -Milliseconds 250
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($desktopSequence.Length -eq 0 -or $desktopSequence[$desktopSequence.Length - 1] -ne $frame[0])) { $desktopSequence += $frame }
+    }
     $desktopProcess.StandardInput.Write('Q')
     $desktopProcess.StandardInput.Flush()
     if (-not $desktopProcess.WaitForExit(25000)) { throw 'Desktop web host did not stop after its stop request.' }
@@ -237,6 +248,7 @@ try {
 } finally {
     if ($null -ne $desktopProcess) {
         if (-not $desktopProcess.HasExited) { $desktopProcess.Kill(); $desktopProcess.WaitForExit() }
+        if ($null -ne $desktopErrorRead) { [void]$desktopErrorRead.Wait(5000) }
         if ($null -ne $desktopErrorRead -and $desktopErrorRead.IsCompleted) {
             $diagnostic = $desktopErrorRead.GetAwaiter().GetResult()
             if ($diagnostic) { Write-Output ('Desktop web stderr: ' + $diagnostic) }
