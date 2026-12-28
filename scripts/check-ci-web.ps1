@@ -76,6 +76,13 @@ try {
         $window = [WebPreviewProbe]::Find([uint32]$process.Id)
     }
     if ($window -eq [IntPtr]::Zero) { throw ('Web preview window unavailable. ' + [IO.File]::ReadAllText($stderr)) }
+    $ready = $false
+    for ($i = 0; $i -lt 100 -and -not $ready; $i++) {
+        if ($process.HasExited) { break }
+        $ready = (Test-Path -LiteralPath $stdout) -and [IO.File]::ReadAllText($stdout) -match 'HTML navigation completed; preview running\.'
+        if (-not $ready) { Start-Sleep -Milliseconds 250 }
+    }
+    if (-not $ready) { throw ('Web preview did not report navigation readiness. ' + [IO.File]::ReadAllText($stderr)) }
     $foreground = $false
     for ($i = 0; $i -lt 20 -and -not $foreground; $i++) {
         $foreground = [WebPreviewProbe]::Activate($window)
@@ -83,6 +90,7 @@ try {
     }
     if (-not $foreground) { throw 'Could not foreground the web preview on the isolated runner.' }
     $sequence = ''
+    $samples = [System.Collections.Generic.List[string]]::new()
     for ($i = 0; $i -lt 35; $i++) {
         if ($process.HasExited) { break }
         Start-Sleep -Milliseconds 250
@@ -93,6 +101,7 @@ try {
         try {
             $graphics.CopyFromScreen($point[0], $point[1], 0, 0, [System.Drawing.Size]::new(1, 1))
             $pixel = $bitmap.GetPixel(0, 0)
+            if ($samples.Count -lt 6) { $samples.Add(('{0},{1},{2}' -f $pixel.R, $pixel.G, $pixel.B)) }
             $frame = if ($pixel.R -gt 200 -and $pixel.G -lt 80 -and $pixel.B -gt 150) { 'M' }
                 elseif ($pixel.R -lt 80 -and $pixel.G -gt 180 -and $pixel.B -lt 120) { 'G' } else { '' }
             if ($frame -and ($sequence.Length -eq 0 -or $sequence[$sequence.Length - 1] -ne $frame[0])) { $sequence += $frame }
@@ -103,7 +112,7 @@ try {
     $errors = [IO.File]::ReadAllText($stderr)
     $navigated = $output -match 'HTML navigation completed; preview running\.'
     $animated = $sequence -match 'MGM|GMG'
-    Write-Output ('Web preview check: navigated=' + $navigated + '; localCssAndScriptAnimated=' + $animated + '; sequence=' + $sequence + '; exit=' + $process.ExitCode + '; error=' + $errors)
+    Write-Output ('Web preview check: navigated=' + $navigated + '; localCssAndScriptAnimated=' + $animated + '; sequence=' + $sequence + '; samples=' + ($samples -join '|') + '; exit=' + $process.ExitCode + '; error=' + $errors)
     if ($process.ExitCode -ne 0 -or -not $navigated -or -not $animated) { throw 'Web preview did not load and animate the local fixture.' }
     $profileProcesses = @()
     for ($i = 0; $i -lt 60; $i++) {
