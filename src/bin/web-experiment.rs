@@ -6,8 +6,12 @@ mod desktop_order;
 #[path = "../desktop_surface.rs"]
 mod desktop_surface;
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../monitors.rs"]
+mod monitors;
+#[cfg(windows)]
 mod preview {
-    use crate::{desktop_order, desktop_surface};
+    use crate::{desktop_order, desktop_surface, monitors};
     use std::{
         cell::{Cell, RefCell},
         env, fs,
@@ -105,17 +109,33 @@ mod preview {
         value.to_string()
     }
 
-    fn options(
-        args: impl IntoIterator<Item = std::ffi::OsString>,
-    ) -> Result<(Option<u64>, bool), String> {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Options {
+        seconds: Option<u64>,
+        desktop: bool,
+        monitor: Option<String>,
+    }
+
+    fn options(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Options, String> {
         let mut seconds = None;
         let mut desktop = false;
         let mut stay = false;
-        for value in args {
+        let mut monitor = None;
+        let mut args = args.into_iter();
+        while let Some(value) = args.next() {
             if value == "--desktop" && !desktop {
                 desktop = true;
             } else if value == "--stay" && !stay {
                 stay = true;
+            } else if value == "--monitor" && monitor.is_none() {
+                let name = args.next().ok_or("Missing monitor name.")?;
+                let name = name
+                    .into_string()
+                    .map_err(|_| "Monitor name must be Unicode.")?;
+                if name.is_empty() || name.starts_with("--") {
+                    return Err("Invalid monitor name.".into());
+                }
+                monitor = Some(name);
             } else if seconds.is_none() {
                 seconds = Some(
                     value
@@ -131,25 +151,34 @@ mod preview {
         if stay && seconds.is_some() {
             return Err("Use a duration or --stay, not both.".into());
         }
-        if stay {
-            return Ok((None, desktop));
-        }
-        let seconds = seconds.unwrap_or(15);
-        if !(1..=60).contains(&seconds) {
+        let seconds = if stay {
+            None
+        } else {
+            Some(seconds.unwrap_or(15))
+        };
+        if seconds.is_some_and(|seconds| !(1..=60).contains(&seconds)) {
             return Err("Duration must be 1–60 seconds.".into());
         }
-        Ok((Some(seconds), desktop))
+        Ok(Options {
+            seconds,
+            desktop: desktop || monitor.is_some(),
+            monitor,
+        })
     }
 
     pub fn run() -> Result<(), String> {
         let mut args = env::args_os().skip(1);
         let page = PathBuf::from(args.next().ok_or(
-            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop]",
+            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop|--monitor name]",
         )?);
         let profile = PathBuf::from(args.next().ok_or(
-            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop]",
+            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop|--monitor name]",
         )?);
-        let (seconds, desktop) = options(args)?;
+        let Options {
+            seconds,
+            desktop,
+            monitor,
+        } = options(args)?;
         let stop = Arc::new(AtomicBool::new(false));
         if seconds.is_none() {
             let stop_input = Arc::clone(&stop);
@@ -200,6 +229,25 @@ mod preview {
                 return Err("Desktop dimensions are unavailable.".into());
             }
         }
+        let placement = if let (Some(surface), Some(name)) = (&surface, &monitor) {
+            let display = monitors::enumerate()
+                .map_err(error)?
+                .into_iter()
+                .find(|item| item.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| format!("Monitor not found: {name}"))?;
+            let bounds = monitors::relative_to(surface.parent, display.rect).map_err(error)?;
+            if !monitors::inside_parent(bounds, desktop_bounds) {
+                return Err("Selected monitor is outside the desktop host bounds.".into());
+            }
+            bounds
+        } else {
+            monitors::Bounds {
+                x: 0,
+                y: 0,
+                width: desktop_bounds.right,
+                height: desktop_bounds.bottom,
+            }
+        };
         let window = unsafe {
             CreateWindowExW(
                 if desktop { WS_EX_TRANSPARENT } else { 0 },
@@ -210,10 +258,10 @@ mod preview {
                 } else {
                     WS_OVERLAPPEDWINDOW | WS_VISIBLE
                 },
-                if desktop { 0 } else { CW_USEDEFAULT },
-                if desktop { 0 } else { CW_USEDEFAULT },
-                if desktop { desktop_bounds.right } else { 800 },
-                if desktop { desktop_bounds.bottom } else { 600 },
+                if desktop { placement.x } else { CW_USEDEFAULT },
+                if desktop { placement.y } else { CW_USEDEFAULT },
+                if desktop { placement.width } else { 800 },
+                if desktop { placement.height } else { 600 },
                 surface
                     .as_ref()
                     .map_or(ptr::null_mut(), |value| value.parent),
@@ -239,10 +287,10 @@ mod preview {
                 SetWindowPos(
                     window,
                     insert_after,
-                    0,
-                    0,
-                    desktop_bounds.right,
-                    desktop_bounds.bottom,
+                    placement.x,
+                    placement.y,
+                    placement.width,
+                    placement.height,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 )
             } == 0
@@ -457,18 +505,33 @@ mod preview {
                     .map(std::ffi::OsString::from)
                     .collect::<Vec<_>>()
             };
-            assert_eq!(options(args(&[])).unwrap(), (Some(15), false));
+            let expected = |seconds, desktop, monitor| Options {
+                seconds,
+                desktop,
+                monitor,
+            };
+            assert_eq!(options(args(&[])).unwrap(), expected(Some(15), false, None));
             assert_eq!(
                 options(args(&["12", "--desktop"])).unwrap(),
-                (Some(12), true)
+                expected(Some(12), true, None)
             );
-            assert_eq!(options(args(&["--desktop", "2"])).unwrap(), (Some(2), true));
+            assert_eq!(
+                options(args(&["--desktop", "2"])).unwrap(),
+                expected(Some(2), true, None)
+            );
             assert_eq!(
                 options(args(&["--stay", "--desktop"])).unwrap(),
-                (None, true)
+                expected(None, true, None)
+            );
+            assert_eq!(
+                options(args(&["--monitor", "DISPLAY1", "--stay"])).unwrap(),
+                expected(None, true, Some("DISPLAY1".into()))
             );
             assert!(options(args(&["--stay", "12"])).is_err());
             assert!(options(args(&["--desktop", "--desktop"])).is_err());
+            assert!(options(args(&["--monitor"])).is_err());
+            assert!(options(args(&["--monitor", "--stay"])).is_err());
+            assert!(options(args(&["--monitor", "DISPLAY1", "--monitor", "DISPLAY2"])).is_err());
             assert!(options(args(&["61"])).is_err());
         }
     }

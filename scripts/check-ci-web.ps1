@@ -254,3 +254,49 @@ try {
     if (-not $eofProcess.HasExited) { $eofProcess.Kill(); $eofProcess.WaitForExit() }
     $eofProcess.Dispose()
 }
+
+# Exercise monitor selection on the runner's primary virtual display.
+Add-Type -AssemblyName System.Windows.Forms
+$screen = [System.Windows.Forms.Screen]::PrimaryScreen
+if ($null -eq $screen -or $screen.Bounds.Width -le 200 -or $screen.Bounds.Height -le 125) { throw 'Primary screen is unavailable for monitor selection.' }
+$monitorX = $screen.Bounds.Left + 200
+$monitorY = $screen.Bounds.Top + 125
+$terminal = [WebPreviewProbe]::HideTerminalAt($monitorX, $monitorY)
+$monitorProcess = $null
+try {
+    Start-Sleep -Milliseconds 500
+    if (Get-TestFrame (Get-TestPixel $monitorX $monitorY)) { throw 'Monitor baseline matches the fixture colors.' }
+    $monitorStart = [System.Diagnostics.ProcessStartInfo]::new()
+    $monitorStart.FileName = $exe
+    $monitorStart.UseShellExecute = $false
+    $monitorStart.CreateNoWindow = $true
+    $monitorStart.RedirectStandardOutput = $true
+    $monitorStart.RedirectStandardError = $true
+    foreach ($argument in @($page, (Join-Path $work 'monitor-profile'), '9', '--monitor', $screen.DeviceName)) { [void]$monitorStart.ArgumentList.Add($argument) }
+    $monitorProcess = [System.Diagnostics.Process]::Start($monitorStart)
+    $monitorReady = $monitorProcess.StandardOutput.ReadLineAsync()
+    $monitorError = $monitorProcess.StandardError.ReadToEndAsync()
+    if (-not $monitorReady.Wait(30000) -or $monitorReady.GetAwaiter().GetResult() -ne 'HTML navigation completed; desktop host running.') {
+        $detail = if ($monitorError.Wait(3000)) { $monitorError.GetAwaiter().GetResult() } else { 'stderr remained open' }
+        throw ('Selected monitor host did not become ready: ' + $detail)
+    }
+    $sequence = ''
+    for ($i = 0; $i -lt 24; $i++) {
+        if ($monitorProcess.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+        $frame = Get-TestFrame (Get-TestPixel $monitorX $monitorY)
+        if ($frame -and ($sequence.Length -eq 0 -or $sequence[$sequence.Length - 1] -ne $frame[0])) { $sequence += $frame }
+    }
+    if (-not $monitorProcess.WaitForExit(20000)) { throw 'Selected monitor host did not stop.' }
+    Start-Sleep -Milliseconds 500
+    $after = Get-TestFrame (Get-TestPixel $monitorX $monitorY)
+    $animated = $sequence -match 'MGM|GMG'
+    Write-Output ('Selected monitor check: animated=' + $animated + '; after=' + $after + '; exit=' + $monitorProcess.ExitCode)
+    if ($monitorProcess.ExitCode -ne 0 -or -not $animated -or $after) { throw 'Selected monitor did not render or clean up the fixture.' }
+} finally {
+    if ($null -ne $monitorProcess) {
+        if (-not $monitorProcess.HasExited) { $monitorProcess.Kill(); $monitorProcess.WaitForExit() }
+        $monitorProcess.Dispose()
+    }
+    [WebPreviewProbe]::RestoreTerminal($terminal)
+}
