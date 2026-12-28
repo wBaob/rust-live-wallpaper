@@ -90,3 +90,22 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/check-ci-desktop.ps1
+
+  web-preview:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[web-check]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --locked --features web-experiment --bin web-experiment -- -D warnings
+      - run: cargo build --locked --release --features web-experiment --bin web-experiment
+      - name: Check local HTML preview on isolated runner
+        if: ${{ runner.environment == 'github-hosted' }}
+        shell: pwsh
+        run: ./scripts/check-ci-web.ps1

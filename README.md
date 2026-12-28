@@ -16,6 +16,25 @@ The experimental controls can start an external player and retain a basic list o
 
 `cargo run --release --bin desktop-experiment` creates a disabled 400 × 250 black test window beneath the desktop icon view for five seconds, then destroys it. It does not alter the saved wallpaper. This experimental command supports only the layout where the icon view is a direct child of Progman and reports an error on other layouts. It checks window ordering through Win32; visual appearance, icon input, Explorer recovery, DPI and multi-monitor behavior are not established by that check.
 
+## Experimental local HTML preview
+
+An optional `web-experiment` binary is a separate WebView2 preview, not yet a
+desktop wallpaper or part of the control window. Build it with
+`cargo build --locked --release --features web-experiment --bin web-experiment`.
+It requires the Microsoft WebView2 Runtime and an architecture-matched
+`WebView2Loader.dll` from the [WebView2 SDK](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
+beside the executable or on its DLL search path; neither is bundled here.
+
+Run `web-experiment <page.html> <profile-directory> [seconds]` to open an
+ordinary window for 1–60 seconds (15 by default). The specified profile folder
+is created if needed and WebView2 may write browser data there. Relative assets
+in the HTML file's folder are served through a virtual host. The preview requests
+muted browser audio, blocks top-level navigation away from its virtual host,
+and attempts to deny permissions, downloads, and new windows. These controls
+have not been independently security-audited; a page can still make network
+requests. Use only trusted HTML. Audio suppression and behavior on physical
+hardware have not been verified.
+
 ## Temporary video experiment
 
 `cargo run --release --bin video-experiment -- <path-to-mpv.exe> <path-to-local-video>` runs a separate mpv process in a 400 × 250 desktop child window for eight seconds by default. It mutes audio by default, ignores mpv user configuration, does not inhibit the system screensaver, and stops the process when the experiment ends. Install or provide mpv separately; it is not bundled. This is an experiment, not a finished application. A live child window does not establish that frames are visible or hardware decoding is active.

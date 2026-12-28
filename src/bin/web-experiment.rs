@@ -1,0 +1,332 @@
+//! Experimental WebView2 preview for a local HTML file and its sibling assets.
+#[cfg(windows)]
+mod preview {
+    use std::{
+        cell::{Cell, RefCell},
+        env, fs,
+        io::{self, Write},
+        path::{Path, PathBuf},
+        ptr,
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+    use windows_sys::Win32::{
+        Foundation::{HWND, RECT, WAIT_FAILED},
+        System::{
+            Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+            LibraryLoader::GetModuleHandleW,
+        },
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, GetClientRect, IsWindow,
+            MsgWaitForMultipleObjectsEx, PeekMessageW, TranslateMessage, CW_USEDEFAULT, MSG,
+            MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_QUIT, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        },
+    };
+    use windows_webview::{
+        EnvironmentOptions, HostResourceAccessKind, PermissionState, WebViewHost,
+    };
+
+    const ORIGIN: &str = "https://wallpaper.invalid/";
+
+    fn encode_segment(value: &str) -> String {
+        let mut result = String::new();
+        for byte in value.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                result.push(char::from(byte));
+            } else {
+                use std::fmt::Write;
+                let _ = write!(result, "%{byte:02X}");
+            }
+        }
+        result
+    }
+
+    fn local_page(path: &Path) -> Result<(String, String), String> {
+        let path =
+            std::path::absolute(path).map_err(|e| format!("Cannot resolve HTML path: {e}"))?;
+        if !path.is_file()
+            || !path
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| {
+                    value.eq_ignore_ascii_case("html") || value.eq_ignore_ascii_case("htm")
+                })
+        {
+            return Err("Choose an existing .html or .htm file.".into());
+        }
+        let parent = path
+            .parent()
+            .and_then(Path::to_str)
+            .ok_or("HTML folder must have a Unicode path.")?;
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or("HTML filename must be Unicode.")?;
+        Ok((
+            parent.to_string(),
+            format!("{ORIGIN}{}", encode_segment(name)),
+        ))
+    }
+
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    struct Window(HWND);
+    impl Drop for Window {
+        fn drop(&mut self) {
+            unsafe {
+                if IsWindow(self.0) != 0 {
+                    DestroyWindow(self.0);
+                }
+            }
+        }
+    }
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(Some(0)).collect()
+    }
+    fn error(value: impl std::fmt::Display) -> String {
+        value.to_string()
+    }
+
+    pub fn run() -> Result<(), String> {
+        let mut args = env::args_os().skip(1);
+        let page = PathBuf::from(
+            args.next()
+                .ok_or("Usage: web-experiment <page.html> <profile-directory> [seconds]")?,
+        );
+        let profile = PathBuf::from(
+            args.next()
+                .ok_or("Usage: web-experiment <page.html> <profile-directory> [seconds]")?,
+        );
+        let seconds = args.next().map_or(Ok(15u64), |value| {
+            value
+                .to_str()
+                .ok_or("Invalid duration")?
+                .parse()
+                .map_err(|_| "Invalid duration")
+        })?;
+        if args.next().is_some() || !(1..=60).contains(&seconds) {
+            return Err("Duration must be 1–60 seconds, with no extra arguments.".into());
+        }
+        let (folder, url) = local_page(&page)?;
+        let profile = std::path::absolute(profile).map_err(error)?;
+        fs::create_dir_all(&profile).map_err(error)?;
+        let profile = profile
+            .to_str()
+            .ok_or("Profile folder must have a Unicode path.")?
+            .to_string();
+        let result = unsafe { CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+        if result < 0 {
+            return Err(format!("Cannot initialize COM: 0x{:08x}", result as u32));
+        }
+        let _com = Com;
+        let window = unsafe {
+            CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                wide("Rust wallpaper web experiment").as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                800,
+                600,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                GetModuleHandleW(ptr::null()),
+                ptr::null(),
+            )
+        };
+        if window.is_null() {
+            return Err(format!(
+                "Cannot create preview window: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        let _window = Window(window);
+        let host: Rc<RefCell<Option<WebViewHost>>> = Rc::new(RefCell::new(None));
+        let ready = Rc::new(Cell::new(false));
+        let failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let result_host = Rc::clone(&host);
+        let result_ready = Rc::clone(&ready);
+        let result_failure = Rc::clone(&failure);
+        WebViewHost::builder()
+            .environment_options(
+                EnvironmentOptions::new()
+                    .user_data_folder(profile)
+                    .additional_browser_arguments("--mute-audio"),
+            )
+            .create_for_hwnd(window, move |result| {
+                let setup = || -> Result<WebViewHost, String> {
+                    let host = result.map_err(error)?;
+                    let web = host.webview();
+                    let settings = web.settings().map_err(error)?;
+                    settings.set_web_message_enabled(false).map_err(error)?;
+                    settings.set_host_objects_allowed(false).map_err(error)?;
+                    settings
+                        .set_default_script_dialogs_enabled(false)
+                        .map_err(error)?;
+                    settings.set_dev_tools_enabled(false).map_err(error)?;
+                    settings
+                        .set_default_context_menus_enabled(false)
+                        .map_err(error)?;
+                    web.set_virtual_host_name_to_folder_mapping(
+                        "wallpaper.invalid",
+                        &folder,
+                        HostResourceAccessKind::Deny,
+                    )
+                    .map_err(error)?;
+                    let denied = Rc::clone(&result_failure);
+                    host.retain(
+                        web.on_navigation_starting(move |event| {
+                            if !event.uri().starts_with(ORIGIN) && event.set_cancel(true).is_err() {
+                                *denied.borrow_mut() =
+                                    Some("Could not cancel external navigation.".into());
+                            }
+                        })
+                        .map_err(error)?,
+                    );
+                    let loaded = Rc::clone(&result_ready);
+                    let navigation_failure = Rc::clone(&result_failure);
+                    host.retain(
+                        web.on_navigation_completed(move |event| {
+                            if event.is_success() {
+                                loaded.set(true);
+                            } else {
+                                *navigation_failure.borrow_mut() =
+                                    Some("HTML navigation failed.".into());
+                            }
+                        })
+                        .map_err(error)?,
+                    );
+                    let popup_failure = Rc::clone(&result_failure);
+                    host.retain(
+                        web.on_new_window_requested(move |event| {
+                            if event.set_handled(true).is_err() {
+                                *popup_failure.borrow_mut() =
+                                    Some("Could not block a new window.".into());
+                            }
+                        })
+                        .map_err(error)?,
+                    );
+                    let permission_failure = Rc::clone(&result_failure);
+                    host.retain(
+                        web.on_permission_requested(move |event| {
+                            if event.set_state(PermissionState::Deny).is_err() {
+                                *permission_failure.borrow_mut() =
+                                    Some("Could not deny a permission request.".into());
+                            }
+                        })
+                        .map_err(error)?,
+                    );
+                    let download_failure = Rc::clone(&result_failure);
+                    host.retain(
+                        web.on_download_starting(move |event| {
+                            if event.set_cancel(true).is_err() {
+                                *download_failure.borrow_mut() =
+                                    Some("Could not cancel a download.".into());
+                            }
+                        })
+                        .map_err(error)?,
+                    );
+                    host.controller()
+                        .set_bounds(0, 0, 784, 561)
+                        .map_err(error)?;
+                    web.navigate(&url).map_err(error)?;
+                    Ok(host)
+                };
+                match setup() {
+                    Ok(host) => *result_host.borrow_mut() = Some(host),
+                    Err(e) => *result_failure.borrow_mut() = Some(e),
+                }
+            })
+            .map_err(error)?;
+        let startup_deadline = Instant::now() + Duration::from_secs(20);
+        let mut end = None;
+        let mut last_bounds = None;
+        loop {
+            let mut message = MSG::default();
+            while unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                if message.message == WM_QUIT {
+                    end = Some(Instant::now());
+                    break;
+                }
+                unsafe {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            if let Some(error) = failure.borrow_mut().take() {
+                return Err(error);
+            }
+            if unsafe { IsWindow(window) } == 0 {
+                break;
+            }
+            if let Some(host) = host.borrow().as_ref() {
+                let mut bounds = RECT::default();
+                if unsafe { GetClientRect(window, &mut bounds) } != 0
+                    && bounds.right > 0
+                    && bounds.bottom > 0
+                    && last_bounds != Some((bounds.right, bounds.bottom))
+                {
+                    host.controller()
+                        .set_bounds(0, 0, bounds.right, bounds.bottom)
+                        .map_err(error)?;
+                    last_bounds = Some((bounds.right, bounds.bottom));
+                }
+            }
+            if ready.get() && end.is_none() {
+                println!("HTML navigation completed; preview running.");
+                io::stdout().flush().map_err(error)?;
+                end = Some(Instant::now() + Duration::from_secs(seconds));
+            }
+            if end.is_some_and(|deadline| Instant::now() >= deadline) {
+                break;
+            }
+            if end.is_none() && Instant::now() >= startup_deadline {
+                return Err("WebView2 did not become ready within 20 seconds.".into());
+            }
+            if unsafe {
+                MsgWaitForMultipleObjectsEx(0, ptr::null(), 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+            } == WAIT_FAILED
+            {
+                return Err(format!(
+                    "Cannot wait for window messages: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+        }
+        drop(host.borrow_mut().take());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn page_name_is_encoded_as_one_url_segment() {
+            assert_eq!(encode_segment("scene #1.html"), "scene%20%231.html");
+            assert_eq!(
+                encode_segment("дождь.html"),
+                "%D0%B4%D0%BE%D0%B6%D0%B4%D1%8C.html"
+            );
+            assert_eq!(encode_segment("x/y?z"), "x%2Fy%3Fz");
+        }
+    }
+}
+
+#[cfg(windows)]
+fn main() {
+    if let Err(error) = preview::run() {
+        eprintln!("Web experiment failed: {error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("Windows required.");
+    std::process::exit(1);
+}
