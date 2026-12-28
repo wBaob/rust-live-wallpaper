@@ -47,6 +47,9 @@ local CSS and JavaScript visibly animated in both preview and desktop modes;
 the sampled desktop pixel no longer showed the test colors after the host exited.
 These checks cover one synthetic page and virtual display per runner, not physical
 hardware, real audio, or all desktop configurations.
+The desktop test also ran with `--stay` for over a minute and stopped with `Q`;
+a separate preview exited after its input closed. These checks passed on both
+runner images.
 
 ## Temporary video experiment
 
