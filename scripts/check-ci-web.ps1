@@ -4,20 +4,27 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 $work = Join-Path $env:RUNNER_TEMP ('wallpaper-web-' + [guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($work) | Out-Null
-$archivePath = Join-Path $work 'webview2-sdk.zip'
-$url = 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4443.33/microsoft.web.webview2.1.0.4443.33.nupkg'
-Invoke-WebRequest -Uri $url -OutFile $archivePath -TimeoutSec 120
-if ((Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash -ne 'A570CB0767DB31C525040C4F889AA32CEDBD71FF92D5FC2E0E98B85F9530D44B') {
-    throw 'WebView2 SDK archive did not match its pinned SHA-256.'
+if ($env:WALLPAPER_PACKAGE_DIR) {
+    $binaryDirectory = (Resolve-Path -LiteralPath $env:WALLPAPER_PACKAGE_DIR).Path
+    $exe = (Resolve-Path -LiteralPath (Join-Path $binaryDirectory 'web-experiment.exe')).Path
+    if (-not [IO.File]::Exists((Join-Path $binaryDirectory 'WebView2Loader.dll'))) { throw 'Packaged WebView2 loader is missing.' }
+} else {
+    $archivePath = Join-Path $work 'webview2-sdk.zip'
+    $url = 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4443.33/microsoft.web.webview2.1.0.4443.33.nupkg'
+    Invoke-WebRequest -Uri $url -OutFile $archivePath -TimeoutSec 120
+    if ((Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash -ne 'A570CB0767DB31C525040C4F889AA32CEDBD71FF92D5FC2E0E98B85F9530D44B') {
+        throw 'WebView2 SDK archive did not match its pinned SHA-256.'
+    }
+    $exe = (Resolve-Path './target/release/web-experiment.exe').Path
+    $binaryDirectory = Split-Path $exe
+    $loader = Join-Path $binaryDirectory 'WebView2Loader.dll'
+    $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
+    try {
+        $entry = $archive.GetEntry('runtimes/win-x64/native/WebView2Loader.dll')
+        if ($null -eq $entry) { throw 'The verified SDK does not contain the x64 loader.' }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $loader, $true)
+    } finally { $archive.Dispose() }
 }
-$exe = (Resolve-Path './target/release/web-experiment.exe').Path
-$loader = Join-Path (Split-Path $exe) 'WebView2Loader.dll'
-$archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
-try {
-    $entry = $archive.GetEntry('runtimes/win-x64/native/WebView2Loader.dll')
-    if ($null -eq $entry) { throw 'The verified SDK does not contain the x64 loader.' }
-    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $loader, $true)
-} finally { $archive.Dispose() }
 $env:PATH = (Split-Path $exe) + [IO.Path]::PathSeparator + $env:PATH
 & cargo test --locked --features web-experiment --bin web-experiment
 if ($LASTEXITCODE -ne 0) { throw 'Web preview unit tests failed.' }
@@ -437,7 +444,7 @@ try {
 }
 
 # Exercise the control app with an HTML page and no mpv path on this runner.
-$controlExe = (Resolve-Path './target/release/wallpaper-control.exe').Path
+$controlExe = (Resolve-Path -LiteralPath (Join-Path $binaryDirectory 'wallpaper-control.exe')).Path
 $controlData = Join-Path $work 'control-data'
 [IO.Directory]::CreateDirectory($controlData) | Out-Null
 $controlStart = [System.Diagnostics.ProcessStartInfo]::new()

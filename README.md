@@ -26,7 +26,8 @@ experimental desktop mode. The control window can also launch it for trusted
 `cargo build --locked --release --features web-experiment --bin web-experiment`.
 It requires the Microsoft WebView2 Runtime and an architecture-matched
 `WebView2Loader.dll` from the [WebView2 SDK](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
-beside the executable or on its DLL search path; neither is bundled here.
+beside the executable or on its DLL search path. A normal Cargo build does not
+include either dependency.
 Some MinGW distributions link their own manifest as well and may warn about
 duplicate manifests. One local GNU test found the required compatibility entry;
 other GNU toolchains and their resource selection have not been verified.
@@ -60,9 +61,9 @@ have not been independently security-audited; a page can still make network
 requests. Use only trusted HTML. Audio suppression and behavior on physical
 hardware have not been verified.
 
-For control-window use, place `web-experiment.exe` and the loader beside
-`wallpaper-control.exe`. The current experimental archive does not include
-either file. HTML selection and folder import add local HTML files to the same
+For control-window use, keep `web-experiment.exe` and the loader beside
+`wallpaper-control.exe`. The experimental archive includes both; it does not
+include the WebView2 Runtime. HTML selection and folder import add local HTML files to the same
 library as video; automatic rotation can execute those pages. HTML runs scripts
 and can access the network, so add only pages you trust. HTML fills its viewport;
 the video scaling, fast-rendering, and volume controls do not apply. Browser
@@ -70,9 +71,10 @@ audio is requested muted. The app stores a persistent WebView2 profile for each
 page and display assignment under `%LOCALAPPDATA%\RustLiveWallpaper\WebProfiles`;
 profiles can retain page storage and browser data after playback stops.
 On both isolated Windows runner images, the control window opened an animated
-HTML preview, started the page without an mpv path, paused and resumed it, and
-restored the saved assignment. The tests used one synthetic page and reused one
-profile; other pages and physical hardware remain unverified.
+HTML preview, started the page without an mpv path, paused and resumed it, rotated
+between two synthetic pages, and restored an assignment after restarting the
+app. The checks observed separate profiles for the two pages; other pages and
+physical hardware remain unverified.
 
 On isolated Windows and Windows Server 2022 runners, a synthetic HTML page with
 local CSS and JavaScript visibly animated in both preview and desktop modes;
@@ -199,7 +201,16 @@ In PowerShell 7 on Windows with Rust, Cargo, the matching target toolchain, and 
 ./scripts/package.ps1 -Target x86_64-pc-windows-msvc -OutputPath ./dist/rust-live-wallpaper-experimental.zip
 ```
 
-For a GNU toolchain, use `x86_64-pc-windows-gnu`. The script builds the control and video host, packages them with startup instructions and Rust dependency notices, and verifies each ZIP entry against its source. It refuses to overwrite an existing archive and checks executables for common local build paths. Path remapping is best effort; inspect artifacts before sharing. The archive does not include mpv, and its binaries and UI have not been validated on another computer. Toolchain and redistribution licensing must be reviewed before publication.
+For a GNU toolchain, use `x86_64-pc-windows-gnu`. The script builds the control,
+video and HTML hosts, downloads a pinned WebView2 SDK archive, verifies its hash,
+and packages the x64 loader with its license and notices. For an offline SDK,
+pass `-WebViewSdkArchive <path>` containing the same pinned archive; Cargo still
+needs the required dependencies available. The script verifies each ZIP entry,
+refuses to overwrite an existing archive and checks executables for common local
+build paths. Path remapping is best effort; inspect artifacts before sharing.
+The archive does not include mpv or the WebView2 Runtime, and its binaries and
+UI have not been validated on another computer. Toolchain and redistribution
+licensing must be reviewed before publication.
 
 ## Headless playback benchmark
 

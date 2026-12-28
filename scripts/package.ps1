@@ -4,7 +4,8 @@ param(
     [ValidateSet('x86_64-pc-windows-msvc', 'x86_64-pc-windows-gnu')]
     [string]$Target,
     [Parameter(Mandatory = $true)]
-    [string]$OutputPath
+    [string]$OutputPath,
+    [string]$WebViewSdkArchive
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -32,7 +33,9 @@ try {
     [Environment]::SetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', ($flags -join [char]31), 'Process')
     & cargo build --locked --release --target $Target --bin wallpaper-control --bin video-experiment
     if ($LASTEXITCODE -ne 0) { throw "Cargo build failed ($LASTEXITCODE)." }
-    $metadataText = & cargo metadata --locked --format-version 1
+    & cargo build --locked --release --target $Target --features web-experiment --bin web-experiment
+    if ($LASTEXITCODE -ne 0) { throw "Web host build failed ($LASTEXITCODE)." }
+    $metadataText = & cargo metadata --locked --format-version 1 --features web-experiment
     if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed ($LASTEXITCODE)." }
     $metadata = $metadataText | ConvertFrom-Json
     $rustNotices = Join-Path $sysroot 'share/doc/rust/COPYRIGHT-library.html'
@@ -43,10 +46,44 @@ try {
     $entries = [ordered]@{
         'wallpaper-control.exe' = [IO.File]::ReadAllBytes((Join-Path $release 'wallpaper-control.exe'))
         'video-experiment.exe' = [IO.File]::ReadAllBytes((Join-Path $release 'video-experiment.exe'))
+        'web-experiment.exe' = [IO.File]::ReadAllBytes((Join-Path $release 'web-experiment.exe'))
         'START-HERE.txt' = [IO.File]::ReadAllBytes((Join-Path $repo 'docs/START-HERE.txt'))
         'licenses/Rust-standard-library.html' = [IO.File]::ReadAllBytes($rustNotices)
     }
-    foreach ($name in @('wallpaper-control.exe', 'video-experiment.exe')) {
+    $temporarySdk = $null
+    try {
+        if ($WebViewSdkArchive) {
+            $sdk = [IO.Path]::GetFullPath($WebViewSdkArchive)
+        } else {
+            $temporarySdk = Join-Path $parent ('.webview-sdk-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+            $sdk = $temporarySdk
+            Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4443.33/microsoft.web.webview2.1.0.4443.33.nupkg' -OutFile $sdk -TimeoutSec 120
+        }
+        if ((Get-FileHash -LiteralPath $sdk -Algorithm SHA256).Hash -ne 'A570CB0767DB31C525040C4F889AA32CEDBD71FF92D5FC2E0E98B85F9530D44B') {
+            throw 'WebView2 SDK archive did not match its pinned SHA-256.'
+        }
+        $sdkZip = [IO.Compression.ZipFile]::OpenRead($sdk)
+        try {
+            $sdkEntries = [ordered]@{
+                'WebView2Loader.dll' = 'runtimes/win-x64/native/WebView2Loader.dll'
+                'licenses/WebView2-SDK-LICENSE.txt' = 'LICENSE.txt'
+                'licenses/WebView2-SDK-NOTICE.txt' = 'NOTICE.txt'
+            }
+            foreach ($pair in $sdkEntries.GetEnumerator()) {
+                $item = $sdkZip.GetEntry($pair.Value)
+                if ($null -eq $item -or $item.Length -le 0 -or $item.Length -gt 10MB) {
+                    throw "Missing or invalid SDK entry: $($pair.Value)"
+                }
+                $input = $item.Open()
+                $memory = [IO.MemoryStream]::new()
+                try { $input.CopyTo($memory); $entries[$pair.Key] = $memory.ToArray() }
+                finally { $input.Dispose(); $memory.Dispose() }
+            }
+        } finally { $sdkZip.Dispose() }
+    } finally {
+        if ($temporarySdk -and [IO.File]::Exists($temporarySdk)) { [IO.File]::Delete($temporarySdk) }
+    }
+    foreach ($name in @('wallpaper-control.exe', 'video-experiment.exe', 'web-experiment.exe')) {
         $binary = [Text.Encoding]::Latin1.GetString($entries[$name]).ToLowerInvariant()
         foreach ($path in $paths) {
             foreach ($variant in @($path, $path.Replace('\', '/'))) {
@@ -62,22 +99,30 @@ try {
     $notice = [Text.StringBuilder]::new()
     [void]$notice.AppendLine('Third-party Rust crate notices (MIT selected where offered)')
     foreach ($package in @($metadata.packages | Where-Object { $_.source -like 'registry+*' } | Sort-Object name,version)) {
-        $allowedLicenses = @('MIT', 'MIT OR Apache-2.0', 'Unlicense OR MIT', '(MIT OR Apache-2.0) AND Unicode-3.0')
+        $allowedLicenses = @('MIT', 'MIT OR Apache-2.0', 'Apache-2.0 OR MIT', 'Unlicense OR MIT',
+            '0BSD OR MIT OR Apache-2.0', 'Zlib OR Apache-2.0 OR MIT', 'MIT OR Zlib OR Apache-2.0',
+            '(MIT OR Apache-2.0) AND Unicode-3.0', 'BSD-3-Clause OR Apache-2.0', 'Zlib')
         if ($package.license -notin $allowedLicenses) { throw "Review the license for $($package.name) $($package.version)." }
         $directory = Split-Path -Parent $package.manifest_path
-        $license = @(Get-ChildItem -LiteralPath $directory -File | Where-Object { $_.Name -ieq 'LICENSE-MIT' })
-        if ($license.Count -eq 0 -and $package.license -eq 'MIT') {
-            $candidate = Join-Path $directory 'LICENSE'
-            if ([IO.File]::Exists($candidate) -and [IO.File]::ReadAllText($candidate).StartsWith('MIT License')) {
-                $license = @(Get-Item -LiteralPath $candidate)
-            }
+        $names = if ($package.license -eq 'BSD-3-Clause OR Apache-2.0') { @('LICENSE.md') }
+            elseif ($package.license -eq 'Zlib') { @('LICENSE') }
+            elseif ($package.license -eq 'MIT') { @('LICENSE-MIT', 'LICENSE', 'LICENSE.md') }
+            else { @('LICENSE-MIT', 'LICENSE-MIT.md') }
+        $license = $null
+        foreach ($name in $names) {
+            $candidate = Join-Path $directory $name
+            if ([IO.File]::Exists($candidate)) { $license = $candidate; break }
         }
-        if ($license.Count -ne 1) { throw "MIT license file missing for $($package.name) $($package.version)." }
+        if (-not $license) { throw "License file missing for $($package.name) $($package.version)." }
+        if ($package.license -eq 'MIT' -and [IO.Path]::GetFileName($license) -in @('LICENSE', 'LICENSE.md') -and
+            -not [IO.File]::ReadAllText($license).StartsWith('MIT License')) {
+            throw "Unexpected MIT license file for $($package.name) $($package.version)."
+        }
         [void]$notice.AppendLine()
         [void]$notice.AppendLine("--- $($package.name) $($package.version) ---")
         $authors = @($package.authors | ForEach-Object { ($_ -replace '\s*<[^>]*>', '').Trim() })
         [void]$notice.AppendLine("Authors: $($authors -join ', ')")
-        [void]$notice.AppendLine([IO.File]::ReadAllText($license[0].FullName))
+        [void]$notice.AppendLine([IO.File]::ReadAllText($license))
         if ($package.license -eq '(MIT OR Apache-2.0) AND Unicode-3.0') {
             $unicode = Join-Path $directory 'LICENSE-UNICODE'
             if (-not [IO.File]::Exists($unicode)) { throw "Unicode license file missing for $($package.name)." }

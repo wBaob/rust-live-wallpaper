@@ -4,14 +4,19 @@ This is an early Windows 10/11 prototype. Desktop rendering, multiple monitors,
 scaling, and tray controls have not been fully validated. Keep another wallpaper
 available until you have checked it on your system.
 
-1. Extract the archive into a folder you control. Keep wallpaper-control.exe and
-   video-experiment.exe together.
+1. Extract the archive into a folder you control. Keep wallpaper-control.exe,
+   video-experiment.exe, web-experiment.exe and WebView2Loader.dll together.
 2. Install or provide mpv separately. It is not included in this archive. See
    https://mpv.io/installation/ for available Windows builds.
 3. Run wallpaper-control.exe, choose mpv.exe and a local video or image, select
    the display and scaling mode, then choose Start wallpaper. A second launch
    in the same Windows session attempts to reopen the existing control window.
    Choose Preview to open the selected file in a separate muted window first.
+   For a local HTML wallpaper, choose a trusted .html or .htm file instead;
+   mpv is not needed for HTML. The Microsoft WebView2 Runtime must be installed
+   separately. HTML can run scripts and make network requests, including when
+   selected by auto-change. Add only pages you trust. The app requests muted
+   browser audio; audio output has not been verified on physical hardware.
 4. Pause all and Resume all control the current session. Automatic pause rules
    can keep playback paused after a manual resume. Pause on maximized applies
    on the next start or restore and is off by default. Enter an Audio volume
@@ -55,5 +60,9 @@ Paths, library entries, and assignments are stored in
 that file, it reports the problem and does not overwrite it in that session.
 Once this build saves settings, older builds cannot update the new format.
 Keep a backup of settings.json if you may need to downgrade.
+HTML profiles are stored in %LOCALAPPDATA%\RustLiveWallpaper\WebProfiles and
+may retain page storage after playback stops. HTML fills its viewport; video
+scaling, fast rendering, and video volume do not change HTML playback.
 The executable files and included notices can be checked with SHA256SUMS.txt.
-The archive is unsigned and requires a separately supplied compatible mpv build.
+The archive is unsigned. Video playback requires a separately supplied compatible
+mpv build; HTML playback requires the WebView2 Runtime.
