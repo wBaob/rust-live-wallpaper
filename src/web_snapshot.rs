@@ -5,8 +5,9 @@ use windows_sys::Win32::{
     Foundation::HWND,
     Graphics::Gdi::{CreateDIBSection, DeleteObject, BITMAPINFO, BI_RGB, DIB_RGB_COLORS, HBITMAP},
     UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, IsWindow, SendMessageW, SetWindowPos, IMAGE_BITMAP,
-        STM_SETIMAGE, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD, WS_DISABLED, WS_EX_TRANSPARENT,
+        CreateWindowExW, DestroyWindow, IsWindow, SendMessageW, SetLayeredWindowAttributes,
+        SetWindowPos, IMAGE_BITMAP, LWA_ALPHA, STM_SETIMAGE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        WS_CHILD, WS_DISABLED, WS_EX_LAYERED, WS_EX_TRANSPARENT,
     },
 };
 
@@ -55,6 +56,7 @@ pub struct Placement {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    pub layered: bool,
 }
 
 impl Snapshot {
@@ -102,7 +104,7 @@ impl Snapshot {
         // SS_BITMAP | SS_REALSIZECONTROL; scale to the host's client area.
         let window = unsafe {
             CreateWindowExW(
-                WS_EX_TRANSPARENT,
+                WS_EX_TRANSPARENT | if placement.layered { WS_EX_LAYERED } else { 0 },
                 class.as_ptr(),
                 ptr::null(),
                 WS_CHILD | WS_DISABLED | 0x0e | 0x40,
@@ -123,6 +125,11 @@ impl Snapshot {
             return Err("Could not create web snapshot window.".into());
         }
         let snapshot = Self { window, bitmap };
+        if placement.layered
+            && unsafe { SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA) } == 0
+        {
+            return Err("Could not enable web snapshot composition.".into());
+        }
         unsafe {
             SendMessageW(window, STM_SETIMAGE, IMAGE_BITMAP as usize, bitmap as isize);
         }

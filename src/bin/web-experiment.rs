@@ -520,6 +520,7 @@ mod preview {
                                 y: placement.y,
                                 width: placement.width,
                                 height: placement.height,
+                                layered: !surface.legacy,
                             }
                         } else {
                             web_snapshot::Placement {
@@ -529,6 +530,7 @@ mod preview {
                                 y: 0,
                                 width: bounds.right,
                                 height: bounds.bottom,
+                                layered: false,
                             }
                         };
                         let frame = web_snapshot::Snapshot::create(position, &image)?;
