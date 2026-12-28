@@ -178,7 +178,6 @@ $desktopStart.CreateNoWindow = $true
 $desktopStart.RedirectStandardOutput = $true
 $desktopStart.RedirectStandardError = $true
 $desktopStart.RedirectStandardInput = $true
-$desktopStart.Environment['WALLPAPER_WEB_TRACE'] = '1'
 foreach ($argument in @($page, $desktopProfile, '--stay', '--desktop')) { [void]$desktopStart.ArgumentList.Add($argument) }
 $desktopProcess = $null
 $desktopErrorRead = $null

@@ -26,6 +26,9 @@ experimental desktop mode; it is not part of the control window. Build it with
 It requires the Microsoft WebView2 Runtime and an architecture-matched
 `WebView2Loader.dll` from the [WebView2 SDK](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
 beside the executable or on its DLL search path; neither is bundled here.
+Some MinGW distributions link their own manifest as well and may warn about
+duplicate manifests. One local GNU test found the required compatibility entry;
+other GNU toolchains and their resource selection have not been verified.
 
 Run `web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop|--monitor name]` to open an
 ordinary window, add `--desktop` to attempt to show it behind desktop icons,
@@ -57,6 +60,9 @@ The desktop test also ran with `--stay` for over a minute and stopped with `Q`;
 a separate preview exited after its input closed. These checks passed on both
 runner images. Selecting the primary virtual monitor also displayed and removed
 the animated fixture on both images; other monitor layouts were not tested.
+For one synthetic page on each runner, the pause test observed a fixed snapshot
+and animation resumed after `R`. Other page types, repeated pauses, physical
+displays, memory use, and performance while paused remain unverified.
 For a parent process, `--notify-ready` replaces the normal startup message with
 one `R` byte after the initial HTML navigation succeeds.
 

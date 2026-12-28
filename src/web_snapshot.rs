@@ -14,12 +14,6 @@ use windows_sys::Win32::{
 const MAX_CAPTURE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_PIXELS: u64 = 32_000_000;
 
-fn trace(message: &str) {
-    if std::env::var_os("WALLPAPER_WEB_TRACE").is_some() {
-        eprintln!("Snapshot: {message}");
-    }
-}
-
 fn decode(json: &str) -> Result<(u32, u32, Vec<u8>), String> {
     if json.len() > MAX_CAPTURE_BYTES {
         return Err("Web snapshot is too large.".into());
@@ -68,15 +62,6 @@ pub struct Placement {
 impl Snapshot {
     pub fn create(placement: Placement, json: &str) -> Result<Self, String> {
         let (width, height, pixels) = decode(json)?;
-        if std::env::var_os("WALLPAPER_WEB_TRACE").is_some() {
-            let center = ((height as usize / 2) * width as usize + (width as usize / 2)) * 4;
-            eprintln!(
-                "Snapshot dimensions: {width}x{height}; center RGB: {},{},{}",
-                pixels[center + 2],
-                pixels[center + 1],
-                pixels[center]
-            );
-        }
         let width = i32::try_from(width).map_err(|_| "Invalid snapshot width.")?;
         let height = i32::try_from(height).map_err(|_| "Invalid snapshot height.")?;
         let mut info = BITMAPINFO::default();
@@ -103,7 +88,6 @@ impl Snapshot {
             }
             return Err("Could not create web snapshot bitmap.".into());
         }
-        trace("bitmap created");
         unsafe {
             ptr::copy_nonoverlapping(pixels.as_ptr(), destination.cast::<u8>(), pixels.len());
         }
@@ -133,17 +117,14 @@ impl Snapshot {
             return Err(format!("Could not create web snapshot window: {error}"));
         }
         let snapshot = Self { window, bitmap };
-        trace("window created");
         if placement.layered
             && unsafe { SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA) } == 0
         {
             return Err("Could not enable web snapshot composition.".into());
         }
-        trace("composition prepared");
         unsafe {
             SendMessageW(window, STM_SETIMAGE, IMAGE_BITMAP as usize, bitmap as isize);
         }
-        trace("bitmap assigned");
         if unsafe {
             SetWindowPos(
                 window,
@@ -158,7 +139,6 @@ impl Snapshot {
         {
             return Err("Could not display web snapshot.".into());
         }
-        trace("window shown");
         Ok(snapshot)
     }
 

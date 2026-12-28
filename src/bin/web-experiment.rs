@@ -643,6 +643,42 @@ mod preview {
     mod tests {
         use super::*;
         #[test]
+        fn executable_declares_compatibility_for_layered_children() {
+            use windows_sys::Win32::System::LibraryLoader::{
+                FindResourceW, LoadResource, LockResource, SizeofResource,
+            };
+            let module = unsafe { GetModuleHandleW(ptr::null()) };
+            assert!(!module.is_null());
+            let resource = unsafe {
+                FindResourceW(
+                    module,
+                    ptr::with_exposed_provenance(1),
+                    ptr::with_exposed_provenance(24),
+                )
+            };
+            assert!(!resource.is_null(), "manifest resource is missing");
+            let size = unsafe { SizeofResource(module, resource) } as usize;
+            let loaded = unsafe { LoadResource(module, resource) };
+            assert!(!loaded.is_null() && size > 0);
+            let data = unsafe { LockResource(loaded) };
+            assert!(!data.is_null());
+            let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
+            let text = if bytes.starts_with(&[0xff, 0xfe]) {
+                let words: Vec<u16> = bytes[2..]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .collect();
+                String::from_utf16_lossy(&words)
+            } else {
+                String::from_utf8_lossy(bytes).into_owned()
+            };
+            assert!(text
+                .to_ascii_lowercase()
+                .contains("4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38"));
+        }
+        #[test]
         fn page_name_is_encoded_as_one_url_segment() {
             assert_eq!(encode_segment("scene #1.html"), "scene%20%231.html");
             assert_eq!(

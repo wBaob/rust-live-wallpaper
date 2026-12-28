@@ -66,6 +66,12 @@ try {
         if ($package.license -notin $allowedLicenses) { throw "Review the license for $($package.name) $($package.version)." }
         $directory = Split-Path -Parent $package.manifest_path
         $license = @(Get-ChildItem -LiteralPath $directory -File | Where-Object { $_.Name -ieq 'LICENSE-MIT' })
+        if ($license.Count -eq 0 -and $package.license -eq 'MIT') {
+            $candidate = Join-Path $directory 'LICENSE'
+            if ([IO.File]::Exists($candidate) -and [IO.File]::ReadAllText($candidate).StartsWith('MIT License')) {
+                $license = @(Get-Item -LiteralPath $candidate)
+            }
+        }
         if ($license.Count -ne 1) { throw "MIT license file missing for $($package.name) $($package.version)." }
         [void]$notice.AppendLine()
         [void]$notice.AppendLine("--- $($package.name) $($package.version) ---")
