@@ -20,8 +20,9 @@ The experimental controls can start an external player and retain a basic list o
 
 ## Experimental local HTML host
 
-An optional `web-experiment` binary provides a separate WebView2 preview and an
-experimental desktop mode; it is not part of the control window. Build it with
+An optional `web-experiment` binary provides a WebView2 preview and an
+experimental desktop mode. The control window can also launch it for trusted
+`.html` and `.htm` files when the binary and its loader are available. Build it with
 `cargo build --locked --release --features web-experiment --bin web-experiment`.
 It requires the Microsoft WebView2 Runtime and an architecture-matched
 `WebView2Loader.dll` from the [WebView2 SDK](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
@@ -58,6 +59,16 @@ and attempts to deny permissions, downloads, and new windows. These controls
 have not been independently security-audited; a page can still make network
 requests. Use only trusted HTML. Audio suppression and behavior on physical
 hardware have not been verified.
+
+For control-window use, place `web-experiment.exe` and the loader beside
+`wallpaper-control.exe`. The current experimental archive does not include
+either file. HTML selection and folder import add local HTML files to the same
+library as video; automatic rotation can execute those pages. HTML runs scripts
+and can access the network, so add only pages you trust. HTML fills its viewport;
+the video scaling, fast-rendering, and volume controls do not apply. Browser
+audio is requested muted. The app stores a persistent WebView2 profile for each
+page and display assignment under `%LOCALAPPDATA%\RustLiveWallpaper\WebProfiles`;
+profiles can retain page storage and browser data after playback stops.
 
 On isolated Windows and Windows Server 2022 runners, a synthetic HTML page with
 local CSS and JavaScript visibly animated in both preview and desktop modes;

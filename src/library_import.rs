@@ -7,8 +7,17 @@ use std::{
 
 const MAX_ENTRIES: usize = 4096;
 const MEDIA_EXTENSIONS: &[&str] = &[
-    "mp4", "mkv", "webm", "mov", "avi", "m4v", "png", "jpg", "jpeg", "gif", "webp", "bmp",
+    "mp4", "mkv", "webm", "mov", "avi", "m4v", "png", "jpg", "jpeg", "gif", "webp", "bmp", "html",
+    "htm",
 ];
+
+pub fn is_html(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
+        })
+}
 
 #[derive(Clone, Copy)]
 pub enum MoveDirection {
@@ -36,7 +45,7 @@ pub fn file_dialog_filter() -> Vec<u16> {
         .map(|extension| format!("*.{extension}"))
         .collect::<Vec<_>>()
         .join(";");
-    format!("Video and image files\0{patterns}\0All files\0*.*\0\0")
+    format!("Video, image and trusted HTML files\0{patterns}\0All files\0*.*\0\0")
         .encode_utf16()
         .collect()
 }
@@ -121,7 +130,7 @@ mod tests {
     fn file_picker_includes_all_folder_import_formats() {
         let filter = String::from_utf16(&file_dialog_filter()).unwrap();
         let parts: Vec<_> = filter.split('\0').collect();
-        assert_eq!(parts[0], "Video and image files");
+        assert_eq!(parts[0], "Video, image and trusted HTML files");
         for extension in MEDIA_EXTENSIONS {
             assert!(parts[1]
                 .split(';')

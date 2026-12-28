@@ -46,6 +46,11 @@ public static class WebPreviewProbe {
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
     [DllImport("user32.dll")] static extern uint GetGuiResources(IntPtr process, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr SendText(IntPtr hwnd, uint message, IntPtr wparam, string text);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr ReadText(IntPtr hwnd, uint message, IntPtr wparam, System.Text.StringBuilder text);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, System.Text.StringBuilder name, int size);
     public static IntPtr Find(uint expectedPid) {
         var hwnd = FindWindowW(null, "Rust wallpaper web experiment");
@@ -80,6 +85,25 @@ public static class WebPreviewProbe {
     }
     public static void RestoreTerminal(IntPtr hwnd) { if (hwnd != IntPtr.Zero) ShowWindow(hwnd, 8); }
     public static uint GdiCount(IntPtr process) { return GetGuiResources(process, 0); }
+    public static IntPtr FindControls(uint expectedPid) {
+        var hwnd = FindWindowW("RustLiveWallpaperControl", null);
+        uint pid; GetWindowThreadProcessId(hwnd, out pid);
+        return pid == expectedPid ? hwnd : IntPtr.Zero;
+    }
+    public static bool SetControlText(IntPtr hwnd, int id, string text) {
+        var item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && SendText(item, 0x000c, IntPtr.Zero, text) != IntPtr.Zero;
+    }
+    public static bool ClickControl(IntPtr hwnd, int id) {
+        var item = GetDlgItem(hwnd, id); if (item == IntPtr.Zero) return false;
+        SendMessageW(item, 0x00f5, IntPtr.Zero, IntPtr.Zero); return true;
+    }
+    public static string ControlText(IntPtr hwnd, int id) {
+        var item = GetDlgItem(hwnd, id); var text = new System.Text.StringBuilder(32768);
+        if (item != IntPtr.Zero) ReadText(item, 0x000d, new IntPtr(text.Capacity), text);
+        return text.ToString();
+    }
+    public static void Hide(IntPtr hwnd) { ShowWindow(hwnd, 0); }
+    public static bool Exists(IntPtr hwnd) { return IsWindow(hwnd); }
 }
 '@
 function Get-TestPixel([int]$x, [int]$y) {
@@ -407,5 +431,119 @@ try {
         if (-not $monitorProcess.HasExited) { $monitorProcess.Kill(); $monitorProcess.WaitForExit() }
         $monitorProcess.Dispose()
     }
+    [WebPreviewProbe]::RestoreTerminal($terminal)
+}
+
+# Exercise the control app with an HTML page and no mpv path on this runner.
+$controlExe = (Resolve-Path './target/release/wallpaper-control.exe').Path
+$controlData = Join-Path $work 'control-data'
+[IO.Directory]::CreateDirectory($controlData) | Out-Null
+$controlStart = [System.Diagnostics.ProcessStartInfo]::new()
+$controlStart.FileName = $controlExe
+$controlStart.UseShellExecute = $false
+$controlStart.Environment['LOCALAPPDATA'] = $controlData
+$control = [System.Diagnostics.Process]::Start($controlStart)
+$controlWindow = [IntPtr]::Zero
+$terminal = [IntPtr]::Zero
+try {
+    for ($i = 0; $i -lt 100 -and $controlWindow -eq [IntPtr]::Zero; $i++) {
+        if ($control.HasExited) { throw 'Control app exited before opening.' }
+        Start-Sleep -Milliseconds 250
+        $controlWindow = [WebPreviewProbe]::FindControls([uint32]$control.Id)
+    }
+    if ($controlWindow -eq [IntPtr]::Zero) { throw 'Control app window unavailable.' }
+    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
+        -not [WebPreviewProbe]::ClickControl($controlWindow, 116)) { throw 'Could not add HTML page to the library.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not request HTML preview.' }
+    $previewChild = $null
+    for ($i = 0; $i -lt 100 -and $null -eq $previewChild; $i++) {
+        Start-Sleep -Milliseconds 250
+        $previewChild = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'") | Select-Object -First 1
+    }
+    if ($null -eq $previewChild) { throw 'Control app did not start HTML preview.' }
+    $previewWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 100 -and $previewWindow -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $previewWindow = [WebPreviewProbe]::Find([uint32]$previewChild.ProcessId)
+    }
+    if ($previewWindow -eq [IntPtr]::Zero) { throw 'HTML preview window did not appear.' }
+    if (-not [WebPreviewProbe]::Activate($previewWindow)) { throw 'Could not foreground HTML preview.' }
+    $previewSequence = ''
+    for ($i = 0; $i -lt 100 -and $previewSequence -notmatch 'MGM|GMG'; $i++) {
+        Start-Sleep -Milliseconds 250
+        $point = [WebPreviewProbe]::Center($previewWindow)
+        if ($null -eq $point) { continue }
+        $frame = Get-TestFrame (Get-TestPixel $point[0] $point[1])
+        if ($frame -and ($previewSequence.Length -eq 0 -or $previewSequence[$previewSequence.Length - 1] -ne $frame[0])) { $previewSequence += $frame }
+    }
+    if ($previewSequence -notmatch 'MGM|GMG') { throw 'HTML preview did not animate through the control app.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not close HTML preview.' }
+    for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($previewWindow); $i++) { Start-Sleep -Milliseconds 250 }
+    if ([WebPreviewProbe]::Exists($previewWindow)) { throw 'HTML preview window remained open.' }
+    [WebPreviewProbe]::Hide($controlWindow)
+    $terminal = [WebPreviewProbe]::HideTerminalAt(200, 125)
+    Start-Sleep -Milliseconds 500
+    if (Get-TestFrame (Get-TestPixel 200 125)) { throw 'Control desktop baseline matches fixture colors.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 105)) { throw 'Could not start HTML wallpaper.' }
+    $sequence = ''
+    for ($i = 0; $i -lt 120 -and $sequence -notmatch 'MGM|GMG'; $i++) {
+        Start-Sleep -Milliseconds 250
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($sequence.Length -eq 0 -or $sequence[$sequence.Length - 1] -ne $frame[0])) { $sequence += $frame }
+    }
+    if ($sequence -notmatch 'MGM|GMG') { throw 'Control app did not display animated HTML wallpaper.' }
+    $settingsPath = Join-Path $controlData 'RustLiveWallpaper/settings.json'
+    $savedPage = ''
+    $emptyMpv = $false
+    for ($i = 0; $i -lt 80 -and ($savedPage -ne $page -or -not $emptyMpv); $i++) {
+        if ([IO.File]::Exists($settingsPath)) {
+            $saved = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+            $savedPage = if ($saved.assignments.Count -eq 1) { -join ($saved.assignments[0].media | ForEach-Object { [char]$_ }) } else { '' }
+            $emptyMpv = $saved.mpv.Count -eq 0
+        }
+        if ($savedPage -ne $page -or -not $emptyMpv) { Start-Sleep -Milliseconds 250 }
+    }
+    if ($savedPage -ne $page -or -not $emptyMpv) { throw 'HTML assignment or empty mpv path was not saved.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 112)) { throw 'Could not pause HTML wallpaper.' }
+    Start-Sleep -Seconds 3
+    $controlPaused = Get-TestFrame (Get-TestPixel 200 125)
+    if (-not $controlPaused) { throw 'Control pause did not retain an HTML frame.' }
+    for ($i = 0; $i -lt 8; $i++) {
+        Start-Sleep -Milliseconds 250
+        if ((Get-TestFrame (Get-TestPixel 200 125)) -ne $controlPaused) { throw 'Control pause did not stop HTML animation.' }
+    }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 112)) { throw 'Could not resume HTML wallpaper.' }
+    $controlResumed = ''
+    for ($i = 0; $i -lt 24 -and $controlResumed -notmatch 'MGM|GMG'; $i++) {
+        Start-Sleep -Milliseconds 250
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($controlResumed.Length -eq 0 -or $controlResumed[$controlResumed.Length - 1] -ne $frame[0])) { $controlResumed += $frame }
+    }
+    if ($controlResumed -notmatch 'MGM|GMG') { throw 'Control app did not resume HTML animation.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop HTML wallpaper.' }
+    for ($i = 0; $i -lt 80; $i++) {
+        $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+        if ($children.Count -eq 0) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($children.Count -ne 0) { throw 'HTML wallpaper host remained after Stop all.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 109)) { throw 'Could not restore HTML wallpaper.' }
+    $restored = ''
+    for ($i = 0; $i -lt 120 -and $restored -notmatch 'MGM|GMG'; $i++) {
+        Start-Sleep -Milliseconds 250
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($restored.Length -eq 0 -or $restored[$restored.Length - 1] -ne $frame[0])) { $restored += $frame }
+    }
+    if ($restored -notmatch 'MGM|GMG') { throw 'Saved HTML wallpaper did not restore.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop restored HTML wallpaper.' }
+    $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
+    Write-Output ('Control HTML check: preview=' + $previewSequence + '; animated=' + $sequence + '; paused=' + $controlPaused + '; resumed=' + $controlResumed + '; restored=' + $restored + '; profiles=' + $markers.Count)
+    if ($markers.Count -ne 1) { throw 'Preview, playback and restore did not reuse the assignment profile.' }
+} finally {
+    if ($controlWindow -ne [IntPtr]::Zero -and [WebPreviewProbe]::Exists($controlWindow)) {
+        Write-Output ('Control status at cleanup: ' + [WebPreviewProbe]::ControlText($controlWindow, 130))
+    }
+    if (-not $control.HasExited) { $control.Kill(); $control.WaitForExit() }
+    $control.Dispose()
     [WebPreviewProbe]::RestoreTerminal($terminal)
 }

@@ -74,6 +74,9 @@ mod timing;
 #[path = "../volume.rs"]
 mod volume;
 #[cfg(windows)]
+#[path = "../web_profiles.rs"]
+mod web_profiles;
+#[cfg(windows)]
 mod ui {
     use crate::{
         diagnostics,
@@ -83,7 +86,7 @@ mod ui {
         library_import, manual, monitor_choice, monitors, paths, power, process_cleanup, ready,
         restore, rotation, scroll, session_lock,
         sessions::{Sessions, Target},
-        settings, single_instance, startup, timing, volume,
+        settings, single_instance, startup, timing, volume, web_profiles,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -165,6 +168,7 @@ mod ui {
     struct Player {
         child: Child,
         _job: Job,
+        web: bool,
         pause_policy: rotation::PausePolicy,
         errors: Option<diagnostics::Capture>,
         manual: Option<manual::Sender>,
@@ -793,11 +797,7 @@ mod ui {
         {
             return Err("Add another available wallpaper to the library first.".into());
         }
-        let mpv = paths::absolute_input(&PathBuf::from(unsafe { text(state.mpv) }))
-            .map_err(|e| format!("Could not resolve mpv path: {e}"))?;
-        if !mpv.is_file() {
-            return Err("Choose a valid mpv executable.".into());
-        }
+        let mpv = mpv_path(state, false)?;
         let options = playback_options(state)?;
         let session = session_lock::SessionMonitor::new()
             .map_err(|error| format!("Session monitoring unavailable: {error}"))?;
@@ -1072,7 +1072,12 @@ mod ui {
             }
             return "Preview closed.".into();
         }
+        let web = library_import::is_html(&PathBuf::from(unsafe { text(state.video) }));
         match start_preview(state) {
+            Ok(_) if web => {
+                "Trusted HTML preview requested without sound; page loading is not yet verified."
+                    .into()
+            }
             Ok(true) => {
                 "Preview started without sound. Display ratio unavailable; using 16:9.".into()
             }
@@ -1099,46 +1104,85 @@ mod ui {
             .collect();
         crate::fit::preview_display_bounds(&rects)
     }
-    fn start_preview(state: &mut State) -> Result<bool, String> {
-        let mpv = paths::absolute_input(&PathBuf::from(unsafe { text(state.mpv) }))
+    fn mpv_path(state: &State, required: bool) -> Result<PathBuf, String> {
+        let value = PathBuf::from(unsafe { text(state.mpv) });
+        if value.as_os_str().is_empty() && !required {
+            return Ok(PathBuf::new());
+        }
+        let path = paths::absolute_input(&value)
             .map_err(|e| format!("Could not resolve mpv path: {e}"))?;
-        let media = paths::absolute_input(&PathBuf::from(unsafe { text(state.video) }))
-            .map_err(|e| format!("Could not resolve media path: {e}"))?;
-        if !mpv.is_file() {
+        if required && !path.is_file() {
             return Err("Choose a valid mpv executable.".into());
         }
+        Ok(path)
+    }
+    fn web_command(page: &std::path::Path, target: &Target) -> Result<Command, String> {
+        let host = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_file_name("web-experiment.exe");
+        if !host.is_file() {
+            return Err("HTML support requires web-experiment.exe and WebView2Loader.dll beside this application.".into());
+        }
+        let settings =
+            settings::location().map_err(|e| format!("Could not locate web profiles: {e}"))?;
+        let root = settings
+            .parent()
+            .ok_or("Could not locate web profiles.")?
+            .join("WebProfiles");
+        let monitor = match target {
+            Target::Desktop => None,
+            Target::Monitor(name) => Some(name.as_str()),
+        };
+        let profile = web_profiles::for_assignment(&root, page, monitor)
+            .map_err(|e| format!("Could not prepare web profile: {e}"))?;
+        let mut command = Command::new(host);
+        command.arg(page).arg(profile).arg("--stay");
+        Ok(command)
+    }
+    fn start_preview(state: &mut State) -> Result<bool, String> {
+        let media = paths::absolute_input(&PathBuf::from(unsafe { text(state.video) }))
+            .map_err(|e| format!("Could not resolve media path: {e}"))?;
         if !media.is_file() {
             return Err(format!("Media file is missing: {}", media.display()));
         }
+        let web = library_import::is_html(&media);
+        let mpv = mpv_path(state, !web)?;
         let fit_index = unsafe { SendMessageW(state.fit, CB_GETCURSEL, 0, 0) };
         let fit = usize::try_from(fit_index)
             .ok()
             .and_then(Fit::from_index)
             .ok_or("Choose a scaling mode.")?;
-        let geometry = selected_target(state)
-            .ok()
-            .and_then(|target| preview_geometry(&target));
+        let target = selected_target(state).ok();
+        let geometry = target.as_ref().and_then(preview_geometry);
         let (width, height) = geometry.unwrap_or((640, 360));
         let job = Job::new()?;
-        let child = Command::new(mpv)
-            .args([
-                "--no-config",
-                "--no-terminal",
-                "--no-input-terminal",
-                "--audio=no",
-                "--loop-file=inf",
-                "--image-display-duration=inf",
-                "--force-window=yes",
-                "--title=Rust Live Wallpaper Preview",
-                "--keepaspect-window=no",
-                "--really-quiet",
-            ])
-            .args(fit.mpv_args())
-            .arg(format!("--geometry={width}x{height}"))
-            .arg("--")
-            .arg(media)
+        let mut command = if web {
+            web_command(&media, target.as_ref().unwrap_or(&Target::Desktop))?
+        } else {
+            Command::new(mpv)
+        };
+        if !web {
+            command
+                .args([
+                    "--no-config",
+                    "--no-terminal",
+                    "--no-input-terminal",
+                    "--audio=no",
+                    "--loop-file=inf",
+                    "--image-display-duration=inf",
+                    "--force-window=yes",
+                    "--title=Rust Live Wallpaper Preview",
+                    "--keepaspect-window=no",
+                    "--really-quiet",
+                ])
+                .args(fit.mpv_args())
+                .arg(format!("--geometry={width}x{height}"))
+                .arg("--")
+                .arg(&media);
+        }
+        let child = command
             .creation_flags(0x08000000)
-            .stdin(Stdio::null())
+            .stdin(if web { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
@@ -1146,12 +1190,24 @@ mod ui {
         let mut preview = Player {
             child,
             _job: job,
+            web,
             pause_policy: rotation::PausePolicy::default(),
             errors: None,
             manual: None,
             exited: None,
         };
         preview._job.assign(&preview.child)?;
+        if web {
+            let input = preview
+                .child
+                .stdin
+                .take()
+                .ok_or("Could not control web preview.")?;
+            preview.manual = Some(
+                manual::Sender::start(input, false, 0)
+                    .map_err(|e| format!("Could not control web preview: {e}"))?,
+            );
+        }
         let stderr = preview
             .child
             .stderr
@@ -1203,11 +1259,12 @@ mod ui {
         save: bool,
         options: PlaybackOptions,
     ) -> Result<(), String> {
-        if !mpv.is_file() {
-            return Err("Choose a valid mpv executable.".into());
-        }
         if !video.is_file() {
             return Err(format!("Media file is missing: {}", video.display()));
+        }
+        let web = library_import::is_html(video);
+        if !web && !mpv.is_file() {
+            return Err("Choose a valid mpv executable.".into());
         }
         let PlaybackOptions {
             battery,
@@ -1222,37 +1279,44 @@ mod ui {
                 return Err(format!("Monitor is not connected: {name}"));
             }
         }
-        let host = std::env::current_exe()
-            .map_err(|e| e.to_string())?
-            .with_file_name("video-experiment.exe");
-        if !host.is_file() {
-            return Err("video-experiment.exe must be beside this application.".into());
-        }
         let job = Job::new()?;
-        let mut command = Command::new(host);
-        command.arg(mpv).arg(video).args([
-            "--stay",
-            "--pause-when-fullscreen",
-            "--notify-ready",
-            "--prepare-raised-desktop",
-            "--fit",
-            fit.name(),
-            "--volume",
-            &audio_volume.to_string(),
-            "--manual-control",
-            if state.manually_paused {
-                "paused"
-            } else {
-                "running"
-            },
-        ]);
+        let mut command = if web {
+            let mut command = web_command(video, &target)?;
+            command.args(["--pause-when-fullscreen", "--notify-ready"]);
+            command
+        } else {
+            let host = std::env::current_exe()
+                .map_err(|e| e.to_string())?
+                .with_file_name("video-experiment.exe");
+            if !host.is_file() {
+                return Err("video-experiment.exe must be beside this application.".into());
+            }
+            let mut command = Command::new(host);
+            command.arg(mpv).arg(video).args([
+                "--stay",
+                "--pause-when-fullscreen",
+                "--notify-ready",
+                "--prepare-raised-desktop",
+                "--fit",
+                fit.name(),
+                "--volume",
+                &audio_volume.to_string(),
+                "--manual-control",
+                if state.manually_paused {
+                    "paused"
+                } else {
+                    "running"
+                },
+            ]);
+            command
+        };
         if battery {
             command.arg("--pause-on-battery");
         }
         if maximized {
             command.arg("--pause-when-maximized");
         }
-        if fast_rendering {
+        if fast_rendering && !web {
             command.arg("--fast-rendering");
         }
         match &target {
@@ -1273,6 +1337,7 @@ mod ui {
         let mut player = Player {
             child,
             _job: job,
+            web,
             pause_policy: options.pause_policy(),
             errors: None,
             manual: None,
@@ -1328,8 +1393,8 @@ mod ui {
         start_file(state, video)
     }
     fn start_file(state: &mut State, video: PathBuf) -> Result<Option<String>, String> {
-        let mpv = paths::absolute_input(&PathBuf::from(unsafe { text(state.mpv) }))
-            .map_err(|e| format!("Could not resolve mpv path: {e}"))?;
+        let web = library_import::is_html(&video);
+        let mpv = mpv_path(state, !web)?;
         let target = selected_target(state)?;
         let monitor = match &target {
             Target::Desktop => None,
@@ -1344,7 +1409,8 @@ mod ui {
         settings::update_assignment(&mut assignments, monitor, video.clone(), fit)
             .map_err(|e| format!("Could not update assignments: {e}"))?;
         launch_target(state, &mpv, &video, target, fit, true)?;
-        Ok(None)
+        Ok(web
+            .then(|| "Starting trusted HTML wallpaper. It is muted and fills its viewport.".into()))
     }
     fn start_adjacent(state: &mut State, previous: bool) -> Result<Option<String>, String> {
         let current = paths::absolute_input(&PathBuf::from(unsafe { text(state.video) })).ok();
@@ -1448,7 +1514,12 @@ mod ui {
             rotation.options.audio_volume = volume;
         }
         let mut failures = 0usize;
+        let mut muted_web = 0usize;
         state.players.retain_mut(|_, player| {
+            if player.web {
+                muted_web += 1;
+                return true;
+            }
             if player
                 .manual
                 .as_ref()
@@ -1459,6 +1530,10 @@ mod ui {
             true
         });
         state.pending.retain_mut(|_, pending| {
+            if pending.player.web {
+                muted_web += 1;
+                return true;
+            }
             if pending
                 .player
                 .manual
@@ -1469,7 +1544,10 @@ mod ui {
             }
             true
         });
-        if failures == 0 {
+        if failures == 0 && muted_web > 0 {
+            "Audio volume saved and requested for media players. HTML wallpapers remain muted."
+                .into()
+        } else if failures == 0 {
             "Audio volume saved and requested for all wallpapers.".into()
         } else {
             format!("Audio volume saved; control unavailable for {failures} player(s).")
@@ -1799,19 +1877,13 @@ mod ui {
         if assignments.is_empty() {
             return "No saved wallpaper assignments.".into();
         }
-        let mpv = match paths::absolute_input(&PathBuf::from(unsafe { text(state.mpv) })) {
+        let mpv = match mpv_path(state, false) {
             Ok(path) => path,
             Err(error) => {
-                let error = format!("Could not resolve mpv path: {error}");
                 state.playback_status.warn(error.clone());
                 return error;
             }
         };
-        if !mpv.is_file() {
-            let error = "Choose a valid mpv executable before restoring.".to_string();
-            state.playback_status.warn(error.clone());
-            return error;
-        }
         let report = restore::restore_each(&assignments, |assignment| {
             let target = assignment
                 .monitor
@@ -2253,7 +2325,7 @@ mod ui {
                 let fast_rendering = control(
                     hwnd,
                     "BUTTON",
-                    "Fast rendering (next start; may reduce quality)",
+                    "Video fast rendering (next start; may reduce quality)",
                     WS_TABSTOP | BS_AUTOCHECKBOX as u32,
                     18,
                     545,
@@ -2264,7 +2336,7 @@ mod ui {
                 control(
                     hwnd,
                     "STATIC",
-                    "Audio volume (0–100, 0 mutes)",
+                    "Video volume (0–100); HTML muted",
                     0,
                     18,
                     580,
