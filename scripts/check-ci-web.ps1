@@ -213,7 +213,8 @@ try {
     $pausedPixel = Get-TestPixel 200 125
     $pausedFrame = Get-TestFrame $pausedPixel
     if (-not $pausedFrame) {
-        Write-Output ('Pause diagnostic: pixel=' + ('{0},{1},{2}' -f $pausedPixel.R, $pausedPixel.G, $pausedPixel.B) + '; hostExited=' + $desktopProcess.HasExited)
+        $status = if ($desktopProcess.HasExited) { $desktopProcess.ExitCode } else { 'running' }
+        Write-Output ('Pause diagnostic: pixel=' + ('{0},{1},{2}' -f $pausedPixel.R, $pausedPixel.G, $pausedPixel.B) + '; hostStatus=' + $status)
         throw 'Paused HTML wallpaper did not retain a fixture frame.'
     }
     for ($i = 0; $i -lt 12; $i++) {

@@ -508,19 +508,17 @@ mod preview {
                 if let Some(result) = capture_result.borrow_mut().take() {
                     let image = result?;
                     if paused {
-                        let position = if let Some(surface) = &surface {
+                        let position = if let Some(surface) =
+                            surface.as_ref().filter(|surface| !surface.legacy)
+                        {
                             web_snapshot::Placement {
                                 parent: surface.parent,
-                                insert_after: if surface.legacy {
-                                    ptr::null_mut()
-                                } else {
-                                    surface.icons
-                                },
+                                insert_after: surface.icons,
                                 x: placement.x,
                                 y: placement.y,
                                 width: placement.width,
                                 height: placement.height,
-                                layered: !surface.legacy,
+                                layered: true,
                             }
                         } else {
                             web_snapshot::Placement {
@@ -534,12 +532,8 @@ mod preview {
                             }
                         };
                         let frame = web_snapshot::Snapshot::create(position, &image)?;
-                        if let Some(surface) = &surface {
-                            let (host, icons) = if surface.legacy {
-                                (surface.parent, surface.icon_parent)
-                            } else {
-                                (frame.window(), surface.icons)
-                            };
+                        if let Some(surface) = surface.as_ref().filter(|surface| !surface.legacy) {
+                            let (host, icons) = (frame.window(), surface.icons);
                             let ordered = desktop_order::is_above(host, icons, |item| {
                                 let previous = unsafe { GetWindow(item, GW_HWNDPREV) };
                                 (!previous.is_null()).then_some(previous)

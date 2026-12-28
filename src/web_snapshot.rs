@@ -14,6 +14,12 @@ use windows_sys::Win32::{
 const MAX_CAPTURE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_PIXELS: u64 = 32_000_000;
 
+fn trace(message: &str) {
+    if std::env::var_os("WALLPAPER_WEB_TRACE").is_some() {
+        eprintln!("Snapshot: {message}");
+    }
+}
+
 fn decode(json: &str) -> Result<(u32, u32, Vec<u8>), String> {
     if json.len() > MAX_CAPTURE_BYTES {
         return Err("Web snapshot is too large.".into());
@@ -97,17 +103,18 @@ impl Snapshot {
             }
             return Err("Could not create web snapshot bitmap.".into());
         }
+        trace("bitmap created");
         unsafe {
             ptr::copy_nonoverlapping(pixels.as_ptr(), destination.cast::<u8>(), pixels.len());
         }
         let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
-        // SS_BITMAP | SS_REALSIZECONTROL; scale to the host's client area.
+        // SS_BITMAP. Layered desktop windows also use SS_REALSIZECONTROL.
         let window = unsafe {
             CreateWindowExW(
                 WS_EX_TRANSPARENT | if placement.layered { WS_EX_LAYERED } else { 0 },
                 class.as_ptr(),
                 ptr::null(),
-                WS_CHILD | WS_DISABLED | 0x0e | 0x40,
+                WS_CHILD | WS_DISABLED | 0x0e | if placement.layered { 0x40 } else { 0 },
                 placement.x,
                 placement.y,
                 placement.width,
@@ -125,14 +132,17 @@ impl Snapshot {
             return Err("Could not create web snapshot window.".into());
         }
         let snapshot = Self { window, bitmap };
+        trace("window created");
         if placement.layered
             && unsafe { SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA) } == 0
         {
             return Err("Could not enable web snapshot composition.".into());
         }
+        trace("composition prepared");
         unsafe {
             SendMessageW(window, STM_SETIMAGE, IMAGE_BITMAP as usize, bitmap as isize);
         }
+        trace("bitmap assigned");
         if unsafe {
             SetWindowPos(
                 window,
@@ -147,6 +157,7 @@ impl Snapshot {
         {
             return Err("Could not display web snapshot.".into());
         }
+        trace("window shown");
         Ok(snapshot)
     }
 
