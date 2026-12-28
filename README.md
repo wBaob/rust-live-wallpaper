@@ -51,6 +51,8 @@ hardware, real audio, or all desktop configurations.
 The desktop test also ran with `--stay` for over a minute and stopped with `Q`;
 a separate preview exited after its input closed. These checks passed on both
 runner images.
+For a parent process, `--notify-ready` replaces the normal startup message with
+one `R` byte after the initial HTML navigation succeeds.
 
 ## Temporary video experiment
 

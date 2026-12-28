@@ -272,11 +272,12 @@ try {
     $monitorStart.CreateNoWindow = $true
     $monitorStart.RedirectStandardOutput = $true
     $monitorStart.RedirectStandardError = $true
-    foreach ($argument in @($page, (Join-Path $work 'monitor-profile'), '9', '--monitor', $screen.DeviceName)) { [void]$monitorStart.ArgumentList.Add($argument) }
+    foreach ($argument in @($page, (Join-Path $work 'monitor-profile'), '9', '--monitor', $screen.DeviceName, '--notify-ready')) { [void]$monitorStart.ArgumentList.Add($argument) }
     $monitorProcess = [System.Diagnostics.Process]::Start($monitorStart)
-    $monitorReady = $monitorProcess.StandardOutput.ReadLineAsync()
+    $readyByte = [byte[]]::new(1)
+    $monitorReady = $monitorProcess.StandardOutput.BaseStream.ReadAsync($readyByte, 0, 1)
     $monitorError = $monitorProcess.StandardError.ReadToEndAsync()
-    if (-not $monitorReady.Wait(30000) -or $monitorReady.GetAwaiter().GetResult() -ne 'HTML navigation completed; desktop host running.') {
+    if (-not $monitorReady.Wait(30000) -or $monitorReady.GetAwaiter().GetResult() -ne 1 -or $readyByte[0] -ne [byte][char]'R') {
         $detail = if ($monitorError.Wait(3000)) { $monitorError.GetAwaiter().GetResult() } else { 'stderr remained open' }
         throw ('Selected monitor host did not become ready: ' + $detail)
     }

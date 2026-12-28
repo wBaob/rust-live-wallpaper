@@ -114,6 +114,7 @@ mod preview {
         seconds: Option<u64>,
         desktop: bool,
         monitor: Option<String>,
+        notify_ready: bool,
     }
 
     fn options(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Options, String> {
@@ -121,12 +122,15 @@ mod preview {
         let mut desktop = false;
         let mut stay = false;
         let mut monitor = None;
+        let mut notify_ready = false;
         let mut args = args.into_iter();
         while let Some(value) = args.next() {
             if value == "--desktop" && !desktop {
                 desktop = true;
             } else if value == "--stay" && !stay {
                 stay = true;
+            } else if value == "--notify-ready" && !notify_ready {
+                notify_ready = true;
             } else if value == "--monitor" && monitor.is_none() {
                 let name = args.next().ok_or("Missing monitor name.")?;
                 let name = name
@@ -163,21 +167,23 @@ mod preview {
             seconds,
             desktop: desktop || monitor.is_some(),
             monitor,
+            notify_ready,
         })
     }
 
     pub fn run() -> Result<(), String> {
         let mut args = env::args_os().skip(1);
         let page = PathBuf::from(args.next().ok_or(
-            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop|--monitor name]",
+            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop|--monitor name] [--notify-ready]",
         )?);
         let profile = PathBuf::from(args.next().ok_or(
-            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop|--monitor name]",
+            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop|--monitor name] [--notify-ready]",
         )?);
         let Options {
             seconds,
             desktop,
             monitor,
+            notify_ready,
         } = options(args)?;
         let stop = Arc::new(AtomicBool::new(false));
         if seconds.is_none() {
@@ -457,10 +463,14 @@ mod preview {
                 }
             }
             if ready.get() && !announced {
-                println!(
-                    "HTML navigation completed; {} running.",
-                    if desktop { "desktop host" } else { "preview" }
-                );
+                if notify_ready {
+                    io::stdout().write_all(b"R").map_err(error)?;
+                } else {
+                    println!(
+                        "HTML navigation completed; {} running.",
+                        if desktop { "desktop host" } else { "preview" }
+                    );
+                }
                 io::stdout().flush().map_err(error)?;
                 announced = true;
                 end = seconds.map(|seconds| Instant::now() + Duration::from_secs(seconds));
@@ -509,6 +519,7 @@ mod preview {
                 seconds,
                 desktop,
                 monitor,
+                notify_ready: false,
             };
             assert_eq!(options(args(&[])).unwrap(), expected(Some(15), false, None));
             assert_eq!(
@@ -533,6 +544,9 @@ mod preview {
             assert!(options(args(&["--monitor", "--stay"])).is_err());
             assert!(options(args(&["--monitor", "DISPLAY1", "--monitor", "DISPLAY2"])).is_err());
             assert!(options(args(&["61"])).is_err());
+            let notified = options(args(&["--stay", "--notify-ready"])).unwrap();
+            assert!(notified.notify_ready);
+            assert!(options(args(&["--notify-ready", "--notify-ready"])).is_err());
         }
     }
 }
