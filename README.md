@@ -2,6 +2,8 @@
 
 An early-stage Rust live wallpaper project for Windows. The repository contains early desktop and video experiments and a basic control window. It is not a finished wallpaper application.
 
+The [development roadmap](docs/roadmap.md) lists the remaining work and validation needed for a usable release.
+
 ## Desktop diagnostic
 
 Run `cargo run --release` on Windows to list Explorer desktop window classes and process IDs. It does not create, move, or attach windows. The output helps investigate compatibility; finding an icon view alone does not prove that animated wallpaper will work.
