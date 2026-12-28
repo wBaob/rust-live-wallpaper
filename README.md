@@ -42,6 +42,9 @@ Stopping requests termination of the selected processes and waits briefly for
 the direct child; the Windows Job also requests cleanup of its process tree.
 If Windows needs longer to finish termination, cleanup may continue after the
 controls respond. The status reports the request, not confirmation of exit.
+On isolated Windows and Windows Server 2022 runners, Stop all returned and the
+test host and mpv processes exited; preview cleanup after abrupt app termination
+also passed. Pending kernel I/O and physical hardware were not tested.
 
 The status area at the bottom can be scrolled and its text selected and copied.
 New status messages replace the previous message; it is not an error history.
