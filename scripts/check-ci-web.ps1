@@ -22,8 +22,10 @@ $env:PATH = (Split-Path $exe) + [IO.Path]::PathSeparator + $env:PATH
 & cargo test --locked --features web-experiment --bin web-experiment
 if ($LASTEXITCODE -ne 0) { throw 'Web preview unit tests failed.' }
 $page = Join-Path $work 'scene #1.html'
+$secondPage = Join-Path $work 'scene #2.html'
 $profile = Join-Path $work 'profile'
 [IO.File]::WriteAllText($page, '<!doctype html><html><head><link rel="stylesheet" href="scene.css"><script defer src="scene.js"></script></head><body></body></html>')
+[IO.File]::Copy($page, $secondPage)
 [IO.File]::WriteAllText((Join-Path $work 'scene.css'), 'html,body{margin:0;width:100%;height:100%;background:rgb(240,16,192)} body.green{background:rgb(16,224,80)}')
 [IO.File]::WriteAllText((Join-Path $work 'scene.js'), 'setInterval(() => document.body.classList.toggle("green"), 500);')
 Add-Type -AssemblyName System.Drawing
@@ -535,15 +537,60 @@ try {
         if ($frame -and ($restored.Length -eq 0 -or $restored[$restored.Length - 1] -ne $frame[0])) { $restored += $frame }
     }
     if ($restored -notmatch 'MGM|GMG') { throw 'Saved HTML wallpaper did not restore.' }
-    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop restored HTML wallpaper.' }
     $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
-    Write-Output ('Control HTML check: preview=' + $previewSequence + '; animated=' + $sequence + '; paused=' + $controlPaused + '; resumed=' + $controlResumed + '; restored=' + $restored + '; profiles=' + $markers.Count)
     if ($markers.Count -ne 1) { throw 'Preview, playback and restore did not reuse the assignment profile.' }
+    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $secondPage) -or
+        -not [WebPreviewProbe]::ClickControl($controlWindow, 116) -or
+        -not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
+        -not [WebPreviewProbe]::SetControlText($controlWindow, 123, '5') -or
+        -not [WebPreviewProbe]::ClickControl($controlWindow, 122)) { throw 'Could not start HTML auto-change.' }
+    $rotated = ''
+    for ($i = 0; $i -lt 160 -and $rotated -ne $secondPage; $i++) {
+        Start-Sleep -Milliseconds 250
+        $saved = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        if ($saved.assignments.Count -eq 1) { $rotated = -join ($saved.assignments[0].media | ForEach-Object { [char]$_ }) }
+    }
+    if ($rotated -ne $secondPage) { throw 'HTML auto-change did not select the second page.' }
+    $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
+    if ($markers.Count -ne 2) { throw 'Distinct HTML pages did not receive separate profiles.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop rotated HTML wallpaper.' }
+    $control.Kill()
+    $control.WaitForExit()
+    $control.Dispose()
+    $control = $null
+    $controlWindow = [IntPtr]::Zero
+    $remaining = ''
+    for ($i = 0; $i -lt 40; $i++) {
+        Start-Sleep -Milliseconds 250
+        $remaining = Get-TestFrame (Get-TestPixel 200 125)
+        if (-not $remaining) { break }
+    }
+    if ($remaining) { throw 'HTML fixture remained visible after stopping the control app.' }
+    $control = [System.Diagnostics.Process]::Start($controlStart)
+    for ($i = 0; $i -lt 100 -and $controlWindow -eq [IntPtr]::Zero; $i++) {
+        if ($control.HasExited) { throw 'Control app exited during restart.' }
+        Start-Sleep -Milliseconds 250
+        $controlWindow = [WebPreviewProbe]::FindControls([uint32]$control.Id)
+    }
+    if ($controlWindow -eq [IntPtr]::Zero) { throw 'Control app did not reopen.' }
+    [WebPreviewProbe]::Hide($controlWindow)
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 109)) { throw 'Could not restore HTML after restart.' }
+    $restartSequence = ''
+    for ($i = 0; $i -lt 120 -and $restartSequence -notmatch 'MGM|GMG'; $i++) {
+        Start-Sleep -Milliseconds 250
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($restartSequence.Length -eq 0 -or $restartSequence[$restartSequence.Length - 1] -ne $frame[0])) { $restartSequence += $frame }
+    }
+    if ($restartSequence -notmatch 'MGM|GMG') { throw 'HTML wallpaper did not restore after control app restart.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop HTML after restart.' }
+    Write-Output ('Control HTML check: preview=' + $previewSequence + '; animated=' + $sequence + '; paused=' + $controlPaused + '; resumed=' + $controlResumed + '; restored=' + $restored + '; rotated=True; restart=' + $restartSequence + '; profiles=' + $markers.Count)
 } finally {
     if ($controlWindow -ne [IntPtr]::Zero -and [WebPreviewProbe]::Exists($controlWindow)) {
         Write-Output ('Control status at cleanup: ' + [WebPreviewProbe]::ControlText($controlWindow, 130))
     }
-    if (-not $control.HasExited) { $control.Kill(); $control.WaitForExit() }
-    $control.Dispose()
+    if ($null -ne $control) {
+        if (-not $control.HasExited) { $control.Kill(); $control.WaitForExit() }
+        $control.Dispose()
+    }
     [WebPreviewProbe]::RestoreTerminal($terminal)
 }

@@ -798,6 +798,14 @@ mod ui {
             return Err("Add another available wallpaper to the library first.".into());
         }
         let mpv = mpv_path(state, false)?;
+        if !mpv.is_file()
+            && settings::next_library_index(&state.library, Some(&cursor), |path| {
+                path.is_file() && library_import::is_html(path)
+            })
+            .is_none()
+        {
+            return Err("Choose a valid mpv executable or add another HTML wallpaper.".into());
+        }
         let options = playback_options(state)?;
         let session = session_lock::SessionMonitor::new()
             .map_err(|error| format!("Session monitoring unavailable: {error}"))?;
