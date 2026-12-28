@@ -44,6 +44,7 @@ public static class WebPreviewProbe {
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] static extern uint GetGuiResources(IntPtr process, uint flags);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, System.Text.StringBuilder name, int size);
     public static IntPtr Find(uint expectedPid) {
         var hwnd = FindWindowW(null, "Rust wallpaper web experiment");
@@ -76,6 +77,7 @@ public static class WebPreviewProbe {
         ShowWindow(root, 0); return root;
     }
     public static void RestoreTerminal(IntPtr hwnd) { if (hwnd != IntPtr.Zero) ShowWindow(hwnd, 8); }
+    public static uint GdiCount(IntPtr process) { return GetGuiResources(process, 0); }
 }
 '@
 function Get-TestPixel([int]$x, [int]$y) {
@@ -230,6 +232,29 @@ try {
     }
     if ($resumed -notmatch 'MGM|GMG') { throw ('HTML wallpaper did not resume animation: ' + $resumed) }
     Write-Output ('Web pause check: stable=' + $pausedFrame + '; resumed=' + $resumed)
+    $initialGdi = [WebPreviewProbe]::GdiCount($desktopProcess.Handle)
+    if ($initialGdi -eq 0) { throw 'Could not measure GDI resources for the web host.' }
+    for ($cycle = 0; $cycle -lt 3; $cycle++) {
+        $desktopProcess.StandardInput.Write('P')
+        $desktopProcess.StandardInput.Flush()
+        Start-Sleep -Seconds 2
+        $fixed = Get-TestFrame (Get-TestPixel 200 125)
+        if (-not $fixed) { throw 'Repeated pause lost the fixture frame.' }
+        Start-Sleep -Milliseconds 750
+        if ((Get-TestFrame (Get-TestPixel 200 125)) -ne $fixed) { throw 'Repeated pause did not retain a frame.' }
+        $desktopProcess.StandardInput.Write('R')
+        $desktopProcess.StandardInput.Flush()
+        $afterResume = ''
+        for ($i = 0; $i -lt 12; $i++) {
+            Start-Sleep -Milliseconds 250
+            $frame = Get-TestFrame (Get-TestPixel 200 125)
+            if ($frame -and ($afterResume.Length -eq 0 -or $afterResume[$afterResume.Length - 1] -ne $frame[0])) { $afterResume += $frame }
+        }
+        if ($afterResume -notmatch 'MGM|GMG') { throw 'Repeated resume did not restore animation.' }
+    }
+    $finalGdi = [WebPreviewProbe]::GdiCount($desktopProcess.Handle)
+    Write-Output ('Repeated web pause check: cycles=3; gdiBefore=' + $initialGdi + '; gdiAfter=' + $finalGdi)
+    if ($finalGdi -eq 0 -or $finalGdi -gt $initialGdi + 4) { throw 'Web host GDI objects grew after repeated pauses.' }
     for ($i = 0; $i -lt 225; $i++) {
         if ($desktopProcess.HasExited) { throw 'Desktop web host exited during sustained playback.' }
         Start-Sleep -Milliseconds 250
