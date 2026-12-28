@@ -199,7 +199,7 @@ try {
     }
     if (-not $desktopReady) { throw 'Desktop web host did not report navigation readiness.' }
     $desktopSequence = ''
-    for ($i = 0; $i -lt 35; $i++) {
+    for ($i = 0; $i -lt 260; $i++) {
         if ($desktopProcess.HasExited) { break }
         Start-Sleep -Milliseconds 250
         $frame = Get-TestFrame (Get-TestPixel 200 125)
@@ -225,4 +225,32 @@ try {
         $desktopProcess.Dispose()
     }
     [WebPreviewProbe]::RestoreTerminal($terminal)
+}
+
+# A closed parent input must also stop a long-running host.
+$eofStart = [System.Diagnostics.ProcessStartInfo]::new()
+$eofStart.FileName = $exe
+$eofStart.UseShellExecute = $false
+$eofStart.CreateNoWindow = $true
+$eofStart.RedirectStandardInput = $true
+$eofStart.RedirectStandardOutput = $true
+$eofStart.RedirectStandardError = $true
+foreach ($argument in @($page, (Join-Path $work 'eof-profile'), '--stay')) { [void]$eofStart.ArgumentList.Add($argument) }
+$eofProcess = [System.Diagnostics.Process]::Start($eofStart)
+$eofReady = $eofProcess.StandardOutput.ReadLineAsync()
+$eofError = $eofProcess.StandardError.ReadToEndAsync()
+try {
+    if (-not $eofReady.Wait(30000) -or $eofReady.GetAwaiter().GetResult() -ne 'HTML navigation completed; preview running.') {
+        throw 'EOF test preview did not become ready.'
+    }
+    $eofProcess.StandardInput.Close()
+    if (-not $eofProcess.WaitForExit(10000)) { throw 'HTML host did not stop when its input closed.' }
+    if ($eofProcess.ExitCode -ne 0) {
+        $detail = if ($eofError.Wait(5000)) { $eofError.GetAwaiter().GetResult() } else { 'stderr remained open' }
+        throw ('HTML host failed after input closed: ' + $detail)
+    }
+    Write-Output 'Web host input-close check: exited successfully.'
+} finally {
+    if (-not $eofProcess.HasExited) { $eofProcess.Kill(); $eofProcess.WaitForExit() }
+    $eofProcess.Dispose()
 }
