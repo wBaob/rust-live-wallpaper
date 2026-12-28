@@ -508,7 +508,47 @@ mod preview {
                 if let Some(result) = capture_result.borrow_mut().take() {
                     let image = result?;
                     if paused {
-                        snapshot = Some(web_snapshot::Snapshot::create(window, &image)?);
+                        let position = if let Some(surface) = &surface {
+                            web_snapshot::Placement {
+                                parent: surface.parent,
+                                insert_after: if surface.legacy {
+                                    ptr::null_mut()
+                                } else {
+                                    surface.icons
+                                },
+                                x: placement.x,
+                                y: placement.y,
+                                width: placement.width,
+                                height: placement.height,
+                            }
+                        } else {
+                            web_snapshot::Placement {
+                                parent: window,
+                                insert_after: ptr::null_mut(),
+                                x: 0,
+                                y: 0,
+                                width: bounds.right,
+                                height: bounds.bottom,
+                            }
+                        };
+                        let frame = web_snapshot::Snapshot::create(position, &image)?;
+                        if let Some(surface) = &surface {
+                            let (host, icons) = if surface.legacy {
+                                (surface.parent, surface.icon_parent)
+                            } else {
+                                (frame.window(), surface.icons)
+                            };
+                            let ordered = desktop_order::is_above(host, icons, |item| {
+                                let previous = unsafe { GetWindow(item, GW_HWNDPREV) };
+                                (!previous.is_null()).then_some(previous)
+                            });
+                            if unsafe { GetParent(frame.window()) } != surface.parent || !ordered {
+                                return Err(
+                                    "Web snapshot is not below the desktop icon view.".into()
+                                );
+                            }
+                        }
+                        snapshot = Some(frame);
                     }
                 }
                 if ready.get()

@@ -6,7 +6,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::{CreateDIBSection, DeleteObject, BITMAPINFO, BI_RGB, DIB_RGB_COLORS, HBITMAP},
     UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, IsWindow, SendMessageW, SetWindowPos, IMAGE_BITMAP,
-        STM_SETIMAGE, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD, WS_DISABLED,
+        STM_SETIMAGE, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD, WS_DISABLED, WS_EX_TRANSPARENT,
     },
 };
 
@@ -48,8 +48,17 @@ pub struct Snapshot {
     bitmap: HBITMAP,
 }
 
+pub struct Placement {
+    pub parent: HWND,
+    pub insert_after: HWND,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
 impl Snapshot {
-    pub fn create(parent: HWND, json: &str) -> Result<Self, String> {
+    pub fn create(placement: Placement, json: &str) -> Result<Self, String> {
         let (width, height, pixels) = decode(json)?;
         if std::env::var_os("WALLPAPER_WEB_TRACE").is_some() {
             let center = ((height as usize / 2) * width as usize + (width as usize / 2)) * 4;
@@ -90,18 +99,18 @@ impl Snapshot {
             ptr::copy_nonoverlapping(pixels.as_ptr(), destination.cast::<u8>(), pixels.len());
         }
         let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
-        // SS_BITMAP = 0x0e. The window and its bitmap are destroyed together.
+        // SS_BITMAP | SS_REALSIZECONTROL; scale to the host's client area.
         let window = unsafe {
             CreateWindowExW(
-                0,
+                WS_EX_TRANSPARENT,
                 class.as_ptr(),
                 ptr::null(),
-                WS_CHILD | WS_DISABLED | 0x0e,
-                0,
-                0,
-                width,
-                height,
-                parent,
+                WS_CHILD | WS_DISABLED | 0x0e | 0x40,
+                placement.x,
+                placement.y,
+                placement.width,
+                placement.height,
+                placement.parent,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 ptr::null(),
@@ -120,11 +129,11 @@ impl Snapshot {
         if unsafe {
             SetWindowPos(
                 window,
-                ptr::null_mut(),
-                0,
-                0,
-                width,
-                height,
+                placement.insert_after,
+                placement.x,
+                placement.y,
+                placement.width,
+                placement.height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             )
         } == 0
@@ -132,6 +141,10 @@ impl Snapshot {
             return Err("Could not display web snapshot.".into());
         }
         Ok(snapshot)
+    }
+
+    pub fn window(&self) -> HWND {
+        self.window
     }
 }
 
