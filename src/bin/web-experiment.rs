@@ -10,8 +10,11 @@ mod desktop_surface;
 #[path = "../monitors.rs"]
 mod monitors;
 #[cfg(windows)]
+#[path = "../web_snapshot.rs"]
+mod web_snapshot;
+#[cfg(windows)]
 mod preview {
-    use crate::{desktop_order, desktop_surface, monitors};
+    use crate::{desktop_order, desktop_surface, monitors, web_snapshot};
     use std::{
         cell::{Cell, RefCell},
         env, fs,
@@ -436,6 +439,11 @@ mod preview {
         let pause_in_flight = Rc::new(Cell::new(false));
         let mut pause_requested_at: Option<Instant> = None;
         let mut controller_hidden = false;
+        let capture_in_flight = Rc::new(Cell::new(false));
+        let capture_result: Rc<RefCell<Option<Result<String, String>>>> =
+            Rc::new(RefCell::new(None));
+        let mut capture_requested_at: Option<Instant> = None;
+        let mut snapshot: Option<web_snapshot::Snapshot> = None;
         loop {
             if control.load(Ordering::Acquire) == 2 {
                 break;
@@ -461,6 +469,13 @@ mod preview {
             {
                 return Err("Web playback state change timed out.".into());
             }
+            if !capture_in_flight.get() {
+                capture_requested_at = None;
+            } else if capture_requested_at
+                .is_some_and(|when| when.elapsed() >= Duration::from_secs(10))
+            {
+                return Err("Web snapshot timed out.".into());
+            }
             if unsafe { IsWindow(window) } == 0 {
                 if desktop {
                     return Err("Desktop web host was destroyed.".into());
@@ -476,6 +491,7 @@ mod preview {
                 if controller_hidden && !pause_in_flight.get() && !applied_pause.get() {
                     host.controller().set_visible(true).map_err(error)?;
                     controller_hidden = false;
+                    snapshot.take();
                 }
                 let mut bounds = RECT::default();
                 if unsafe { GetClientRect(window, &mut bounds) } != 0
@@ -489,7 +505,39 @@ mod preview {
                     last_bounds = Some((bounds.right, bounds.bottom));
                 }
                 let paused = control.load(Ordering::Acquire) == 1;
-                if ready.get() && !pause_in_flight.get() && paused != applied_pause.get() {
+                if let Some(result) = capture_result.borrow_mut().take() {
+                    let image = result?;
+                    if paused {
+                        snapshot = Some(web_snapshot::Snapshot::create(window, &image)?);
+                    }
+                }
+                if ready.get()
+                    && paused
+                    && !applied_pause.get()
+                    && snapshot.is_none()
+                    && !capture_in_flight.get()
+                    && !pause_in_flight.get()
+                {
+                    let result = Rc::clone(&capture_result);
+                    let pending = Rc::clone(&capture_in_flight);
+                    capture_in_flight.set(true);
+                    capture_requested_at = Some(Instant::now());
+                    host.webview()
+                        .call_dev_tools_protocol_method(
+                            "Page.captureScreenshot",
+                            r#"{"format":"png","fromSurface":true}"#,
+                            move |outcome| {
+                                *result.borrow_mut() = Some(outcome.map_err(error));
+                                pending.set(false);
+                            },
+                        )
+                        .map_err(error)?;
+                }
+                if ready.get()
+                    && !pause_in_flight.get()
+                    && paused != applied_pause.get()
+                    && (!paused || snapshot.is_some())
+                {
                     if paused {
                         host.controller().set_visible(false).map_err(error)?;
                         controller_hidden = true;

@@ -35,8 +35,8 @@ running until standard input receives `Q`, closes, or reports an error.
 In this mode, `P` and `R` request pause and resume through the experimental
 Chromium page lifecycle protocol. The protocol and its effect on different page
 types are not guaranteed; a failed request stops the host with an error. The
-browser is hidden while paused, so the animated wallpaper disappears during the
-pause. Desktop
+host attempts to display an in-memory page snapshot while the browser is hidden
+during a pause; this behavior is experimental. Desktop
 mode is experimental: Explorer restart, display changes, fullscreen pausing,
 mixed DPI, and physical multi-monitor setups are not handled or verified.
 The specified profile folder
