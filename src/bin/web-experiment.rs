@@ -11,10 +11,15 @@ mod preview {
     use std::{
         cell::{Cell, RefCell},
         env, fs,
-        io::{self, Write},
+        io::{self, Read, Write},
         path::{Path, PathBuf},
         ptr,
         rc::Rc,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+        thread,
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
@@ -100,12 +105,17 @@ mod preview {
         value.to_string()
     }
 
-    fn options(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(u64, bool), String> {
+    fn options(
+        args: impl IntoIterator<Item = std::ffi::OsString>,
+    ) -> Result<(Option<u64>, bool), String> {
         let mut seconds = None;
         let mut desktop = false;
+        let mut stay = false;
         for value in args {
             if value == "--desktop" && !desktop {
                 desktop = true;
+            } else if value == "--stay" && !stay {
+                stay = true;
             } else if seconds.is_none() {
                 seconds = Some(
                     value
@@ -118,22 +128,49 @@ mod preview {
                 return Err("Unexpected or repeated option.".into());
             }
         }
+        if stay && seconds.is_some() {
+            return Err("Use a duration or --stay, not both.".into());
+        }
+        if stay {
+            return Ok((None, desktop));
+        }
         let seconds = seconds.unwrap_or(15);
         if !(1..=60).contains(&seconds) {
             return Err("Duration must be 1–60 seconds.".into());
         }
-        Ok((seconds, desktop))
+        Ok((Some(seconds), desktop))
     }
 
     pub fn run() -> Result<(), String> {
         let mut args = env::args_os().skip(1);
         let page = PathBuf::from(args.next().ok_or(
-            "Usage: web-experiment <page.html> <profile-directory> [seconds] [--desktop]",
+            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop]",
         )?);
         let profile = PathBuf::from(args.next().ok_or(
-            "Usage: web-experiment <page.html> <profile-directory> [seconds] [--desktop]",
+            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop]",
         )?);
         let (seconds, desktop) = options(args)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        if seconds.is_none() {
+            let stop_input = Arc::clone(&stop);
+            thread::Builder::new()
+                .name("web-stop-input".into())
+                .spawn(move || {
+                    let mut input = io::stdin();
+                    let mut buffer = [0; 128];
+                    loop {
+                        match input.read(&mut buffer) {
+                            Ok(0) => break,
+                            Ok(n) if buffer[..n].contains(&b'Q') => break,
+                            Ok(_) => {}
+                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(_) => break,
+                        }
+                    }
+                    stop_input.store(true, Ordering::Release);
+                })
+                .map_err(error)?;
+        }
         let (folder, url) = local_page(&page)?;
         let profile = std::path::absolute(profile).map_err(error)?;
         fs::create_dir_all(&profile).map_err(error)?;
@@ -327,8 +364,12 @@ mod preview {
             .map_err(error)?;
         let startup_deadline = Instant::now() + Duration::from_secs(20);
         let mut end = None;
+        let mut announced = false;
         let mut last_bounds = None;
         loop {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
             let mut message = MSG::default();
             while unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
                 if message.message == WM_QUIT {
@@ -367,18 +408,19 @@ mod preview {
                     last_bounds = Some((bounds.right, bounds.bottom));
                 }
             }
-            if ready.get() && end.is_none() {
+            if ready.get() && !announced {
                 println!(
                     "HTML navigation completed; {} running.",
                     if desktop { "desktop host" } else { "preview" }
                 );
                 io::stdout().flush().map_err(error)?;
-                end = Some(Instant::now() + Duration::from_secs(seconds));
+                announced = true;
+                end = seconds.map(|seconds| Instant::now() + Duration::from_secs(seconds));
             }
             if end.is_some_and(|deadline| Instant::now() >= deadline) {
                 break;
             }
-            if end.is_none() && Instant::now() >= startup_deadline {
+            if !announced && Instant::now() >= startup_deadline {
                 return Err("WebView2 did not become ready within 20 seconds.".into());
             }
             if unsafe {
@@ -415,9 +457,17 @@ mod preview {
                     .map(std::ffi::OsString::from)
                     .collect::<Vec<_>>()
             };
-            assert_eq!(options(args(&[])).unwrap(), (15, false));
-            assert_eq!(options(args(&["12", "--desktop"])).unwrap(), (12, true));
-            assert_eq!(options(args(&["--desktop", "2"])).unwrap(), (2, true));
+            assert_eq!(options(args(&[])).unwrap(), (Some(15), false));
+            assert_eq!(
+                options(args(&["12", "--desktop"])).unwrap(),
+                (Some(12), true)
+            );
+            assert_eq!(options(args(&["--desktop", "2"])).unwrap(), (Some(2), true));
+            assert_eq!(
+                options(args(&["--stay", "--desktop"])).unwrap(),
+                (None, true)
+            );
+            assert!(options(args(&["--stay", "12"])).is_err());
             assert!(options(args(&["--desktop", "--desktop"])).is_err());
             assert!(options(args(&["61"])).is_err());
         }

@@ -27,9 +27,11 @@ It requires the Microsoft WebView2 Runtime and an architecture-matched
 `WebView2Loader.dll` from the [WebView2 SDK](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
 beside the executable or on its DLL search path; neither is bundled here.
 
-Run `web-experiment <page.html> <profile-directory> [seconds] [--desktop]` to open an
+Run `web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop]` to open an
 ordinary window, or add `--desktop` to attempt to show it behind desktop icons,
-for 1–60 seconds (15 by default). Desktop mode is experimental: Explorer restart,
+for 1–60 seconds (15 by default). Instead of a duration, `--stay` keeps the host
+running until standard input receives `Q`, closes, or reports an error. Desktop
+mode is experimental: Explorer restart,
 display changes, individual monitors, fullscreen pausing, and mixed DPI are not
 handled or verified. The specified profile folder
 is created if needed and WebView2 may write browser data there. Relative assets

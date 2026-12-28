@@ -177,7 +177,8 @@ $desktopStart.UseShellExecute = $false
 $desktopStart.CreateNoWindow = $true
 $desktopStart.RedirectStandardOutput = $true
 $desktopStart.RedirectStandardError = $true
-foreach ($argument in @($page, $desktopProfile, '12', '--desktop')) { [void]$desktopStart.ArgumentList.Add($argument) }
+$desktopStart.RedirectStandardInput = $true
+foreach ($argument in @($page, $desktopProfile, '--stay', '--desktop')) { [void]$desktopStart.ArgumentList.Add($argument) }
 $desktopProcess = $null
 $desktopErrorRead = $null
 try {
@@ -204,7 +205,10 @@ try {
         $frame = Get-TestFrame (Get-TestPixel 200 125)
         if ($frame -and ($desktopSequence.Length -eq 0 -or $desktopSequence[$desktopSequence.Length - 1] -ne $frame[0])) { $desktopSequence += $frame }
     }
-    if (-not $desktopProcess.WaitForExit(25000)) { throw 'Desktop web host did not stop after its time limit.' }
+    if ($desktopProcess.HasExited) { throw 'Desktop web host exited before the stop request.' }
+    $desktopProcess.StandardInput.Write('Q')
+    $desktopProcess.StandardInput.Flush()
+    if (-not $desktopProcess.WaitForExit(25000)) { throw 'Desktop web host did not stop after its stop request.' }
     Start-Sleep -Milliseconds 500
     $after = Get-TestFrame (Get-TestPixel 200 125)
     $desktopError = if ($desktopErrorRead.Wait(5000)) { $desktopErrorRead.GetAwaiter().GetResult() } else { 'stderr did not close within five seconds' }
