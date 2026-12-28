@@ -40,6 +40,12 @@ have not been independently security-audited; a page can still make network
 requests. Use only trusted HTML. Audio suppression and behavior on physical
 hardware have not been verified.
 
+On isolated Windows and Windows Server 2022 runners, a synthetic HTML page with
+local CSS and JavaScript visibly animated in both preview and desktop modes;
+the sampled desktop pixel no longer showed the test colors after the host exited.
+These checks cover one synthetic page and virtual display per runner, not physical
+hardware, real audio, or all desktop configurations.
+
 ## Temporary video experiment
 
 `cargo run --release --bin video-experiment -- <path-to-mpv.exe> <path-to-local-video>` runs a separate mpv process in a 400 × 250 desktop child window for eight seconds by default. It mutes audio by default, ignores mpv user configuration, does not inhibit the system screensaver, and stops the process when the experiment ends. Install or provide mpv separately; it is not bundled. This is an experiment, not a finished application. A live child window does not establish that frames are visible or hardware decoding is active.

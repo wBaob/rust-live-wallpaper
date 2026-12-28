@@ -30,8 +30,9 @@ acceptance checks have passed. Record the environment and limits of each check.
    acceptance checks pass. Compatibility with Wallpaper Engine content is not
    established and needs a separate feasibility assessment.
 
-The HTML host is currently separate and time-limited; its desktop mode is under
-test. Video playback and controls have passed selected isolated-runner checks,
+The HTML host is currently separate and time-limited; its preview and desktop
+mode passed synthetic animation checks on two isolated runners. Video playback
+and controls have passed selected isolated-runner checks,
 but real hardware, physical input, audio output, multiple monitors, and production
 performance are not yet fully verified. See the README and performance notes for
 the exact observations and their limits.
