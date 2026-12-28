@@ -1674,7 +1674,23 @@ try {
     Write-Output ('Folder picker selection check: accepted=' + $pickerAccepted + '; imported=' + $pickerImported)
     if (-not $pickerAccepted -or -not $pickerImported) { throw 'Folder selected in the picker was not imported.' }
     [void][WallpaperWindowProbe]::HideControl($appWindow)
+    $stoppingHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    if ($stoppingHosts.Count -ne 1) { throw 'Expected one wallpaper host before Stop all.' }
+    $stoppingPlayers = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($stoppingHosts[0].ProcessId) AND Name='mpv.exe'")
+    if ($stoppingPlayers.Count -ne 1) { throw 'Expected one player before Stop all.' }
+    $stoppingIds = @([int]$stoppingHosts[0].ProcessId, [int]$stoppingPlayers[0].ProcessId)
+    $stopTimer = [System.Diagnostics.Stopwatch]::StartNew()
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
+    $stopTimer.Stop()
+    $stopRequested = [WallpaperWindowProbe]::ControlStatus($appWindow) -eq 'Stop requested for all wallpapers.'
+    $processesGone = $false
+    for ($i = 0; $i -lt 40; $i++) {
+        $remainingProcesses = @(Get-Process -Id $stoppingIds -ErrorAction SilentlyContinue)
+        if ($remainingProcesses.Count -eq 0) { $processesGone = $true; break }
+        Start-Sleep -Milliseconds 250
+    }
+    Write-Output ('Stop process cleanup check: requestReported=' + $stopRequested + '; hostAndPlayerExited=' + $processesGone + '; clickMs=' + $stopTimer.ElapsedMilliseconds)
+    if (-not $stopRequested -or -not $processesGone) { throw 'Stop all did not request termination and clean up the test process tree.' }
     Start-Sleep -Seconds 2
     $guiAfterStop = Get-SampledColors
     Write-Output ('MP4 control window visual check: sequence=' + $guiSequence + '; afterStopRGB=' + $guiAfterStop.Center + '; baselineRGB=' + $baseline.Center + '; magenta=' + $guiAfterStop.Magenta + '; green=' + $guiAfterStop.Green)

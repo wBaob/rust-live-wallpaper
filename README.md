@@ -38,6 +38,11 @@ Build the binaries with `cargo build --release --bins` on Windows, then run `wal
 
 The control window starts within the primary monitor's work area and can be resized. Scroll bars and the mouse wheel expose controls outside the visible area; keyboard navigation also attempts to reveal the focused control. Mixed-DPI behavior has not been validated.
 
+Stopping requests termination of the selected processes and waits briefly for
+the direct child; the Windows Job also requests cleanup of its process tree.
+If Windows needs longer to finish termination, cleanup may continue after the
+controls respond. The status reports the request, not confirmation of exit.
+
 The status area at the bottom can be scrolled and its text selected and copied.
 New status messages replace the previous message; it is not an error history.
 Messages can contain local file paths, so review them before sharing.

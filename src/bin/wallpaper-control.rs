@@ -36,6 +36,9 @@ mod paths;
 #[path = "../power.rs"]
 mod power;
 #[cfg(windows)]
+#[path = "../process_cleanup.rs"]
+mod process_cleanup;
+#[cfg(windows)]
 #[path = "../ready.rs"]
 mod ready;
 #[cfg(windows)]
@@ -77,8 +80,8 @@ mod ui {
         fit::Fit,
         fullscreen,
         job::Job,
-        library_import, manual, monitor_choice, monitors, paths, power, ready, restore, rotation,
-        scroll, session_lock,
+        library_import, manual, monitor_choice, monitors, paths, power, process_cleanup, ready,
+        restore, rotation, scroll, session_lock,
         sessions::{Sessions, Target},
         settings, single_instance, startup, timing, volume,
     };
@@ -236,8 +239,7 @@ mod ui {
     }
     impl Drop for Player {
         fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            process_cleanup::terminate(&mut self.child);
         }
     }
     struct State {
@@ -524,7 +526,7 @@ mod ui {
             TRAY_STOP => STATE.with(|s| {
                 if let Some(state) = s.borrow_mut().as_mut() {
                     stop_all(state);
-                    set_text(state.status, "All wallpapers stopped.");
+                    set_text(state.status, "Stop requested for all wallpapers.");
                 }
             }),
             TRAY_EXIT => {
@@ -2927,7 +2929,7 @@ mod ui {
                                     let stopped_pending = state.pending.remove(&target);
                                     let stopped_player = state.players.remove(&target);
                                     if stopped_pending || stopped_player {
-                                        "Selected wallpaper stopped.".to_string()
+                                        "Stop requested for the selected wallpaper.".to_string()
                                     } else {
                                         "No wallpaper is running for this selection.".to_string()
                                     }
@@ -2946,7 +2948,7 @@ mod ui {
                     STOP_ALL => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
                             stop_all(state);
-                            set_text(state.status, "All wallpapers stopped.");
+                            set_text(state.status, "Stop requested for all wallpapers.");
                         }
                     }),
                     _ => {}

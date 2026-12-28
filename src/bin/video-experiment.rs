@@ -28,6 +28,9 @@ mod monitors;
 #[path = "../power.rs"]
 mod power;
 #[cfg(windows)]
+#[path = "../process_cleanup.rs"]
+mod process_cleanup;
+#[cfg(windows)]
 #[path = "../recovery.rs"]
 mod recovery;
 #[cfg(windows)]
@@ -44,7 +47,7 @@ mod volume;
 mod experiment {
     use crate::{
         desktop_layout, desktop_order, fit::Fit, fullscreen, ipc, job::Job, manual, monitors,
-        power, recovery, session_lock, timing, volume,
+        power, process_cleanup, recovery, session_lock, timing, volume,
     };
     use std::{
         env,
@@ -80,8 +83,7 @@ mod experiment {
     struct Player(Child);
     impl Drop for Player {
         fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            process_cleanup::terminate(&mut self.0);
         }
     }
 
