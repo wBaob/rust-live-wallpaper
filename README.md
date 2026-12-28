@@ -34,7 +34,9 @@ for 1–60 seconds (15 by default). Instead of a duration, `--stay` keeps the ho
 running until standard input receives `Q`, closes, or reports an error.
 In this mode, `P` and `R` request pause and resume through the experimental
 Chromium page lifecycle protocol. The protocol and its effect on different page
-types are not guaranteed; a failed request stops the host with an error. Desktop
+types are not guaranteed; a failed request stops the host with an error. The
+browser is hidden while paused, so the animated wallpaper disappears during the
+pause. Desktop
 mode is experimental: Explorer restart, display changes, fullscreen pausing,
 mixed DPI, and physical multi-monitor setups are not handled or verified.
 The specified profile folder

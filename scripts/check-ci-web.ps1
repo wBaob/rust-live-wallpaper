@@ -210,7 +210,6 @@ try {
     $desktopProcess.StandardInput.Flush()
     Start-Sleep -Seconds 2
     $pausedFrame = Get-TestFrame (Get-TestPixel 200 125)
-    if (-not $pausedFrame) { throw 'Paused HTML wallpaper did not retain a fixture frame.' }
     for ($i = 0; $i -lt 12; $i++) {
         Start-Sleep -Milliseconds 250
         if ((Get-TestFrame (Get-TestPixel 200 125)) -ne $pausedFrame) { throw 'HTML wallpaper changed while paused.' }

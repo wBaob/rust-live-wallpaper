@@ -435,6 +435,7 @@ mod preview {
         let applied_pause = Rc::new(Cell::new(false));
         let pause_in_flight = Rc::new(Cell::new(false));
         let mut pause_requested_at: Option<Instant> = None;
+        let mut controller_hidden = false;
         loop {
             if control.load(Ordering::Acquire) == 2 {
                 break;
@@ -472,6 +473,10 @@ mod preview {
                 return Err("Desktop surface was lost; web wallpaper stopped.".into());
             }
             if let Some(host) = host.borrow().as_ref() {
+                if controller_hidden && !pause_in_flight.get() && !applied_pause.get() {
+                    host.controller().set_visible(true).map_err(error)?;
+                    controller_hidden = false;
+                }
                 let mut bounds = RECT::default();
                 if unsafe { GetClientRect(window, &mut bounds) } != 0
                     && bounds.right > 0
@@ -485,6 +490,10 @@ mod preview {
                 }
                 let paused = control.load(Ordering::Acquire) == 1;
                 if ready.get() && !pause_in_flight.get() && paused != applied_pause.get() {
+                    if paused {
+                        host.controller().set_visible(false).map_err(error)?;
+                        controller_hidden = true;
+                    }
                     let applied = Rc::clone(&applied_pause);
                     let pending = Rc::clone(&pause_in_flight);
                     let failed = Rc::clone(&failure);
