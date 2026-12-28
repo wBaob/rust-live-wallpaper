@@ -17,6 +17,9 @@ mod monitors;
 #[path = "../power.rs"]
 mod power;
 #[cfg(windows)]
+#[path = "../recovery.rs"]
+mod recovery;
+#[cfg(windows)]
 #[path = "../session_lock.rs"]
 mod session_lock;
 #[cfg(windows)]
@@ -25,7 +28,8 @@ mod web_snapshot;
 #[cfg(windows)]
 mod preview {
     use crate::{
-        desktop_order, desktop_surface, fullscreen, monitors, power, session_lock, web_snapshot,
+        desktop_order, desktop_surface, fullscreen, monitors, power, recovery, session_lock,
+        web_snapshot,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -215,15 +219,8 @@ mod preview {
         let profile = PathBuf::from(args.next().ok_or(
             "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop|--monitor name] [--notify-ready] [--pause-when-fullscreen] [--pause-when-maximized] [--pause-on-battery]",
         )?);
-        let Options {
-            seconds,
-            desktop,
-            monitor,
-            notify_ready,
-            pause_fullscreen,
-            pause_maximized,
-            pause_battery,
-        } = options(args)?;
+        let options = options(args)?;
+        let seconds = options.seconds;
         // 0 = running, 1 = paused, 2 = stop. The input worker never touches COM.
         let control = Arc::new(AtomicU8::new(0));
         if seconds.is_none() {
@@ -269,11 +266,73 @@ mod preview {
             return Err(format!("Cannot initialize COM: 0x{:08x}", result as u32));
         }
         let _com = Com;
+        let mut budget = recovery::RetryBudget::default();
+        let mut announced = false;
+        let mut end = None;
+        loop {
+            if control.load(Ordering::Acquire) == 2
+                || end.is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                return Ok(());
+            }
+            match session(
+                &options,
+                &control,
+                &folder,
+                &url,
+                &profile,
+                &mut announced,
+                &mut end,
+            )? {
+                SessionEnd::Finished => return Ok(()),
+                SessionEnd::DesktopLost { stable } => {
+                    if budget.on_loss(stable).is_none() {
+                        return Err("Desktop did not recover after 20 attempts.".into());
+                    }
+                    // Bound the wait so parent shutdown and timed sessions remain responsive.
+                    for _ in 0..10 {
+                        if control.load(Ordering::Acquire) == 2
+                            || end.is_some_and(|deadline| Instant::now() >= deadline)
+                        {
+                            return Ok(());
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+        }
+    }
+
+    enum SessionEnd {
+        Finished,
+        DesktopLost { stable: bool },
+    }
+
+    fn surface_lost(surface: &desktop_surface::Surface) -> bool {
+        unsafe { IsWindow(surface.parent) == 0 || IsWindow(surface.icons) == 0 }
+    }
+
+    fn session(
+        options: &Options,
+        control: &AtomicU8,
+        folder: &str,
+        url: &str,
+        profile: &str,
+        announced: &mut bool,
+        end: &mut Option<Instant>,
+    ) -> Result<SessionEnd, String> {
+        let desktop = options.desktop;
+        let monitor = &options.monitor;
+        let pause_fullscreen = options.pause_fullscreen;
+        let pause_maximized = options.pause_maximized;
+        let pause_battery = options.pause_battery;
+        let seconds = options.seconds;
+        let notify_ready = options.notify_ready;
         let surface = if desktop {
-            Some(
-                unsafe { desktop_surface::locate(true)? }
-                    .ok_or("A supported desktop surface was not found.")?,
-            )
+            let Some(surface) = (unsafe { desktop_surface::locate(true)? }) else {
+                return Ok(SessionEnd::DesktopLost { stable: false });
+            };
+            Some(surface)
         } else {
             None
         };
@@ -283,6 +342,9 @@ mod preview {
                 || desktop_bounds.right <= 0
                 || desktop_bounds.bottom <= 0
             {
+                if surface_lost(surface) {
+                    return Ok(SessionEnd::DesktopLost { stable: false });
+                }
                 return Err("Desktop dimensions are unavailable.".into());
             }
         }
@@ -330,6 +392,9 @@ mod preview {
             )
         };
         if window.is_null() {
+            if surface.as_ref().is_some_and(surface_lost) {
+                return Ok(SessionEnd::DesktopLost { stable: false });
+            }
             return Err(format!(
                 "Cannot create preview window: {}",
                 io::Error::last_os_error()
@@ -362,6 +427,9 @@ mod preview {
                 )
             } == 0
             {
+                if surface_lost(surface) {
+                    return Ok(SessionEnd::DesktopLost { stable: false });
+                }
                 return Err(format!(
                     "Cannot position web wallpaper: {}",
                     io::Error::last_os_error()
@@ -377,6 +445,9 @@ mod preview {
                 (!previous.is_null()).then_some(previous)
             });
             if unsafe { GetParent(window) } != surface.parent || !ordered {
+                if surface_lost(surface) {
+                    return Ok(SessionEnd::DesktopLost { stable: false });
+                }
                 return Err("Web wallpaper is not below the desktop icon view.".into());
             }
         }
@@ -386,7 +457,9 @@ mod preview {
         let result_host = Rc::clone(&host);
         let result_ready = Rc::clone(&ready);
         let result_failure = Rc::clone(&failure);
-        WebViewHost::builder()
+        let folder = folder.to_owned();
+        let url = url.to_owned();
+        let creation = WebViewHost::builder()
             .environment_options(
                 EnvironmentOptions::new()
                     .user_data_folder(profile)
@@ -475,11 +548,18 @@ mod preview {
                     Ok(host) => *result_host.borrow_mut() = Some(host),
                     Err(e) => *result_failure.borrow_mut() = Some(e),
                 }
-            })
-            .map_err(error)?;
+            });
+        if let Err(error_value) = creation {
+            if surface.as_ref().is_some_and(surface_lost)
+                || (desktop && unsafe { IsWindow(window) } == 0)
+            {
+                return Ok(SessionEnd::DesktopLost { stable: false });
+            }
+            return Err(error(error_value));
+        }
         let startup_deadline = Instant::now() + Duration::from_secs(20);
-        let mut end = None;
-        let mut announced = false;
+        let session_started = Instant::now();
+        let mut ready_at: Option<Duration> = None;
         let mut last_bounds = None;
         let applied_pause = Rc::new(Cell::new(false));
         let pause_in_flight = Rc::new(Cell::new(false));
@@ -506,13 +586,23 @@ mod preview {
             let mut message = MSG::default();
             while unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
                 if message.message == WM_QUIT {
-                    end = Some(Instant::now());
+                    *end = Some(Instant::now());
                     break;
                 }
                 unsafe {
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }
+            }
+            if ready.get() && ready_at.is_none() {
+                ready_at = Some(session_started.elapsed());
+            }
+            if desktop
+                && (unsafe { IsWindow(window) } == 0 || surface.as_ref().is_some_and(surface_lost))
+            {
+                return Ok(SessionEnd::DesktopLost {
+                    stable: recovery::stable(ready_at, session_started.elapsed()),
+                });
             }
             if let Some(error) = failure.borrow_mut().take() {
                 return Err(error);
@@ -532,15 +622,7 @@ mod preview {
                 return Err("Web snapshot timed out.".into());
             }
             if unsafe { IsWindow(window) } == 0 {
-                if desktop {
-                    return Err("Desktop web host was destroyed.".into());
-                }
                 break;
-            }
-            if surface.as_ref().is_some_and(|surface| unsafe {
-                IsWindow(surface.parent) == 0 || IsWindow(surface.icons) == 0
-            }) {
-                return Err("Desktop surface was lost; web wallpaper stopped.".into());
             }
             if let Some(host) = host.borrow().as_ref() {
                 if controller_hidden && !pause_in_flight.get() && !applied_pause.get() {
@@ -720,7 +802,7 @@ mod preview {
                         .map_err(error)?;
                 }
             }
-            if ready.get() && !announced {
+            if ready.get() && !*announced {
                 if notify_ready {
                     io::stdout().write_all(b"R").map_err(error)?;
                 } else {
@@ -730,13 +812,13 @@ mod preview {
                     );
                 }
                 io::stdout().flush().map_err(error)?;
-                announced = true;
-                end = seconds.map(|seconds| Instant::now() + Duration::from_secs(seconds));
+                *announced = true;
+                *end = seconds.map(|seconds| Instant::now() + Duration::from_secs(seconds));
             }
             if end.is_some_and(|deadline| Instant::now() >= deadline) {
                 break;
             }
-            if !announced && Instant::now() >= startup_deadline {
+            if !ready.get() && Instant::now() >= startup_deadline {
                 return Err("WebView2 did not become ready within 20 seconds.".into());
             }
             if unsafe {
@@ -750,7 +832,7 @@ mod preview {
             }
         }
         drop(host.borrow_mut().take());
-        Ok(())
+        Ok(SessionEnd::Finished)
     }
 
     #[cfg(test)]

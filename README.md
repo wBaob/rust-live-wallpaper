@@ -44,8 +44,10 @@ host attempts to display an in-memory page snapshot while the browser is hidden
 during a pause; this behavior is experimental. Snapshots are limited to 32 million
 pixels and a 128 MiB encoded response; a larger capture stops the host with an
 error when pausing. Desktop
-mode is experimental: Explorer restart, display changes, mixed DPI, and physical
-multi-monitor setups are not handled or verified. Optional desktop flags
+mode is experimental: after a desktop host or Explorer window is lost, it retries
+up to 20 times to reconnect. Recovery across configurations is not established;
+display changes, mixed DPI, and physical multi-monitor setups are not handled or
+verified. Optional desktop flags
 `--pause-when-fullscreen` and `--pause-on-battery` request automatic pausing;
 `--pause-when-maximized` adds maximized windows when fullscreen monitoring is
 enabled. Fullscreen monitoring also observes the session lock. These policies

@@ -60,6 +60,7 @@ public static class WebPreviewProbe {
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr ReadText(IntPtr hwnd, uint message, IntPtr wparam, System.Text.StringBuilder text);
     [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, System.Text.StringBuilder name, int size);
     public static IntPtr Find(uint expectedPid) {
         var hwnd = FindWindowW(null, "Rust wallpaper web experiment");
@@ -113,6 +114,11 @@ public static class WebPreviewProbe {
     }
     public static void Hide(IntPtr hwnd) { ShowWindow(hwnd, 0); }
     public static bool Exists(IntPtr hwnd) { return IsWindow(hwnd); }
+    public static uint ShellProcessId() {
+        uint pid; var shell = GetShellWindow();
+        if (shell == IntPtr.Zero) return 0;
+        GetWindowThreadProcessId(shell, out pid); return pid;
+    }
 }
 '@
 function Get-TestPixel([int]$x, [int]$y) {
@@ -529,6 +535,40 @@ try {
         if ($frame -and ($controlResumed.Length -eq 0 -or $controlResumed[$controlResumed.Length - 1] -ne $frame[0])) { $controlResumed += $frame }
     }
     if ($controlResumed -notmatch 'MGM|GMG') { throw 'Control app did not resume HTML animation.' }
+    $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+    if ($hosts.Count -ne 1) { throw 'Expected one HTML host before Explorer restart.' }
+    $webHostId = $hosts[0].ProcessId
+    $oldShellId = [WebPreviewProbe]::ShellProcessId()
+    $shell = if ($oldShellId -ne 0) { Get-Process -Id $oldShellId -ErrorAction SilentlyContinue } else { $null }
+    $expectedExplorer = Join-Path $env:WINDIR 'explorer.exe'
+    if ($null -eq $shell -or $shell.SessionId -ne (Get-Process -Id $PID).SessionId -or $shell.Path -ine $expectedExplorer) {
+        throw 'Isolated runner shell could not be verified for restart.'
+    }
+    try {
+        $shell.Kill()
+        if (-not $shell.WaitForExit(10000)) { throw 'Isolated Explorer did not exit.' }
+        if ([WebPreviewProbe]::ShellProcessId() -eq 0) { Start-Process -FilePath $expectedExplorer -WindowStyle Hidden | Out-Null }
+        $newShellId = 0
+        for ($i = 0; $i -lt 80; $i++) {
+            Start-Sleep -Milliseconds 250
+            $newShellId = [WebPreviewProbe]::ShellProcessId()
+            if ($newShellId -ne 0 -and $newShellId -ne $oldShellId) { break }
+        }
+        if ($newShellId -eq 0 -or $newShellId -eq $oldShellId) { throw 'Isolated Explorer did not restart.' }
+        [void][WebPreviewProbe]::HideTerminalAt(200, 125)
+        $recovered = ''
+        for ($i = 0; $i -lt 160 -and $recovered -notmatch 'MGM|GMG'; $i++) {
+            Start-Sleep -Milliseconds 250
+            $frame = Get-TestFrame (Get-TestPixel 200 125)
+            if ($frame -and ($recovered.Length -eq 0 -or $recovered[$recovered.Length - 1] -ne $frame[0])) { $recovered += $frame }
+        }
+        $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+        $sameHost = $hosts.Count -eq 1 -and $hosts[0].ProcessId -eq $webHostId
+        Write-Output ('HTML Explorer recovery check: sameHost=' + $sameHost + '; animated=' + $recovered)
+        if (-not $sameHost -or $recovered -notmatch 'MGM|GMG') { throw 'HTML wallpaper did not recover after Explorer restarted.' }
+    } finally {
+        if ([WebPreviewProbe]::ShellProcessId() -eq 0) { Start-Process -FilePath $expectedExplorer -WindowStyle Hidden | Out-Null }
+    }
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop HTML wallpaper.' }
     for ($i = 0; $i -lt 80; $i++) {
         $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
