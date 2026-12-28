@@ -50,6 +50,10 @@ settings file is still readable by this version. If it has become invalid or
 uses an unsupported version, playback can continue, but the app reports that
 settings were not saved and stops further settings writes for that session.
 This check does not coordinate concurrent changes by another process.
+On isolated Windows and Windows Server 2022 runners, an unsupported settings
+file introduced after startup remained unchanged when playback started and
+after the application was reopened; the app reported the failed save and
+blocked further preference changes.
 
 **Preview** opens the selected file in a separate, muted mpv window without changing the wallpaper or saved settings. It uses the selected scaling mode and initially approximates the selected monitor's aspect ratio, or the bounding rectangle of the entire desktop. If display geometry is unavailable it falls back to 16:9 and reports this in the status. Resizing the preview, changing settings while it is open, mixed DPI, or unusual monitor layouts can make its framing differ from the wallpaper. Use **Close preview**, close that window, or choose **Stop all** to end it. On isolated Windows runners, a synthetic GIF visibly animated in the preview, the controls and window closed it, and its process ended after abrupt control-app termination. Physical hardware and other media have not been verified.
 
