@@ -60,7 +60,13 @@ public static class WebPreviewProbe {
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr ReadText(IntPtr hwnd, uint message, IntPtr wparam, System.Text.StringBuilder text);
     [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr hwnd);
+    delegate bool WindowCallback(IntPtr hwnd, IntPtr param);
+    [DllImport("user32.dll")] static extern bool EnumWindows(WindowCallback callback, IntPtr param);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr hwnd, WindowCallback callback, IntPtr param);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, System.Text.StringBuilder name, int size);
     public static IntPtr Find(uint expectedPid) {
         var hwnd = FindWindowW(null, "Rust wallpaper web experiment");
@@ -107,6 +113,8 @@ public static class WebPreviewProbe {
         var item = GetDlgItem(hwnd, id); if (item == IntPtr.Zero) return false;
         SendMessageW(item, 0x00f5, IntPtr.Zero, IntPtr.Zero); return true;
     }
+    public static bool HasControl(IntPtr hwnd, int id) { return GetDlgItem(hwnd, id) != IntPtr.Zero; }
+    public static bool Responsive(IntPtr hwnd) { IntPtr result; return SendMessageTimeoutW(hwnd, 0, IntPtr.Zero, IntPtr.Zero, 2, 5000, out result) != IntPtr.Zero; }
     public static string ControlText(IntPtr hwnd, int id) {
         var item = GetDlgItem(hwnd, id); var text = new System.Text.StringBuilder(32768);
         if (item != IntPtr.Zero) ReadText(item, 0x000d, new IntPtr(text.Capacity), text);
@@ -118,6 +126,21 @@ public static class WebPreviewProbe {
         uint pid; var shell = GetShellWindow();
         if (shell == IntPtr.Zero) return 0;
         GetWindowThreadProcessId(shell, out pid); return pid;
+    }
+    static string ClassName(IntPtr hwnd) {
+        var name = new System.Text.StringBuilder(256);
+        return GetClassNameW(hwnd, name, name.Capacity) > 0 ? name.ToString() : "?";
+    }
+    public static string ForegroundClass() { return ClassName(GetForegroundWindow()); }
+    public static string OwnedWindows(uint expectedPid) {
+        var items = new System.Collections.Generic.List<string>();
+        WindowCallback collect = (hwnd, param) => {
+            uint pid; GetWindowThreadProcessId(hwnd, out pid);
+            if (pid == expectedPid && items.Count < 30) items.Add(ClassName(hwnd) + ":visible=" + IsWindowVisible(hwnd) + ":parent=" + ClassName(GetParent(hwnd)));
+            return true;
+        };
+        EnumWindows((hwnd, param) => { collect(hwnd, param); EnumChildWindows(hwnd, collect, IntPtr.Zero); return true; }, IntPtr.Zero);
+        return string.Join("|", items);
     }
 }
 '@
@@ -509,6 +532,8 @@ $controlStart = [System.Diagnostics.ProcessStartInfo]::new()
 $controlStart.FileName = $controlExe
 $controlStart.UseShellExecute = $false
 $controlStart.Environment['LOCALAPPDATA'] = $controlData
+$traceFile = Join-Path $work 'web-recovery-trace.txt'
+$controlStart.Environment['WALLPAPER_WEB_RECOVERY_TRACE'] = $traceFile
 $control = [System.Diagnostics.Process]::Start($controlStart)
 $controlWindow = [IntPtr]::Zero
 $terminal = [IntPtr]::Zero
@@ -519,6 +544,8 @@ try {
         $controlWindow = [WebPreviewProbe]::FindControls([uint32]$control.Id)
     }
     if ($controlWindow -eq [IntPtr]::Zero) { throw 'Control app window unavailable.' }
+    for ($i = 0; $i -lt 80 -and -not [WebPreviewProbe]::HasControl($controlWindow, 130); $i++) { Start-Sleep -Milliseconds 250 }
+    if (-not [WebPreviewProbe]::HasControl($controlWindow, 130) -or -not [WebPreviewProbe]::Responsive($controlWindow)) { throw 'Control app did not finish creating controls.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 116)) { throw 'Could not add HTML page to the library.' }
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not request HTML preview.' }
@@ -617,7 +644,7 @@ try {
         }
         $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
         $sameHost = $hosts.Count -eq 1 -and $hosts[0].ProcessId -eq $webHostId
-        Write-Output ('HTML Explorer recovery check: sameHost=' + $sameHost + '; animated=' + $recovered)
+        Write-Output ('HTML Explorer recovery check: sameHost=' + $sameHost + '; animated=' + $recovered + '; foreground=' + [WebPreviewProbe]::ForegroundClass() + '; hostWindows=' + [WebPreviewProbe]::OwnedWindows([uint32]$webHostId))
         if (-not $sameHost -or $recovered -notmatch 'MGM|GMG') { throw 'HTML wallpaper did not recover after Explorer restarted.' }
     } finally {
         if ([WebPreviewProbe]::ShellProcessId() -eq 0) { Start-Process -FilePath $expectedExplorer -WindowStyle Hidden | Out-Null }
@@ -673,6 +700,8 @@ try {
         $controlWindow = [WebPreviewProbe]::FindControls([uint32]$control.Id)
     }
     if ($controlWindow -eq [IntPtr]::Zero) { throw 'Control app did not reopen.' }
+    for ($i = 0; $i -lt 80 -and -not [WebPreviewProbe]::HasControl($controlWindow, 130); $i++) { Start-Sleep -Milliseconds 250 }
+    if (-not [WebPreviewProbe]::HasControl($controlWindow, 130) -or -not [WebPreviewProbe]::Responsive($controlWindow)) { throw 'Reopened control app did not finish creating controls.' }
     [WebPreviewProbe]::Hide($controlWindow)
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 109)) { throw 'Could not restore HTML after restart.' }
     $restartSequence = ''
@@ -685,6 +714,7 @@ try {
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop HTML after restart.' }
     Write-Output ('Control HTML check: preview=' + $previewSequence + '; animated=' + $sequence + '; paused=' + $controlPaused + '; resumed=' + $controlResumed + '; restored=' + $restored + '; rotated=True; restart=' + $restartSequence + '; profiles=' + $markers.Count)
 } finally {
+    if ([IO.File]::Exists($traceFile)) { Write-Output ('HTML recovery trace: ' + ((Get-Content -LiteralPath $traceFile) -join ' | ')) }
     if ($controlWindow -ne [IntPtr]::Zero -and [WebPreviewProbe]::Exists($controlWindow)) {
         Write-Output ('Control status at cleanup: ' + [WebPreviewProbe]::ControlText($controlWindow, 130))
     }
