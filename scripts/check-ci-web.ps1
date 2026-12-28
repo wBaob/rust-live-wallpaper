@@ -555,6 +555,7 @@ try {
             if ($newShellId -ne 0 -and $newShellId -ne $oldShellId) { break }
         }
         if ($newShellId -eq 0 -or $newShellId -eq $oldShellId) { throw 'Isolated Explorer did not restart.' }
+        [WebPreviewProbe]::Hide($controlWindow)
         [void][WebPreviewProbe]::HideTerminalAt(200, 125)
         $recovered = ''
         for ($i = 0; $i -lt 160 -and $recovered -notmatch 'MGM|GMG'; $i++) {

@@ -216,6 +216,10 @@ The archive does not include mpv or the WebView2 Runtime, and its binaries and
 UI have not been validated on another computer. Toolchain and redistribution
 licensing must be reviewed before publication.
 
+Successful `[web-check]` CI jobs upload the tested archive as a GitHub Actions
+artifact for 14 days. Downloading an artifact requires a GitHub account. These
+archives are experimental and unsigned; they are not a stable release.
+
 ## Headless playback benchmark
 
 `cargo run --release --bin playback-benchmark -- <path-to-mpv.exe> <path-to-video> [seconds-per-phase]` measures the mpv process while playing and paused. Each phase defaults to five seconds; the optional duration is 2–30 seconds. The benchmark disables audio, uses a null video output and software decoding, and reports CPU as a percentage of one core plus the maximum working set and private commit sampled every 200 ms. The reported memory maxima are sample maxima, not OS lifetime peaks.

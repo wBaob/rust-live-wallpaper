@@ -116,3 +116,11 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         shell: pwsh
         run: ./scripts/check-ci-web.ps1
+      - name: Upload verified experimental archive
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-live-wallpaper-experimental-${{ matrix.os }}
+          path: ${{ runner.temp }}/wallpaper-web-package.zip
+          if-no-files-found: error
+          retention-days: 14
