@@ -134,6 +134,52 @@ function Get-TestFrame($pixel) {
     if ($pixel.R -lt 80 -and $pixel.G -gt 180 -and $pixel.B -lt 120) { return 'G' }
     return ''
 }
+# A short virtual-runner observation; summed working sets can include shared pages.
+function Get-WebProcessSample([int]$hostId, [string]$profilePath) {
+    try {
+        $processes = @(Get-CimInstance Win32_Process)
+        $ids = [System.Collections.Generic.HashSet[int]]::new()
+        [void]$ids.Add($hostId)
+        $browserFound = $false
+        foreach ($process in $processes) {
+            if ($process.Name -ieq 'msedgewebview2.exe' -and $process.CommandLine -and $process.CommandLine.Contains($profilePath)) {
+                [void]$ids.Add([int]$process.ProcessId)
+                $browserFound = $true
+            }
+        }
+        if (-not $browserFound) { return $null }
+        do {
+            $changed = $false
+            foreach ($process in $processes) {
+                if ($ids.Contains([int]$process.ParentProcessId) -and $ids.Add([int]$process.ProcessId)) { $changed = $true }
+            }
+        } while ($changed)
+        $identity = [System.Collections.Generic.List[string]]::new()
+        $cpu = 0.0
+        $memory = 0L
+        foreach ($id in @($ids | Sort-Object)) {
+            $process = Get-Process -Id $id -ErrorAction Stop
+            $identity.Add(('{0}:{1}' -f $id, $process.StartTime.ToUniversalTime().Ticks))
+            $cpu += $process.TotalProcessorTime.TotalSeconds
+            $memory += $process.WorkingSet64
+        }
+        return [PSCustomObject]@{ Identity=($identity -join ','); Cpu=$cpu; WorkingSet=$memory; At=[DateTimeOffset]::UtcNow; Count=$ids.Count }
+    } catch { return $null }
+}
+function Write-WebMeasurement([string]$label, $first, $last) {
+    if ($null -eq $first -or $null -eq $last -or $first.Identity -ne $last.Identity) {
+        Write-Output ('Web resource sample: phase=' + $label + '; comparable=False')
+        return
+    }
+    $seconds = ($last.At - $first.At).TotalSeconds
+    if ($seconds -le 0 -or $last.Cpu -lt $first.Cpu) {
+        Write-Output ('Web resource sample: phase=' + $label + '; comparable=False')
+        return
+    }
+    $corePercent = [Math]::Round(100 * ($last.Cpu - $first.Cpu) / $seconds, 2)
+    $workingMiB = [Math]::Round($last.WorkingSet / 1MB, 2)
+    Write-Output ('Web resource sample: phase=' + $label + '; comparable=True; processes=' + $last.Count + '; seconds=' + [Math]::Round($seconds, 2) + '; oneCorePercent=' + $corePercent + '; summedWorkingSetMiB=' + $workingMiB)
+}
 $start = [System.Diagnostics.ProcessStartInfo]::new()
 $start.FileName = $exe
 $start.UseShellExecute = $false
@@ -241,6 +287,7 @@ try {
         Start-Sleep -Milliseconds 250
     }
     if (-not $desktopReady) { throw 'Desktop web host did not report navigation readiness.' }
+    $runningStart = Get-WebProcessSample $desktopProcess.Id $desktopProfile
     $desktopSequence = ''
     for ($i = 0; $i -lt 35; $i++) {
         if ($desktopProcess.HasExited) { break }
@@ -248,6 +295,8 @@ try {
         $frame = Get-TestFrame (Get-TestPixel 200 125)
         if ($frame -and ($desktopSequence.Length -eq 0 -or $desktopSequence[$desktopSequence.Length - 1] -ne $frame[0])) { $desktopSequence += $frame }
     }
+    $runningEnd = Get-WebProcessSample $desktopProcess.Id $desktopProfile
+    Write-WebMeasurement 'running' $runningStart $runningEnd
     if ($desktopProcess.HasExited) { throw 'Desktop web host exited before the stop request.' }
     $desktopProcess.StandardInput.Write('P')
     $desktopProcess.StandardInput.Flush()
@@ -259,10 +308,13 @@ try {
         Write-Output ('Pause diagnostic: pixel=' + ('{0},{1},{2}' -f $pausedPixel.R, $pausedPixel.G, $pausedPixel.B) + '; hostStatus=' + $status)
         throw 'Paused HTML wallpaper did not retain a fixture frame.'
     }
+    $pausedStart = Get-WebProcessSample $desktopProcess.Id $desktopProfile
     for ($i = 0; $i -lt 12; $i++) {
         Start-Sleep -Milliseconds 250
         if ((Get-TestFrame (Get-TestPixel 200 125)) -ne $pausedFrame) { throw 'HTML wallpaper changed while paused.' }
     }
+    $pausedEnd = Get-WebProcessSample $desktopProcess.Id $desktopProfile
+    Write-WebMeasurement 'paused' $pausedStart $pausedEnd
     $desktopProcess.StandardInput.Write('R')
     $desktopProcess.StandardInput.Flush()
     $resumed = ''
