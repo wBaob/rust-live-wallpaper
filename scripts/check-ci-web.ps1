@@ -62,6 +62,7 @@ public static class WebPreviewProbe {
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr hwnd);
     delegate bool WindowCallback(IntPtr hwnd, IntPtr param);
@@ -132,6 +133,11 @@ public static class WebPreviewProbe {
         return GetClassNameW(hwnd, name, name.Capacity) > 0 ? name.ToString() : "?";
     }
     public static string ForegroundClass() { return ClassName(GetForegroundWindow()); }
+    public static bool CloseExplorerAt(int x, int y, uint shellPid) {
+        var root = GetAncestor(WindowFromPoint(new Point { X=x, Y=y }), 2);
+        uint pid; GetWindowThreadProcessId(root, out pid);
+        return pid == shellPid && ClassName(root) == "CabinetWClass" && PostMessageW(root, 0x0010, IntPtr.Zero, IntPtr.Zero);
+    }
     public static string OwnedWindows(uint expectedPid) {
         var items = new System.Collections.Generic.List<string>();
         WindowCallback collect = (hwnd, param) => {
@@ -636,9 +642,11 @@ try {
         if ($newShellId -eq 0 -or $newShellId -eq $oldShellId) { throw 'Isolated Explorer did not restart.' }
         [WebPreviewProbe]::Hide($controlWindow)
         [void][WebPreviewProbe]::HideTerminalAt(200, 125)
+        [void][WebPreviewProbe]::CloseExplorerAt(200, 125, $newShellId)
         $recovered = ''
         for ($i = 0; $i -lt 160 -and $recovered -notmatch 'MGM|GMG'; $i++) {
             Start-Sleep -Milliseconds 250
+            [void][WebPreviewProbe]::CloseExplorerAt(200, 125, $newShellId)
             $frame = Get-TestFrame (Get-TestPixel 200 125)
             if ($frame -and ($recovered.Length -eq 0 -or $recovered[$recovered.Length - 1] -ne $frame[0])) { $recovered += $frame }
         }
