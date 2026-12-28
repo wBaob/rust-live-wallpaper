@@ -7,14 +7,26 @@ mod desktop_order;
 mod desktop_surface;
 #[cfg(windows)]
 #[allow(dead_code)]
+#[path = "../fullscreen.rs"]
+mod fullscreen;
+#[cfg(windows)]
+#[allow(dead_code)]
 #[path = "../monitors.rs"]
 mod monitors;
+#[cfg(windows)]
+#[path = "../power.rs"]
+mod power;
+#[cfg(windows)]
+#[path = "../session_lock.rs"]
+mod session_lock;
 #[cfg(windows)]
 #[path = "../web_snapshot.rs"]
 mod web_snapshot;
 #[cfg(windows)]
 mod preview {
-    use crate::{desktop_order, desktop_surface, monitors, web_snapshot};
+    use crate::{
+        desktop_order, desktop_surface, fullscreen, monitors, power, session_lock, web_snapshot,
+    };
     use std::{
         cell::{Cell, RefCell},
         env, fs,
@@ -118,6 +130,9 @@ mod preview {
         desktop: bool,
         monitor: Option<String>,
         notify_ready: bool,
+        pause_fullscreen: bool,
+        pause_maximized: bool,
+        pause_battery: bool,
     }
 
     fn options(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Options, String> {
@@ -126,6 +141,9 @@ mod preview {
         let mut stay = false;
         let mut monitor = None;
         let mut notify_ready = false;
+        let mut pause_fullscreen = false;
+        let mut pause_maximized = false;
+        let mut pause_battery = false;
         let mut args = args.into_iter();
         while let Some(value) = args.next() {
             if value == "--desktop" && !desktop {
@@ -134,6 +152,12 @@ mod preview {
                 stay = true;
             } else if value == "--notify-ready" && !notify_ready {
                 notify_ready = true;
+            } else if value == "--pause-when-fullscreen" && !pause_fullscreen {
+                pause_fullscreen = true;
+            } else if value == "--pause-when-maximized" && !pause_maximized {
+                pause_maximized = true;
+            } else if value == "--pause-on-battery" && !pause_battery {
+                pause_battery = true;
             } else if value == "--monitor" && monitor.is_none() {
                 let name = args.next().ok_or("Missing monitor name.")?;
                 let name = name
@@ -158,6 +182,12 @@ mod preview {
         if stay && seconds.is_some() {
             return Err("Use a duration or --stay, not both.".into());
         }
+        if pause_maximized && !pause_fullscreen {
+            return Err("Maximized-window pause requires fullscreen monitoring.".into());
+        }
+        if (pause_fullscreen || pause_battery) && !(desktop || monitor.is_some()) {
+            return Err("Automatic pause is available only in desktop mode.".into());
+        }
         let seconds = if stay {
             None
         } else {
@@ -171,22 +201,28 @@ mod preview {
             desktop: desktop || monitor.is_some(),
             monitor,
             notify_ready,
+            pause_fullscreen,
+            pause_maximized,
+            pause_battery,
         })
     }
 
     pub fn run() -> Result<(), String> {
         let mut args = env::args_os().skip(1);
         let page = PathBuf::from(args.next().ok_or(
-            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop|--monitor name] [--notify-ready]",
+            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop|--monitor name] [--notify-ready] [--pause-when-fullscreen] [--pause-when-maximized] [--pause-on-battery]",
         )?);
         let profile = PathBuf::from(args.next().ok_or(
-            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop|--monitor name] [--notify-ready]",
+            "Usage: web-experiment <page.html> <profile-directory> [seconds|--stay] [--desktop|--monitor name] [--notify-ready] [--pause-when-fullscreen] [--pause-when-maximized] [--pause-on-battery]",
         )?);
         let Options {
             seconds,
             desktop,
             monitor,
             notify_ready,
+            pause_fullscreen,
+            pause_maximized,
+            pause_battery,
         } = options(args)?;
         // 0 = running, 1 = paused, 2 = stop. The input worker never touches COM.
         let control = Arc::new(AtomicU8::new(0));
@@ -250,12 +286,14 @@ mod preview {
                 return Err("Desktop dimensions are unavailable.".into());
             }
         }
+        let mut target_monitor = None;
         let placement = if let (Some(surface), Some(name)) = (&surface, &monitor) {
             let display = monitors::enumerate()
                 .map_err(error)?
                 .into_iter()
                 .find(|item| item.name.eq_ignore_ascii_case(name))
                 .ok_or_else(|| format!("Monitor not found: {name}"))?;
+            target_monitor = Some(fullscreen::Rectangle::from(display.rect));
             let bounds = monitors::relative_to(surface.parent, display.rect).map_err(error)?;
             if !monitors::inside_parent(bounds, desktop_bounds) {
                 return Err("Selected monitor is outside the desktop host bounds.".into());
@@ -298,6 +336,14 @@ mod preview {
             ));
         }
         let _window = Window(window);
+        let session_monitor = if pause_fullscreen {
+            Some(
+                session_lock::SessionMonitor::new()
+                    .map_err(|e| format!("Session monitoring unavailable: {e}"))?,
+            )
+        } else {
+            None
+        };
         if let Some(surface) = &surface {
             let insert_after = if surface.legacy {
                 ptr::null_mut()
@@ -444,6 +490,11 @@ mod preview {
             Rc::new(RefCell::new(None));
         let mut capture_requested_at: Option<Instant> = None;
         let mut snapshot: Option<web_snapshot::Snapshot> = None;
+        let mut last_foreground_check: Option<Instant> = None;
+        let mut last_power_check: Option<Instant> = None;
+        let mut foreground_reason = if pause_fullscreen { None } else { Some(false) };
+        let mut battery_reason = if pause_battery { None } else { Some(false) };
+        let mut desired_pause = false;
         loop {
             if control.load(Ordering::Acquire) == 2 {
                 break;
@@ -504,7 +555,33 @@ mod preview {
                         .map_err(error)?;
                     last_bounds = Some((bounds.right, bounds.bottom));
                 }
-                let paused = control.load(Ordering::Acquire) == 1;
+                if pause_fullscreen
+                    && last_foreground_check
+                        .is_none_or(|last| last.elapsed() >= Duration::from_millis(500))
+                {
+                    let foreground = fullscreen::pause_for(
+                        fullscreen::observe(),
+                        target_monitor,
+                        pause_maximized,
+                    );
+                    let lock = session_monitor
+                        .as_ref()
+                        .map_or(session_lock::LockState::Unknown, |monitor| monitor.state());
+                    foreground_reason = session_lock::pause_target(lock, foreground);
+                    last_foreground_check = Some(Instant::now());
+                }
+                if pause_battery
+                    && last_power_check.is_none_or(|last| last.elapsed() >= Duration::from_secs(2))
+                {
+                    battery_reason = power::battery_pause(power::observe());
+                    last_power_check = Some(Instant::now());
+                }
+                let automatic = power::combine(foreground_reason, battery_reason);
+                let manual_pause = control.load(Ordering::Acquire) == 1;
+                if let Some(target) = power::combine(automatic, Some(manual_pause)) {
+                    desired_pause = target;
+                }
+                let paused = desired_pause;
                 if let Some(result) = capture_result.borrow_mut().take() {
                     let image = result?;
                     if paused {
@@ -700,6 +777,9 @@ mod preview {
                 desktop,
                 monitor,
                 notify_ready: false,
+                pause_fullscreen: false,
+                pause_maximized: false,
+                pause_battery: false,
             };
             assert_eq!(options(args(&[])).unwrap(), expected(Some(15), false, None));
             assert_eq!(
@@ -727,6 +807,18 @@ mod preview {
             let notified = options(args(&["--stay", "--notify-ready"])).unwrap();
             assert!(notified.notify_ready);
             assert!(options(args(&["--notify-ready", "--notify-ready"])).is_err());
+            let automatic = options(args(&[
+                "--desktop",
+                "--pause-when-fullscreen",
+                "--pause-when-maximized",
+                "--pause-on-battery",
+            ]))
+            .unwrap();
+            assert!(
+                automatic.pause_fullscreen && automatic.pause_maximized && automatic.pause_battery
+            );
+            assert!(options(args(&["--desktop", "--pause-when-maximized"])).is_err());
+            assert!(options(args(&["--pause-on-battery"])).is_err());
         }
     }
 }

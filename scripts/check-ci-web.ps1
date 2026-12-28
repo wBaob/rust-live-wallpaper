@@ -27,6 +27,7 @@ $profile = Join-Path $work 'profile'
 [IO.File]::WriteAllText((Join-Path $work 'scene.css'), 'html,body{margin:0;width:100%;height:100%;background:rgb(240,16,192)} body.green{background:rgb(16,224,80)}')
 [IO.File]::WriteAllText((Join-Path $work 'scene.js'), 'setInterval(() => document.body.classList.toggle("green"), 500);')
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -68,6 +69,7 @@ public static class WebPreviewProbe {
         }
         return GetForegroundWindow() == hwnd;
     }
+    public static bool IsForeground(IntPtr hwnd) { return GetForegroundWindow() == hwnd; }
     public static IntPtr HideTerminalAt(int x, int y) {
         IntPtr root = GetAncestor(WindowFromPoint(new Point { X=x, Y=y }), 2);
         var name = new System.Text.StringBuilder(256);
@@ -180,7 +182,7 @@ $desktopStart.CreateNoWindow = $true
 $desktopStart.RedirectStandardOutput = $true
 $desktopStart.RedirectStandardError = $true
 $desktopStart.RedirectStandardInput = $true
-foreach ($argument in @($page, $desktopProfile, '--stay', '--desktop')) { [void]$desktopStart.ArgumentList.Add($argument) }
+foreach ($argument in @($page, $desktopProfile, '--stay', '--desktop', '--pause-when-fullscreen')) { [void]$desktopStart.ArgumentList.Add($argument) }
 $desktopProcess = $null
 $desktopErrorRead = $null
 try {
@@ -255,6 +257,41 @@ try {
     $finalGdi = [WebPreviewProbe]::GdiCount($desktopProcess.Handle)
     Write-Output ('Repeated web pause check: cycles=3; gdiBefore=' + $initialGdi + '; gdiAfter=' + $finalGdi)
     if ($finalGdi -eq 0 -or $finalGdi -gt $initialGdi + 4) { throw 'Web host GDI objects grew after repeated pauses.' }
+    $cover = [System.Windows.Forms.Form]::new()
+    try {
+        $cover.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+        $cover.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+        $cover.Bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $cover.BackColor = [System.Drawing.Color]::Black
+        $cover.Opacity = 0.05
+        $cover.TopMost = $true
+        $cover.Show()
+        $cover.Activate()
+        [void][WebPreviewProbe]::Activate($cover.Handle)
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Seconds 3
+        if (-not [WebPreviewProbe]::IsForeground($cover.Handle)) { throw 'Fullscreen test window did not gain foreground focus.' }
+        $fixed = Get-TestFrame (Get-TestPixel 200 125)
+        if (-not $fixed) { throw 'Fullscreen pause did not retain a fixture frame.' }
+        for ($i = 0; $i -lt 12; $i++) {
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 250
+            if ((Get-TestFrame (Get-TestPixel 200 125)) -ne $fixed) { throw 'HTML wallpaper did not pause under fullscreen.' }
+        }
+        if (-not [WebPreviewProbe]::IsForeground($cover.Handle)) { throw 'Fullscreen test window lost foreground focus.' }
+    } finally {
+        $cover.Close()
+        $cover.Dispose()
+        [System.Windows.Forms.Application]::DoEvents()
+    }
+    $autoResumed = ''
+    for ($i = 0; $i -lt 16; $i++) {
+        Start-Sleep -Milliseconds 250
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($autoResumed.Length -eq 0 -or $autoResumed[$autoResumed.Length - 1] -ne $frame[0])) { $autoResumed += $frame }
+    }
+    Write-Output ('Web fullscreen pause check: paused=' + $fixed + '; resumed=' + $autoResumed)
+    if ($autoResumed -notmatch 'MGM|GMG') { throw 'HTML wallpaper did not resume after fullscreen closed.' }
     for ($i = 0; $i -lt 225; $i++) {
         if ($desktopProcess.HasExited) { throw 'Desktop web host exited during sustained playback.' }
         Start-Sleep -Milliseconds 250
@@ -312,7 +349,6 @@ try {
 }
 
 # Exercise monitor selection on the runner's primary virtual display.
-Add-Type -AssemblyName System.Windows.Forms
 $screen = [System.Windows.Forms.Screen]::PrimaryScreen
 if ($null -eq $screen -or $screen.Bounds.Width -le 200 -or $screen.Bounds.Height -le 125) { throw 'Primary screen is unavailable for monitor selection.' }
 $monitorX = $screen.Bounds.Left + 200

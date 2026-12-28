@@ -40,8 +40,13 @@ Chromium page lifecycle protocol. The protocol and its effect on different page
 types are not guaranteed; a failed request stops the host with an error. The
 host attempts to display an in-memory page snapshot while the browser is hidden
 during a pause; this behavior is experimental. Desktop
-mode is experimental: Explorer restart, display changes, fullscreen pausing,
-mixed DPI, and physical multi-monitor setups are not handled or verified.
+mode is experimental: Explorer restart, display changes, mixed DPI, and physical
+multi-monitor setups are not handled or verified. Optional desktop flags
+`--pause-when-fullscreen` and `--pause-on-battery` request automatic pausing;
+`--pause-when-maximized` adds maximized windows when fullscreen monitoring is
+enabled. Fullscreen monitoring also observes the session lock. These policies
+for HTML playback are experimental and have not been validated on real games,
+battery power, or physical hardware.
 The specified profile folder
 is created if needed and WebView2 may write browser data there. Relative assets
 in the HTML file's folder are served through a virtual host. The preview requests
