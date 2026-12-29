@@ -873,21 +873,65 @@ try {
         if ($frame -and ($restartSequence.Length -eq 0 -or $restartSequence[$restartSequence.Length - 1] -ne $frame[0])) { $restartSequence += $frame }
     }
     if ($restartSequence -notmatch 'MGM|GMG') { throw 'HTML wallpaper did not restore after control app restart.' }
-    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop HTML after restart.' }
+    $stableHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+    if ($stableHosts.Count -ne 1) { throw 'Expected one active HTML host before replacement.' }
+    $stableHostId = [int]$stableHosts[0].ProcessId
+    $beforeFailure = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    if ($beforeFailure.assignments.Count -ne 1) { throw 'Expected one saved HTML assignment before replacement.' }
+    $stablePage = -join ($beforeFailure.assignments[0].media | ForEach-Object { [char]$_ })
+    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $slowPage) -or
+        -not [WebPreviewProbe]::ClickControl($controlWindow, 105)) { throw 'Could not request slow HTML replacement.' }
+    $failedCandidate = $null
+    for ($i = 0; $i -lt 80 -and $null -eq $failedCandidate; $i++) {
+        Start-Sleep -Milliseconds 250
+        $failedCandidate = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'" |
+            Where-Object { $_.ProcessId -ne $stableHostId -and $_.CommandLine.Contains($slowPage) }) | Select-Object -First 1
+    }
+    if ($null -eq $failedCandidate) { throw 'Slow replacement host did not start.' }
+    $candidateGeometry = $null
+    for ($i = 0; $i -lt 60 -and $null -eq $candidateGeometry; $i++) {
+        Start-Sleep -Milliseconds 250
+        $candidateGeometry = [WebPreviewProbe]::DesktopGeometry([uint32]$failedCandidate.ProcessId)
+    }
+    if ($null -eq $candidateGeometry) { throw 'Slow replacement host window did not appear.' }
+    $oldDuringLoad = ''
+    for ($i = 0; $i -lt 36 -and $oldDuringLoad -notmatch 'MGM|GMG'; $i++) {
+        Start-Sleep -Milliseconds 250
+        [void][WebPreviewProbe]::CloseExplorerAt(200, 125, $newShellId)
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($oldDuringLoad.Length -eq 0 -or $oldDuringLoad[$oldDuringLoad.Length - 1] -ne $frame[0])) { $oldDuringLoad += $frame }
+    }
+    if ($oldDuringLoad -notmatch 'MGM|GMG') { throw 'Active HTML wallpaper was not visible while its replacement loaded.' }
+    $candidateProcess = Get-Process -Id $failedCandidate.ProcessId -ErrorAction Stop
+    if ($candidateProcess.Path -ine $exe -or $candidateProcess.SessionId -ne $control.SessionId) { throw 'Replacement host could not be verified for isolated failure test.' }
+    $candidateProcess.Kill()
+    if (-not $candidateProcess.WaitForExit(10000)) { throw 'Failed replacement host did not exit.' }
+    $candidateProcess.Dispose()
     for ($i = 0; $i -lt 80; $i++) {
-        $remainingHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
-        if ($remainingHosts.Count -eq 0) { break }
+        $afterFailure = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+        if ($afterFailure.Count -eq 1 -and $afterFailure[0].ProcessId -eq $stableHostId) { break }
         Start-Sleep -Milliseconds 250
     }
-    if ($remainingHosts.Count -ne 0) { throw 'HTML host remained before slow startup check.' }
-    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $slowPage) -or
-        -not [WebPreviewProbe]::ClickControl($controlWindow, 105)) { throw 'Could not request slow HTML wallpaper.' }
+    $afterFailureSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $afterFailurePage = if ($afterFailureSettings.assignments.Count -eq 1) { -join ($afterFailureSettings.assignments[0].media | ForEach-Object { [char]$_ }) } else { '' }
+    if ($afterFailure.Count -ne 1 -or $afterFailure[0].ProcessId -ne $stableHostId -or $afterFailurePage -ne $stablePage) { throw 'Failed HTML replacement changed the active host or saved assignment.' }
+    $afterFailureSequence = ''
+    for ($i = 0; $i -lt 40 -and $afterFailureSequence -notmatch 'MGM|GMG'; $i++) {
+        Start-Sleep -Milliseconds 250
+        [void][WebPreviewProbe]::CloseExplorerAt(200, 125, $newShellId)
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($afterFailureSequence.Length -eq 0 -or $afterFailureSequence[$afterFailureSequence.Length - 1] -ne $frame[0])) { $afterFailureSequence += $frame }
+    }
+    if ($afterFailureSequence -notmatch 'MGM|GMG') { throw 'Previous HTML wallpaper did not remain visible after replacement failed.' }
+    Write-Output ('HTML failed replacement check: previousVisible=' + $afterFailureSequence + '; assignmentPreserved=True')
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 105)) { throw 'Could not retry slow HTML replacement.' }
     $slowChild = $null
     for ($i = 0; $i -lt 100 -and $null -eq $slowChild; $i++) {
         Start-Sleep -Milliseconds 250
-        $slowChild = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'") | Select-Object -First 1
+        $slowChild = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'" |
+            Where-Object { $_.ProcessId -ne $stableHostId -and $_.CommandLine.Contains($slowPage) }) | Select-Object -First 1
     }
-    if ($null -eq $slowChild) { throw 'Slow HTML host did not start.' }
+    if ($null -eq $slowChild) { throw 'Retried slow HTML host did not start.' }
     Start-Sleep -Seconds 22
     $slowChildStillRunning = $null -ne (Get-Process -Id $slowChild.ProcessId -ErrorAction SilentlyContinue)
     $slowSettingsPath = Join-Path $controlData 'RustLiveWallpaper/settings.json'
@@ -896,7 +940,7 @@ try {
         $slowSettings = Get-Content -Raw -LiteralPath $slowSettingsPath | ConvertFrom-Json
         if ($slowSettings.assignments.Count -eq 1) { $savedSlowPage = -join ($slowSettings.assignments[0].media | ForEach-Object { [char]$_ }) }
     }
-    if (-not $slowChildStillRunning -or $savedSlowPage -eq $slowPage) { throw 'Slow HTML host did not remain pending beyond 20 seconds.' }
+    if (-not $slowChildStillRunning -or $savedSlowPage -ne $stablePage -or $null -eq (Get-Process -Id $stableHostId -ErrorAction SilentlyContinue)) { throw 'Slow HTML replacement did not retain the previous assignment while pending.' }
     for ($i = 0; $i -lt 200 -and $savedSlowPage -ne $slowPage; $i++) {
         Start-Sleep -Milliseconds 250
         if ([IO.File]::Exists($slowSettingsPath)) {
@@ -905,6 +949,8 @@ try {
         }
     }
     if ($savedSlowPage -ne $slowPage) { throw 'Slow HTML wallpaper did not report readiness.' }
+    for ($i = 0; $i -lt 80 -and $null -ne (Get-Process -Id $stableHostId -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+    if ($null -ne (Get-Process -Id $stableHostId -ErrorAction SilentlyContinue)) { throw 'Previous HTML host remained after replacement became ready.' }
     Write-Output 'HTML slow startup check: pendingAfter22Seconds=True; ready=True'
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop slow HTML wallpaper.' }
     for ($i = 0; $i -lt 80; $i++) {
