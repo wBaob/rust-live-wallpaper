@@ -90,9 +90,13 @@ mod preview {
         }
     }
 
-    fn refresh_stability(ready_at: &mut Option<Duration>, elapsed: Duration) {
-        if ready_at.is_some() {
-            *ready_at = Some(elapsed);
+    fn refresh_stability(
+        ready_at: &mut Option<Duration>,
+        observed_until: Duration,
+        resumed_at: Duration,
+    ) {
+        if ready_at.is_some() && !recovery::stable(*ready_at, observed_until) {
+            *ready_at = Some(resumed_at);
         }
     }
 
@@ -646,7 +650,11 @@ mod preview {
             let now = Instant::now();
             if timing::interrupted(previous_tick, now) {
                 display_retry = monitors::DisplayRetry::default();
-                refresh_stability(&mut ready_at, session_started.elapsed());
+                refresh_stability(
+                    &mut ready_at,
+                    previous_tick.saturating_duration_since(session_started),
+                    session_started.elapsed(),
+                );
                 refresh_web_timers(
                     now,
                     ready.get(),
@@ -993,12 +1001,17 @@ mod preview {
             let mut ready_at = Some(Duration::from_secs(1));
             let resumed = Duration::from_secs(31);
             assert!(recovery::stable(ready_at, resumed));
-            refresh_stability(&mut ready_at, resumed);
+            refresh_stability(&mut ready_at, Duration::from_secs(2), resumed);
             assert!(!recovery::stable(ready_at, resumed));
             assert!(recovery::stable(ready_at, resumed + recovery::STABLE_TIME));
 
+            let mut already_stable = Some(Duration::from_secs(1));
+            refresh_stability(&mut already_stable, Duration::from_secs(11), resumed);
+            assert_eq!(already_stable, Some(Duration::from_secs(1)));
+            assert!(recovery::stable(already_stable, resumed));
+
             let mut not_ready = None;
-            refresh_stability(&mut not_ready, resumed);
+            refresh_stability(&mut not_ready, Duration::from_secs(2), resumed);
             assert_eq!(not_ready, None);
         }
 
