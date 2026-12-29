@@ -876,6 +876,49 @@ try {
         if ($frame -and ($restartSequence.Length -eq 0 -or $restartSequence[$restartSequence.Length - 1] -ne $frame[0])) { $restartSequence += $frame }
     }
     if ($restartSequence -notmatch 'MGM|GMG') { throw 'HTML wallpaper did not restore after control app restart.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 112)) { throw 'Could not pause before HTML replacement.' }
+    Start-Sleep -Seconds 3
+    $beforePausedReplacement = Get-TestFrame (Get-TestPixel 200 125)
+    if (-not $beforePausedReplacement) { throw 'Previous HTML frame was not visible while paused.' }
+    for ($i = 0; $i -lt 8; $i++) {
+        Start-Sleep -Milliseconds 250
+        if ((Get-TestFrame (Get-TestPixel 200 125)) -ne $beforePausedReplacement) { throw 'Previous HTML wallpaper did not pause.' }
+    }
+    $oldPausedHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+    if ($oldPausedHosts.Count -ne 1) { throw 'Expected one paused HTML host before replacement.' }
+    $oldPausedId = [int]$oldPausedHosts[0].ProcessId
+    $oldPausedSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $oldPausedPage = if ($oldPausedSettings.assignments.Count -eq 1) { -join ($oldPausedSettings.assignments[0].media | ForEach-Object { [char]$_ }) } else { '' }
+    if (-not $oldPausedPage -or $oldPausedPage -eq $page) { throw 'Paused replacement requires a different saved HTML page.' }
+    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
+        -not [WebPreviewProbe]::ClickControl($controlWindow, 105)) { throw 'Could not request HTML replacement while paused.' }
+    $pausedReplacementPage = ''
+    for ($i = 0; $i -lt 240 -and $pausedReplacementPage -ne $page; $i++) {
+        Start-Sleep -Milliseconds 250
+        if ([IO.File]::Exists($settingsPath)) {
+            $replacementSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+            if ($replacementSettings.assignments.Count -eq 1) { $pausedReplacementPage = -join ($replacementSettings.assignments[0].media | ForEach-Object { [char]$_ }) }
+        }
+    }
+    if ($pausedReplacementPage -ne $page) { throw 'HTML replacement did not become ready while paused.' }
+    Start-Sleep -Seconds 3
+    $pausedReplacementHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+    if ($pausedReplacementHosts.Count -ne 1 -or $pausedReplacementHosts[0].ProcessId -eq $oldPausedId) { throw 'Paused HTML replacement did not replace the old host.' }
+    $replacementFrame = Get-TestFrame (Get-TestPixel 200 125)
+    if (-not $replacementFrame) { throw 'Replacement HTML frame was not visible while paused.' }
+    for ($i = 0; $i -lt 12; $i++) {
+        Start-Sleep -Milliseconds 250
+        if ((Get-TestFrame (Get-TestPixel 200 125)) -ne $replacementFrame) { throw 'New HTML wallpaper animated while the control app was paused.' }
+    }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 112)) { throw 'Could not resume after paused HTML replacement.' }
+    $pausedReplacementResumed = ''
+    for ($i = 0; $i -lt 60 -and $pausedReplacementResumed -notmatch 'MGM|GMG'; $i++) {
+        Start-Sleep -Milliseconds 250
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($pausedReplacementResumed.Length -eq 0 -or $pausedReplacementResumed[$pausedReplacementResumed.Length - 1] -ne $frame[0])) { $pausedReplacementResumed += $frame }
+    }
+    if ($pausedReplacementResumed -notmatch 'MGM|GMG') { throw 'New HTML wallpaper did not resume after paused replacement.' }
+    Write-Output ('HTML paused replacement check: paused=' + $replacementFrame + '; resumed=' + $pausedReplacementResumed)
     $stableHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     if ($stableHosts.Count -ne 1) { throw 'Expected one active HTML host before replacement.' }
     $stableHostId = [int]$stableHosts[0].ProcessId
