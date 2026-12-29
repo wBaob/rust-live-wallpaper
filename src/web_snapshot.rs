@@ -222,4 +222,38 @@ mod tests {
         assert_eq!(escaped.data.as_ref(), "AA/BB");
         assert!(matches!(escaped.data, Cow::Owned(_)));
     }
+
+    #[test]
+    fn decodes_rgb_png_without_an_alpha_channel() {
+        let image = image::RgbImage::from_raw(2, 1, vec![21, 32, 43, 54, 65, 76]).unwrap();
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let response = serde_json::json!({"data": STANDARD.encode(png.into_inner())}).to_string();
+        assert_eq!(
+            decode(&response).unwrap(),
+            (2, 1, vec![43, 32, 21, 0, 76, 65, 54, 0])
+        );
+    }
+
+    #[test]
+    fn rejects_8k_snapshot_before_decoding_pixels() {
+        let image = image::RgbaImage::from_raw(1, 1, vec![1, 2, 3, 255]).unwrap();
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let mut png = png.into_inner();
+        // Valid IHDR for 7680 x 4320 RGBA, including the chunk CRC. The tiny
+        // image data remains invalid for these dimensions and must not be read.
+        png[16..33].copy_from_slice(&[
+            0, 0, 0x1e, 0, 0, 0, 0x10, 0xe0, 8, 6, 0, 0, 0, 0xb6, 0x91, 0x14, 0x93,
+        ]);
+        let response = serde_json::json!({"data": STANDARD.encode(png)}).to_string();
+        assert_eq!(
+            decode(&response).unwrap_err(),
+            "Web snapshot dimensions are too large."
+        );
+    }
 }
