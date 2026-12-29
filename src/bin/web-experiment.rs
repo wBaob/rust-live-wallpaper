@@ -31,8 +31,8 @@ mod web_snapshot;
 #[cfg(windows)]
 mod preview {
     use crate::{
-        desktop_order, desktop_surface, fullscreen, monitors, power, recovery, session_lock, timing,
-        web_snapshot,
+        desktop_order, desktop_surface, fullscreen, monitors, power, recovery, session_lock,
+        timing, web_snapshot,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -378,7 +378,8 @@ mod preview {
         } else {
             None
         };
-        let (mut placement, mut target_monitor) = match current_placement(surface.as_ref(), monitor) {
+        let (mut placement, mut target_monitor) = match current_placement(surface.as_ref(), monitor)
+        {
             Ok(value) => value,
             Err(_) if surface.as_ref().is_some_and(surface_lost) => {
                 return Ok(SessionEnd::DesktopLost { stable: false });
@@ -658,7 +659,8 @@ mod preview {
                                     next.height,
                                     SWP_NOACTIVATE | SWP_NOZORDER,
                                 )
-                            } == 0 {
+                            } == 0
+                            {
                                 if surface.as_ref().is_some_and(surface_lost)
                                     || unsafe { IsWindow(window) } == 0
                                 {
