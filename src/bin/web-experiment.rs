@@ -67,6 +67,28 @@ mod preview {
     };
 
     const ORIGIN: &str = "https://wallpaper.invalid/";
+    const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+
+    fn refresh_web_timers(
+        now: Instant,
+        ready: bool,
+        startup_deadline: &mut Instant,
+        pause_requested_at: &mut Option<Instant>,
+        capture_requested_at: &mut Option<Instant>,
+        decode_started_at: Option<&mut Instant>,
+    ) {
+        if !ready {
+            *startup_deadline = now + STARTUP_TIMEOUT;
+        }
+        for started in [pause_requested_at, capture_requested_at] {
+            if started.is_some() {
+                *started = Some(now);
+            }
+        }
+        if let Some(started) = decode_started_at {
+            *started = now;
+        }
+    }
 
     fn encode_segment(value: &str) -> String {
         let mut result = String::new();
@@ -572,7 +594,7 @@ mod preview {
             }
             return Err(error(error_value));
         }
-        let startup_deadline = Instant::now() + Duration::from_secs(20);
+        let mut startup_deadline = Instant::now() + STARTUP_TIMEOUT;
         let session_started = Instant::now();
         let mut ready_at: Option<Duration> = None;
         let mut last_bounds = None;
@@ -628,6 +650,14 @@ mod preview {
             let now = Instant::now();
             if timing::interrupted(previous_tick, now) {
                 display_retry = monitors::DisplayRetry::default();
+                refresh_web_timers(
+                    now,
+                    ready.get(),
+                    &mut startup_deadline,
+                    &mut pause_requested_at,
+                    &mut capture_requested_at,
+                    decoding.as_mut().map(|(_, started)| started),
+                );
             }
             previous_tick = now;
             if desktop && last_display_check.elapsed() >= Duration::from_secs(2) {
@@ -922,6 +952,42 @@ mod preview {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn interrupted_web_operations_get_a_fresh_timeout() {
+            let start = Instant::now();
+            let resumed = start + Duration::from_secs(30);
+            let mut startup = start + STARTUP_TIMEOUT;
+            let mut pause = Some(start);
+            let mut capture = None;
+            let mut decode = start;
+            refresh_web_timers(
+                resumed,
+                false,
+                &mut startup,
+                &mut pause,
+                &mut capture,
+                Some(&mut decode),
+            );
+            assert_eq!(startup, resumed + STARTUP_TIMEOUT);
+            assert_eq!(pause, Some(resumed));
+            assert_eq!(capture, None);
+            assert_eq!(decode, resumed);
+
+            let later = resumed + Duration::from_secs(3);
+            refresh_web_timers(
+                later,
+                true,
+                &mut startup,
+                &mut pause,
+                &mut capture,
+                None,
+            );
+            assert_eq!(startup, resumed + STARTUP_TIMEOUT);
+            assert_eq!(pause, Some(later));
+            assert_eq!(capture, None);
+        }
+
         #[test]
         fn executable_declares_compatibility_for_layered_children() {
             use windows_sys::Win32::System::LibraryLoader::{
