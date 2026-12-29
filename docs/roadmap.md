@@ -23,7 +23,8 @@ acceptance checks have passed. Record the environment and limits of each check.
    configurations. Make dependencies and trust boundaries explicit;
    investigate isolation and permissions before accepting untrusted content.
    Measure pause latency and memory for large pages, and address the current
-   snapshot size limit and recovery after display or Explorer changes.
+   snapshot size limit and recovery across display or Explorer changes beyond the
+   two tested virtual runner configurations.
 6. **Prepare distribution.** Choose and document runtime dependencies and their
    licenses, produce a repeatable installer or archive, and verify clean install,
    upgrade, removal, startup and recovery on supported Windows versions.

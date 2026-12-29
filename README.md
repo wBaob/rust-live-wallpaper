@@ -50,8 +50,11 @@ Windows latest runners, the same host process resumed visible HTML animation aft
 Explorer restarted. Recovery across other configurations is not established. The host periodically
 checks display geometry and attempts to resize when it changes. If a change occurs
 during a pause or snapshot capture, it reloads the page to replace the old snapshot;
-in-memory page state is lost. Display changes, mixed DPI, and physical multi-monitor
-setups have not yet been validated. Optional desktop flags
+in-memory page state is lost. On isolated GitHub-hosted Windows Server 2022 and
+Windows latest runners, the host followed a change from 1024 × 768 to 800 × 600;
+restoring the original size during a manual pause retained a still frame and playback
+resumed afterward. Mixed DPI, physical multi-monitor setups, and other display
+changes remain unvalidated. Optional desktop flags
 `--pause-when-fullscreen` and `--pause-on-battery` request automatic pausing;
 `--pause-when-maximized` adds maximized windows when fullscreen monitoring is
 enabled. Fullscreen monitoring also observes the session lock. These policies
