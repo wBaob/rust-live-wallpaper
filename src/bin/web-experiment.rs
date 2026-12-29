@@ -73,6 +73,8 @@ mod preview {
     const ORIGIN: &str = "https://wallpaper.invalid/";
     const STARTUP_TIMEOUT: Duration = startup_timeout::WEB_HOST;
     type CaptureResult = Rc<RefCell<Option<(u64, Result<String, String>)>>>;
+    #[cfg(feature = "ci-test-hooks")]
+    type DelayedCapture = Rc<RefCell<Option<(Instant, u64, Result<String, String>)>>>;
     type DecodeTask = (
         std::sync::mpsc::Receiver<Result<web_snapshot::Pixels, String>>,
         Instant,
@@ -651,6 +653,10 @@ mod preview {
         let mut controller_hidden = false;
         let capture_in_flight = Rc::new(Cell::new(false));
         let capture_result: CaptureResult = Rc::new(RefCell::new(None));
+        #[cfg(feature = "ci-test-hooks")]
+        let delayed_capture: DelayedCapture = Rc::new(RefCell::new(None));
+        #[cfg(feature = "ci-test-hooks")]
+        let mut delay_injected = false;
         let mut capture_requested_at: Option<Instant> = None;
         let mut capture_timed_out = false;
         let mut decoding: Option<DecodeTask> = None;
@@ -680,6 +686,19 @@ mod preview {
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }
+            }
+            #[cfg(feature = "ci-test-hooks")]
+            if delayed_capture
+                .borrow()
+                .as_ref()
+                .is_some_and(|(when, _, _)| Instant::now() >= *when)
+            {
+                let (_, epoch, result) = delayed_capture
+                    .borrow_mut()
+                    .take()
+                    .expect("delayed capture exists");
+                *capture_result.borrow_mut() = Some((epoch, result));
+                capture_in_flight.set(false);
             }
             if ready.get() && ready_at.is_none() {
                 ready_at = Some(session_started.elapsed());
@@ -1024,6 +1043,20 @@ mod preview {
                             == Some(std::ffi::OsStr::new("github-hosted"))
                         && env::var_os("WALLPAPER_TEST_BAD_SNAPSHOT").as_deref()
                             == Some(std::ffi::OsStr::new("timeout"));
+                    #[cfg(feature = "ci-test-hooks")]
+                    let delay_result = !delay_injected
+                        && env::var_os("GITHUB_ACTIONS").as_deref()
+                            == Some(std::ffi::OsStr::new("true"))
+                        && env::var_os("RUNNER_ENVIRONMENT").as_deref()
+                            == Some(std::ffi::OsStr::new("github-hosted"))
+                        && env::var_os("WALLPAPER_TEST_BAD_SNAPSHOT").as_deref()
+                            == Some(std::ffi::OsStr::new("late"));
+                    #[cfg(feature = "ci-test-hooks")]
+                    let delayed = Rc::clone(&delayed_capture);
+                    #[cfg(feature = "ci-test-hooks")]
+                    {
+                        delay_injected |= delay_result;
+                    }
                     capture_in_flight.set(true);
                     capture_requested_at = Some(Instant::now());
                     if let Err(reason) = host.webview().call_dev_tools_protocol_method(
@@ -1032,6 +1065,15 @@ mod preview {
                         move |outcome| {
                             #[cfg(feature = "ci-test-hooks")]
                             if suppress_result {
+                                return;
+                            }
+                            #[cfg(feature = "ci-test-hooks")]
+                            if delay_result {
+                                *delayed.borrow_mut() = Some((
+                                    Instant::now() + Duration::from_secs(15),
+                                    epoch,
+                                    outcome.map_err(error),
+                                ));
                                 return;
                             }
                             *result.borrow_mut() = Some((epoch, outcome.map_err(error)));

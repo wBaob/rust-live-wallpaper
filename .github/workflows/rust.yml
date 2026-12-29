@@ -123,6 +123,7 @@ jobs:
         run: |
           ./scripts/check-ci-web-failure.ps1 -Fault corrupt
           ./scripts/check-ci-web-failure.ps1 -Fault timeout
+          ./scripts/check-ci-web-failure.ps1 -Fault late
       - name: Check local HTML preview on isolated runner
         if: ${{ runner.environment == 'github-hosted' }}
         timeout-minutes: 15

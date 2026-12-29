@@ -1,4 +1,4 @@
-param([ValidateSet('corrupt', 'timeout')][string]$Fault = 'corrupt')
+param([ValidateSet('corrupt', 'timeout', 'late')][string]$Fault = 'corrupt')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'This test may run only on an isolated GitHub-hosted runner.'
@@ -61,7 +61,7 @@ $start = [System.Diagnostics.ProcessStartInfo]::new()
 $start.FileName = Join-Path $work 'wallpaper-control.exe'
 $start.UseShellExecute = $false
 $start.Environment['LOCALAPPDATA'] = Join-Path $work 'data'
-$start.Environment['WALLPAPER_TEST_BAD_SNAPSHOT'] = if ($Fault -eq 'timeout') { 'timeout' } else { '1' }
+$start.Environment['WALLPAPER_TEST_BAD_SNAPSHOT'] = if ($Fault -eq 'timeout' -or $Fault -eq 'late') { $Fault } else { '1' }
 $control = [System.Diagnostics.Process]::Start($start)
 $window = [IntPtr]::Zero
 $terminal = [IntPtr]::Zero
@@ -89,11 +89,15 @@ try {
         $status = [WebFailureProbe]::Text($window,130)
     }
     if ($status -notmatch 'Could not pause web wallpaper.*playback continues') { throw "Pause failure was not reported: $status" }
-    if ($Fault -eq 'timeout' -and $status -notmatch 'timed out') { throw "Expected a capture timeout: $status" }
+    if ($Fault -ne 'corrupt' -and $status -notmatch 'timed out') { throw "Expected a capture timeout: $status" }
     $after = Wait-Animation
     if ($after -notmatch 'MGM|GMG') { throw "HTML wallpaper did not continue animating after the failed pause; frames=$after; status=$([WebFailureProbe]::Text($window,130))" }
     $remaining = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     if ($remaining.Count -ne 1 -or $remaining[0].ProcessId -ne $hostId) { throw 'HTML host was replaced or stopped after the failed pause.' }
+    if ($Fault -eq 'late') {
+        Start-Sleep -Seconds 20
+        if ((Wait-Animation) -notmatch 'MGM|GMG') { throw 'A late capture unexpectedly paused the wallpaper.' }
+    }
     if (-not [WebFailureProbe]::Click($window,112)) { throw 'Could not resume after failed pause.' }
     if ((Wait-Animation) -notmatch 'MGM|GMG') { throw 'HTML wallpaper did not animate after resume.' }
     if ($Fault -eq 'timeout') {
@@ -105,6 +109,18 @@ try {
         }
         if ($status -notmatch 'timed out') { throw "Pending capture was not reported on the second pause: $status" }
         if ((Wait-Animation) -notmatch 'MGM|GMG') { throw 'Playback did not continue while the previous capture remained pending.' }
+    }
+    if ($Fault -eq 'late') {
+        if (-not [WebFailureProbe]::Click($window,112)) { throw 'Could not retry pause after the late capture.' }
+        Start-Sleep -Seconds 3
+        $fixed = Get-Frame
+        if (-not $fixed) { throw 'No frame was visible after retrying pause.' }
+        for ($i=0; $i -lt 8; $i++) {
+            Start-Sleep -Milliseconds 250
+            if ((Get-Frame) -ne $fixed) { throw 'Wallpaper did not pause after the late capture was discarded.' }
+        }
+        if (-not [WebFailureProbe]::Click($window,112)) { throw 'Could not resume after retrying pause.' }
+        if ((Wait-Animation) -notmatch 'MGM|GMG') { throw 'Wallpaper did not resume after the successful retry.' }
     }
     Write-Output "Injected snapshot $Fault failure: warning shown, original host retained, animation continued, resume accepted."
 } finally {
