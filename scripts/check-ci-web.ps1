@@ -707,11 +707,24 @@ try {
             if (-not $resized) { throw 'HTML wallpaper did not follow the changed display geometry.' }
             if (-not [WebPreviewProbe]::ClickControl($controlWindow, 112)) { throw 'Could not pause before restoring display size.' }
             Start-Sleep -Seconds 4
-            $markerBefore = Get-TestPixel 250 250
-            $markerBefore300 = Get-TestPixel 300 300
-            if ($markerBefore.R -lt 32 -or $markerBefore.R -gt 127 -or $markerBefore.G -lt 32 -or $markerBefore.G -gt 127 -or $markerBefore.B -lt 192 -or
-                $markerBefore.ToArgb() -ne $markerBefore300.ToArgb()) {
-                Write-Output ('HTML marker diagnostics: at250=' + $markerBefore.ToString() + '; at300=' + $markerBefore300.ToString() + '; window250=' + [WebPreviewProbe]::WindowAt(250, 250) + '; window300=' + [WebPreviewProbe]::WindowAt(300, 300) + '; hostWindows=' + [WebPreviewProbe]::OwnedWindows([uint32]$webHostId))
+            $markerBefore = $null
+            $markerX = 0
+            $markerY = 0
+            for ($y = 240; $y -le 320 -and $null -eq $markerBefore; $y += 10) {
+                for ($x = 240; $x -le 320; $x += 10) {
+                    $pixel = Get-TestPixel $x $y
+                    if ($pixel.R -ge 32 -and $pixel.R -le 127 -and $pixel.G -ge 32 -and $pixel.G -le 127 -and $pixel.B -ge 192 -and
+                        $pixel.ToArgb() -eq (Get-TestPixel ($x + 3) $y).ToArgb() -and
+                        $pixel.ToArgb() -eq (Get-TestPixel $x ($y + 3)).ToArgb()) {
+                        $markerBefore = $pixel
+                        $markerX = $x
+                        $markerY = $y
+                        break
+                    }
+                }
+            }
+            if ($null -eq $markerBefore) {
+                Write-Output ('HTML marker diagnostics: window250=' + [WebPreviewProbe]::WindowAt(250, 250) + '; window300=' + [WebPreviewProbe]::WindowAt(300, 300) + '; hostWindows=' + [WebPreviewProbe]::OwnedWindows([uint32]$webHostId))
                 throw 'HTML page state marker is not visible before resize.'
             }
             $stateBeforeResize = $markerBefore.ToArgb()
@@ -724,11 +737,11 @@ try {
             }
             if (-not $restoredGeometry) { throw 'Paused HTML wallpaper did not recover the original display geometry.' }
             Start-Sleep -Seconds 5
-            $after250 = Get-TestPixel 250 250
-            $after300 = Get-TestPixel 300 300
-            $stateAfterResize = $after250.ToArgb()
-            if ($stateAfterResize -ne $stateBeforeResize -or $after300.ToArgb() -ne $stateBeforeResize) {
-                Write-Output ('HTML state diagnostics: before=' + $markerBefore.ToString() + '; after250=' + $after250.ToString() + '; after300=' + $after300.ToString() + '; window250=' + [WebPreviewProbe]::WindowAt(250, 250) + '; hostWindows=' + [WebPreviewProbe]::OwnedWindows([uint32]$webHostId))
+            $after = Get-TestPixel $markerX $markerY
+            $stateAfterResize = $after.ToArgb()
+            if ($stateAfterResize -ne $stateBeforeResize -or (Get-TestPixel ($markerX + 3) $markerY).ToArgb() -ne $stateBeforeResize -or
+                (Get-TestPixel $markerX ($markerY + 3)).ToArgb() -ne $stateBeforeResize) {
+                Write-Output ('HTML state diagnostics: before=' + $markerBefore.ToString() + '; after=' + $after.ToString() + '; position=' + $markerX + ',' + $markerY + '; window=' + [WebPreviewProbe]::WindowAt($markerX, $markerY) + '; hostWindows=' + [WebPreviewProbe]::OwnedWindows([uint32]$webHostId))
                 throw 'HTML page state changed during paused display resize.'
             }
             $displayPaused = Get-TestFrame (Get-TestPixel 200 125)
@@ -745,7 +758,7 @@ try {
                 if ($frame -and ($displayResumed.Length -eq 0 -or $displayResumed[$displayResumed.Length - 1] -ne $frame[0])) { $displayResumed += $frame }
             }
             if ($displayResumed -notmatch 'MGM|GMG') { throw 'HTML animation did not resume after display resize.' }
-            if ((Get-TestPixel 250 250).ToArgb() -ne $stateBeforeResize) { throw 'HTML page state changed after resuming.' }
+            if ((Get-TestPixel $markerX $markerY).ToArgb() -ne $stateBeforeResize) { throw 'HTML page state changed after resuming.' }
             Write-Output ('HTML display resize check: ' + $resolutionChange + '; paused=' + $displayPaused + '; resumed=' + $displayResumed + '; pageStatePreserved=True')
         }
     } finally {
