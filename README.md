@@ -51,10 +51,10 @@ Explorer restarted. Recovery across other configurations is not established. The
 checks display geometry and attempts to resize when it changes. During a pause,
 it attempts to scale the captured frame without reloading the page. On isolated
 GitHub-hosted Windows Server 2022 and Windows latest runners, a synthetic page
-retained its in-memory color marker and resumed animation after a change from
-1024 × 768 to 800 × 600 and back during a manual pause. This does not establish
-behavior for other pages, mixed DPI, physical multi-monitor setups, or other
-display changes. Optional desktop flags
+retained its in-memory color marker and resumed animation after resizing from
+1024 × 768 to 800 × 600 while running and returning to 1024 × 768 while manually
+paused. This does not establish behavior for other pages, mixed DPI, physical
+multi-monitor setups, or other display changes. Optional desktop flags
 `--pause-when-fullscreen` and `--pause-on-battery` request automatic pausing;
 `--pause-when-maximized` adds maximized windows when fullscreen monitoring is
 enabled. Fullscreen monitoring also observes the session lock. These policies
