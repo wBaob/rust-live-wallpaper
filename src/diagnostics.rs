@@ -9,16 +9,21 @@ use std::{
 const MAX_BYTES: usize = 8192;
 const MAX_CHARS: usize = 220;
 
-pub struct Capture(Receiver<String>);
+const WARNING_PREFIX: &[u8] = b"WALLPAPER_WARNING: ";
+
+pub struct Capture(Receiver<String>, Receiver<String>);
 
 impl Capture {
     pub fn start(mut input: impl Read + Send + 'static) -> io::Result<Self> {
         let (sender, receiver) = mpsc::channel();
+        let (warning_sender, warning_receiver) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("wallpaper-errors".into())
             .spawn(move || {
                 let mut tail = VecDeque::with_capacity(MAX_BYTES);
                 let mut buffer = [0u8; 4096];
+                let mut line = Vec::new();
+                let mut line_truncated = false;
                 loop {
                     match input.read(&mut buffer) {
                         Ok(0) => break,
@@ -28,6 +33,22 @@ impl Capture {
                                     tail.pop_front();
                                 }
                                 tail.push_back(byte);
+                                if byte == b'\n' {
+                                    if !line_truncated {
+                                        if let Some(message) = line.strip_prefix(WARNING_PREFIX) {
+                                            let message = last_message(message);
+                                            if !message.is_empty() {
+                                                let _ = warning_sender.try_send(message);
+                                            }
+                                        }
+                                    }
+                                    line.clear();
+                                    line_truncated = false;
+                                } else if line.len() < MAX_BYTES {
+                                    line.push(byte);
+                                } else {
+                                    line_truncated = true;
+                                }
                             }
                         }
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -37,11 +58,15 @@ impl Capture {
                 let bytes: Vec<u8> = tail.into_iter().collect();
                 let _ = sender.send(last_message(&bytes));
             })?;
-        Ok(Self(receiver))
+        Ok(Self(receiver, warning_receiver))
     }
 
     pub fn try_finish(&self) -> Result<String, TryRecvError> {
         self.0.try_recv()
+    }
+
+    pub fn try_warning(&self) -> Result<String, TryRecvError> {
+        self.1.try_recv()
     }
 }
 
@@ -121,5 +146,36 @@ mod tests {
             "last error"
         );
         assert_eq!(last_message(&vec![b'a'; 1000]).chars().count(), MAX_CHARS);
+    }
+
+    #[test]
+    fn reports_bounded_warning_before_stream_closes() {
+        use std::sync::mpsc;
+        struct Stream(mpsc::Receiver<Vec<u8>>);
+        impl Read for Stream {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                match self.0.recv() {
+                    Ok(bytes) => {
+                        buffer[..bytes.len()].copy_from_slice(&bytes);
+                        Ok(bytes.len())
+                    }
+                    Err(_) => Ok(0),
+                }
+            }
+        }
+        let (writer, reader) = mpsc::channel();
+        let capture = Capture::start(Stream(reader)).unwrap();
+        writer.send(b"WALLPAPER_WARN".to_vec()).unwrap();
+        writer.send(b"ING: pause failed\x1b\n".to_vec()).unwrap();
+        assert_eq!(
+            capture.1.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "pause failed"
+        );
+        assert!(matches!(capture.try_finish(), Err(TryRecvError::Empty)));
+        drop(writer);
+        assert_eq!(
+            capture.0.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "WALLPAPER_WARNING: pause failed"
+        );
     }
 }

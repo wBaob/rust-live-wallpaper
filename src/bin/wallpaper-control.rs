@@ -3211,6 +3211,19 @@ mod ui {
                                 true
                             }
                         });
+                        let mut warning = None;
+                        if failure.is_none() {
+                            state.players.retain_mut(|target, player| {
+                                if warning.is_none() {
+                                    warning = player.errors.as_ref().and_then(|capture| {
+                                        capture.try_warning().ok().map(|message| {
+                                            format!("Player for {target:?}: {message}")
+                                        })
+                                    });
+                                }
+                                true
+                            });
+                        }
                         let preview_message =
                             state.preview.as_mut().and_then(poll_exit).map(|error| {
                                 let clean = state
@@ -3230,6 +3243,9 @@ mod ui {
                         if let Some(error) = failure {
                             state.playback_status.warn(error.clone());
                             set_text(state.status, &error);
+                        } else if let Some(message) = warning {
+                            state.playback_status.warn(message.clone());
+                            set_text(state.status, &message);
                         } else if let Some(message) = resumed_rotation {
                             if message.starts_with("Auto-change was not restored:") {
                                 state.playback_status.warn(message.clone());

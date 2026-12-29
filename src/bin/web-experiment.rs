@@ -72,6 +72,25 @@ mod preview {
 
     const ORIGIN: &str = "https://wallpaper.invalid/";
     const STARTUP_TIMEOUT: Duration = startup_timeout::WEB_HOST;
+    type CaptureResult = Rc<RefCell<Option<(u64, Result<String, String>)>>>;
+    type DecodeTask = (
+        std::sync::mpsc::Receiver<Result<web_snapshot::Pixels, String>>,
+        Instant,
+        u64,
+    );
+
+    fn snapshot_failure(
+        reason: String,
+        announced: bool,
+        failed_for_current_pause: &mut bool,
+    ) -> Result<(), String> {
+        if !announced {
+            return Err(format!("Could not pause web wallpaper: {reason}"));
+        }
+        *failed_for_current_pause = true;
+        eprintln!("WALLPAPER_WARNING: Could not pause web wallpaper; playback continues: {reason}");
+        Ok(())
+    }
 
     fn defer_desktop_visibility(desktop: bool, notify_ready: bool, announced: bool) -> bool {
         desktop && notify_ready && !announced
@@ -631,13 +650,9 @@ mod preview {
         let mut pause_requested_at: Option<Instant> = None;
         let mut controller_hidden = false;
         let capture_in_flight = Rc::new(Cell::new(false));
-        let capture_result: Rc<RefCell<Option<Result<String, String>>>> =
-            Rc::new(RefCell::new(None));
+        let capture_result: CaptureResult = Rc::new(RefCell::new(None));
         let mut capture_requested_at: Option<Instant> = None;
-        let mut decoding: Option<(
-            std::sync::mpsc::Receiver<Result<web_snapshot::Pixels, String>>,
-            Instant,
-        )> = None;
+        let mut decoding: Option<DecodeTask> = None;
         let mut snapshot: Option<web_snapshot::Snapshot> = None;
         let mut last_display_check = Instant::now();
         let mut previous_tick = Instant::now();
@@ -647,6 +662,9 @@ mod preview {
         let mut foreground_reason = if pause_fullscreen { None } else { Some(false) };
         let mut battery_reason = if pause_battery { None } else { Some(false) };
         let mut desired_pause = false;
+        let mut snapshot_failed = false;
+        let mut pause_epoch = 0u64;
+        let mut previous_pause = false;
         loop {
             if control.load(Ordering::Acquire) == 2 {
                 break;
@@ -679,7 +697,7 @@ mod preview {
                     &mut startup_deadline,
                     &mut pause_requested_at,
                     &mut capture_requested_at,
-                    decoding.as_mut().map(|(_, started)| started),
+                    decoding.as_mut().map(|(_, started, _)| started),
                 );
             }
             previous_tick = now;
@@ -848,102 +866,146 @@ mod preview {
                     desired_pause = target;
                 }
                 let paused = desired_pause;
-                if let Some(result) = capture_result.borrow_mut().take() {
-                    if paused {
-                        let image = result?;
-                        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-                        thread::Builder::new()
-                            .name("web-snapshot-decode".into())
-                            .spawn(move || {
-                                let _ = sender.send(web_snapshot::decode(&image));
-                            })
-                            .map_err(error)?;
-                        decoding = Some((receiver, Instant::now()));
+                if paused != previous_pause {
+                    pause_epoch = pause_epoch.wrapping_add(1);
+                    previous_pause = paused;
+                }
+                if !paused {
+                    snapshot_failed = false;
+                }
+                if let Some((epoch, result)) = capture_result.borrow_mut().take() {
+                    if paused && epoch == pause_epoch {
+                        match result {
+                            Ok(image) => {
+                                let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+                                match thread::Builder::new()
+                                    .name("web-snapshot-decode".into())
+                                    .spawn(move || {
+                                        let _ = sender.send(web_snapshot::decode(&image));
+                                    }) {
+                                    Ok(_) => decoding = Some((receiver, Instant::now(), epoch)),
+                                    Err(reason) => snapshot_failure(
+                                        error(reason),
+                                        *announced,
+                                        &mut snapshot_failed,
+                                    )?,
+                                }
+                            }
+                            Err(reason) => {
+                                snapshot_failure(reason, *announced, &mut snapshot_failed)?
+                            }
+                        }
                     }
                 }
-                let decoded = if let Some((receiver, started)) = decoding.as_ref() {
+                let decoded = if let Some((receiver, started, epoch)) = decoding.as_ref() {
                     match receiver.try_recv() {
-                        Ok(result) => Some(result),
+                        Ok(result) => Some((*epoch, result)),
                         Err(std::sync::mpsc::TryRecvError::Empty)
                             if started.elapsed() < Duration::from_secs(10) =>
                         {
                             None
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => {
-                            return Err("Web snapshot decoding timed out.".into())
+                            Some((*epoch, Err("Web snapshot decoding timed out.".into())))
                         }
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            return Err("Web snapshot decoding stopped unexpectedly.".into())
-                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => Some((
+                            *epoch,
+                            Err("Web snapshot decoding stopped unexpectedly.".into()),
+                        )),
                     }
                 } else {
                     None
                 };
-                if let Some(result) = decoded {
+                if let Some((epoch, result)) = decoded {
                     decoding = None;
-                    if paused {
-                        let image = result?;
-                        let position = if let Some(surface) =
-                            surface.as_ref().filter(|surface| !surface.legacy)
-                        {
-                            web_snapshot::Placement {
-                                parent: surface.parent,
-                                insert_after: surface.icons,
-                                x: placement.x,
-                                y: placement.y,
-                                width: placement.width,
-                                height: placement.height,
-                                layered: true,
-                            }
-                        } else {
-                            web_snapshot::Placement {
-                                parent: window,
-                                insert_after: ptr::null_mut(),
-                                x: 0,
-                                y: 0,
-                                width: bounds.right,
-                                height: bounds.bottom,
-                                layered: false,
+                    if paused && epoch == pause_epoch {
+                        let image = match result {
+                            Ok(image) => Some(image),
+                            Err(reason) => {
+                                snapshot_failure(reason, *announced, &mut snapshot_failed)?;
+                                None
                             }
                         };
-                        let frame = web_snapshot::Snapshot::create(position, image)?;
-                        if let Some(surface) = surface.as_ref().filter(|surface| !surface.legacy) {
-                            let (host, icons) = (frame.window(), surface.icons);
-                            let ordered = desktop_order::is_above(host, icons, |item| {
-                                let previous = unsafe { GetWindow(item, GW_HWNDPREV) };
-                                (!previous.is_null()).then_some(previous)
-                            });
-                            if unsafe { GetParent(frame.window()) } != surface.parent || !ordered {
-                                return Err(
-                                    "Web snapshot is not below the desktop icon view.".into()
-                                );
+                        if let Some(image) = image {
+                            let position = if let Some(surface) =
+                                surface.as_ref().filter(|surface| !surface.legacy)
+                            {
+                                web_snapshot::Placement {
+                                    parent: surface.parent,
+                                    insert_after: surface.icons,
+                                    x: placement.x,
+                                    y: placement.y,
+                                    width: placement.width,
+                                    height: placement.height,
+                                    layered: true,
+                                }
+                            } else {
+                                web_snapshot::Placement {
+                                    parent: window,
+                                    insert_after: ptr::null_mut(),
+                                    x: 0,
+                                    y: 0,
+                                    width: bounds.right,
+                                    height: bounds.bottom,
+                                    layered: false,
+                                }
+                            };
+                            let frame = web_snapshot::Snapshot::create(position, image);
+                            match frame {
+                                Ok(frame) => {
+                                    if let Some(surface) =
+                                        surface.as_ref().filter(|surface| !surface.legacy)
+                                    {
+                                        let (host, icons) = (frame.window(), surface.icons);
+                                        let ordered =
+                                            desktop_order::is_above(host, icons, |item| {
+                                                let previous =
+                                                    unsafe { GetWindow(item, GW_HWNDPREV) };
+                                                (!previous.is_null()).then_some(previous)
+                                            });
+                                        if unsafe { GetParent(frame.window()) } != surface.parent
+                                            || !ordered
+                                        {
+                                            return Err(
+                                                "Web snapshot is not below the desktop icon view."
+                                                    .into(),
+                                            );
+                                        }
+                                    }
+                                    snapshot = Some(frame);
+                                }
+                                Err(reason) => {
+                                    snapshot_failure(reason, *announced, &mut snapshot_failed)?
+                                }
                             }
                         }
-                        snapshot = Some(frame);
                     }
                 }
                 if ready.get()
                     && paused
                     && !applied_pause.get()
                     && snapshot.is_none()
+                    && !snapshot_failed
                     && !capture_in_flight.get()
                     && !pause_in_flight.get()
                     && decoding.is_none()
                 {
                     let result = Rc::clone(&capture_result);
                     let pending = Rc::clone(&capture_in_flight);
+                    let epoch = pause_epoch;
                     capture_in_flight.set(true);
                     capture_requested_at = Some(Instant::now());
-                    host.webview()
-                        .call_dev_tools_protocol_method(
-                            "Page.captureScreenshot",
-                            r#"{"format":"png","fromSurface":true}"#,
-                            move |outcome| {
-                                *result.borrow_mut() = Some(outcome.map_err(error));
-                                pending.set(false);
-                            },
-                        )
-                        .map_err(error)?;
+                    if let Err(reason) = host.webview().call_dev_tools_protocol_method(
+                        "Page.captureScreenshot",
+                        r#"{"format":"png","fromSurface":true}"#,
+                        move |outcome| {
+                            *result.borrow_mut() = Some((epoch, outcome.map_err(error)));
+                            pending.set(false);
+                        },
+                    ) {
+                        capture_in_flight.set(false);
+                        snapshot_failure(error(reason), *announced, &mut snapshot_failed)?;
+                    }
                 }
                 if ready.get()
                     && !pause_in_flight.get()
@@ -1021,6 +1083,24 @@ mod preview {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn snapshot_failure_keeps_started_playback_and_blocks_repeat_attempts() {
+            let mut failed = false;
+            snapshot_failure("snapshot too large".into(), true, &mut failed).unwrap();
+            assert!(failed);
+        }
+
+        #[test]
+        fn snapshot_failure_before_readiness_remains_a_startup_failure() {
+            let mut failed = false;
+            let result = snapshot_failure("capture failed".into(), false, &mut failed);
+            assert_eq!(
+                result.unwrap_err(),
+                "Could not pause web wallpaper: capture failed"
+            );
+            assert!(!failed);
+        }
 
         #[test]
         fn only_new_controlled_desktop_sessions_wait_to_be_shown() {
