@@ -1,6 +1,7 @@
 //! An in-memory snapshot of the WebView, used only while playback is paused.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use std::{io::Cursor, ptr};
+use serde::Deserialize;
+use std::{borrow::Cow, io::Cursor, ptr};
 use windows_sys::Win32::{
     Foundation::HWND,
     Graphics::Gdi::{CreateDIBSection, DeleteObject, BITMAPINFO, BI_RGB, DIB_RGB_COLORS, HBITMAP},
@@ -16,16 +17,20 @@ const MAX_PIXELS: u64 = 32_000_000;
 
 pub type Pixels = (u32, u32, Vec<u8>);
 
+#[derive(Deserialize)]
+struct CaptureResponse<'a> {
+    #[serde(borrow)]
+    data: Cow<'a, str>,
+}
+
 pub fn decode(json: &str) -> Result<Pixels, String> {
     if json.len() > MAX_CAPTURE_BYTES {
         return Err("Web snapshot is too large.".into());
     }
-    let response: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let data = response
-        .get("data")
-        .and_then(|value| value.as_str())
-        .ok_or("Web snapshot is missing image data.")?;
-    let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
+    let response: CaptureResponse<'_> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let bytes = STANDARD
+        .decode(response.data.as_bytes())
+        .map_err(|e| e.to_string())?;
     let dimensions = image::ImageReader::with_format(Cursor::new(&bytes), image::ImageFormat::Png)
         .into_dimensions()
         .map_err(|e| e.to_string())?;
@@ -36,9 +41,9 @@ pub fn decode(json: &str) -> Result<Pixels, String> {
         return Err("Web snapshot dimensions are too large.".into());
     }
     let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?
-        .to_rgba8();
-    let mut pixels = image.into_raw();
+        .map_err(|e| e.to_string())?;
+    drop(bytes);
+    let mut pixels = image.into_rgba8().into_raw();
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         pixel[3] = 0;
@@ -196,9 +201,25 @@ mod tests {
         image::DynamicImage::ImageRgba8(image)
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
-        let response = serde_json::json!({"data": STANDARD.encode(png.into_inner())}).to_string();
+        let encoded = STANDARD.encode(png.into_inner());
+        let response = serde_json::json!({"data": encoded}).to_string();
         assert_eq!(decode(&response).unwrap(), (1, 1, vec![56, 34, 12, 0]));
+        let escaped = format!(
+            r#"{{"data":"\u{:04x}{}"}}"#,
+            encoded.as_bytes()[0],
+            &encoded[1..]
+        );
+        assert_eq!(decode(&escaped).unwrap(), (1, 1, vec![56, 34, 12, 0]));
         assert!(decode("{}").is_err());
         assert!(decode(r#"{"data":"not base64!"}"#).is_err());
+    }
+
+    #[test]
+    fn capture_data_is_borrowed_without_copy_and_accepts_json_escapes() {
+        let plain: CaptureResponse<'_> = serde_json::from_str(r#"{"data":"AA/BB"}"#).unwrap();
+        assert!(matches!(plain.data, Cow::Borrowed("AA/BB")));
+        let escaped: CaptureResponse<'_> = serde_json::from_str(r#"{"data":"AA\/BB"}"#).unwrap();
+        assert_eq!(escaped.data.as_ref(), "AA/BB");
+        assert!(matches!(escaped.data, Cow::Owned(_)));
     }
 }

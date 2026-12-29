@@ -104,6 +104,7 @@ jobs:
         with:
           components: clippy, rust-docs
       - run: cargo clippy --locked --features web-experiment --bin web-experiment -- -D warnings
+      - run: cargo clippy --locked --features web-experiment --example snapshot-memory -- -D warnings
       - name: Build and unpack experimental archive
         shell: pwsh
         run: |
