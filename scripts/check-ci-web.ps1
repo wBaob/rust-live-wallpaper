@@ -98,11 +98,12 @@ public static class WebPreviewProbe {
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
     [DllImport("user32.dll")] static extern uint GetGuiResources(IntPtr process, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr SendText(IntPtr hwnd, uint message, IntPtr wparam, string text);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")]
     static extern IntPtr ReadTextTimeout(IntPtr hwnd, uint message, IntPtr wparam, System.Text.StringBuilder text, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")]
+    static extern IntPtr WriteTextTimeout(IntPtr hwnd, uint message, IntPtr wparam, string text, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
@@ -150,7 +151,8 @@ public static class WebPreviewProbe {
         return pid == expectedPid ? hwnd : IntPtr.Zero;
     }
     public static bool SetControlText(IntPtr hwnd, int id, string text) {
-        var item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && SendText(item, 0x000c, IntPtr.Zero, text) != IntPtr.Zero;
+        var item = GetDlgItem(hwnd, id); IntPtr result;
+        return item != IntPtr.Zero && WriteTextTimeout(item, 0x000c, IntPtr.Zero, text, 2, 5000, out result) != IntPtr.Zero && result != IntPtr.Zero;
     }
     public static bool ClickControl(IntPtr hwnd, int id) {
         var item = GetDlgItem(hwnd, id); if (item == IntPtr.Zero) return false;
