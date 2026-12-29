@@ -9,7 +9,7 @@ Copy-Item -LiteralPath (Join-Path $package 'wallpaper-control.exe') -Destination
 Copy-Item -LiteralPath (Join-Path $package 'WebView2Loader.dll') -Destination $work
 Copy-Item -LiteralPath (Resolve-Path './target/release/web-experiment.exe').Path -Destination $work
 $page = Join-Path $work 'scene.html'
-[IO.File]::WriteAllText($page, '<!doctype html><style>html,body{margin:0;background:rgb(240,16,192)}body.green{background:rgb(16,224,80)}</style><script>setInterval(()=>document.body.classList.toggle("green"),500)</script><body></body>')
+[IO.File]::WriteAllText($page, '<!doctype html><style>html,body{margin:0;width:100%;height:100%;background:rgb(240,16,192)}body.green{background:rgb(16,224,80)}</style><script>setInterval(()=>document.body.classList.toggle("green"),500)</script><body></body>')
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
 using System;
@@ -76,7 +76,8 @@ try {
     [WebFailureProbe]::Hide($window)
     $terminal = [WebFailureProbe]::HideTerminal(200,125)
     if (-not [WebFailureProbe]::Click($window,105)) { throw 'Could not start HTML wallpaper.' }
-    if ((Wait-Animation) -notmatch 'MGM|GMG') { throw 'HTML wallpaper did not animate before fault injection.' }
+    $before = Wait-Animation
+    if ($before -notmatch 'MGM|GMG') { throw "HTML wallpaper did not animate before fault injection; frames=$before; status=$([WebFailureProbe]::Text($window,130))" }
     $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     if ($hosts.Count -ne 1) { throw 'Expected one running HTML host.' }
     $hostId = $hosts[0].ProcessId
@@ -87,7 +88,8 @@ try {
         $status = [WebFailureProbe]::Text($window,130)
     }
     if ($status -notmatch 'Could not pause web wallpaper.*playback continues') { throw "Pause failure was not reported: $status" }
-    if ((Wait-Animation) -notmatch 'MGM|GMG') { throw 'HTML wallpaper did not continue animating after the failed pause.' }
+    $after = Wait-Animation
+    if ($after -notmatch 'MGM|GMG') { throw "HTML wallpaper did not continue animating after the failed pause; frames=$after; status=$([WebFailureProbe]::Text($window,130))" }
     $remaining = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     if ($remaining.Count -ne 1 -or $remaining[0].ProcessId -ne $hostId) { throw 'HTML host was replaced or stopped after the failed pause.' }
     if (-not [WebFailureProbe]::Click($window,112)) { throw 'Could not resume after failed pause.' }
