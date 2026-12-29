@@ -312,6 +312,43 @@ mod preview {
         unsafe { IsWindow(surface.parent) == 0 || IsWindow(surface.icons) == 0 }
     }
 
+    fn current_placement(
+        surface: Option<&desktop_surface::Surface>,
+        monitor: &Option<String>,
+    ) -> Result<(monitors::Bounds, Option<fullscreen::Rectangle>), String> {
+        let mut desktop_bounds = RECT::default();
+        if let Some(surface) = surface {
+            if unsafe { GetClientRect(surface.parent, &mut desktop_bounds) } == 0
+                || desktop_bounds.right <= 0
+                || desktop_bounds.bottom <= 0
+            {
+                return Err("Desktop dimensions are unavailable.".into());
+            }
+        }
+        let mut target_monitor = None;
+        let placement = if let (Some(surface), Some(name)) = (surface, monitor) {
+            let display = monitors::enumerate()
+                .map_err(error)?
+                .into_iter()
+                .find(|item| item.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| format!("Monitor not found: {name}"))?;
+            target_monitor = Some(fullscreen::Rectangle::from(display.rect));
+            let bounds = monitors::relative_to(surface.parent, display.rect).map_err(error)?;
+            if !monitors::inside_parent(bounds, desktop_bounds) {
+                return Err("Selected monitor is outside the desktop host bounds.".into());
+            }
+            bounds
+        } else {
+            monitors::Bounds {
+                x: 0,
+                y: 0,
+                width: desktop_bounds.right,
+                height: desktop_bounds.bottom,
+            }
+        };
+        Ok((placement, target_monitor))
+    }
+
     fn session(
         options: &Options,
         control: &AtomicU8,
@@ -336,38 +373,12 @@ mod preview {
         } else {
             None
         };
-        let mut desktop_bounds = RECT::default();
-        if let Some(surface) = &surface {
-            if unsafe { GetClientRect(surface.parent, &mut desktop_bounds) } == 0
-                || desktop_bounds.right <= 0
-                || desktop_bounds.bottom <= 0
-            {
-                if surface_lost(surface) {
-                    return Ok(SessionEnd::DesktopLost { stable: false });
-                }
-                return Err("Desktop dimensions are unavailable.".into());
+        let (placement, target_monitor) = match current_placement(surface.as_ref(), monitor) {
+            Ok(value) => value,
+            Err(_) if surface.as_ref().is_some_and(surface_lost) => {
+                return Ok(SessionEnd::DesktopLost { stable: false });
             }
-        }
-        let mut target_monitor = None;
-        let placement = if let (Some(surface), Some(name)) = (&surface, &monitor) {
-            let display = monitors::enumerate()
-                .map_err(error)?
-                .into_iter()
-                .find(|item| item.name.eq_ignore_ascii_case(name))
-                .ok_or_else(|| format!("Monitor not found: {name}"))?;
-            target_monitor = Some(fullscreen::Rectangle::from(display.rect));
-            let bounds = monitors::relative_to(surface.parent, display.rect).map_err(error)?;
-            if !monitors::inside_parent(bounds, desktop_bounds) {
-                return Err("Selected monitor is outside the desktop host bounds.".into());
-            }
-            bounds
-        } else {
-            monitors::Bounds {
-                x: 0,
-                y: 0,
-                width: desktop_bounds.right,
-                height: desktop_bounds.bottom,
-            }
+            Err(error) => return Err(error),
         };
         let window = unsafe {
             CreateWindowExW(
