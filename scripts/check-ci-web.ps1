@@ -34,7 +34,7 @@ $profile = Join-Path $work 'profile'
 [IO.File]::WriteAllText($page, '<!doctype html><html><head><link rel="stylesheet" href="scene.css"><script defer src="scene.js"></script></head><body></body></html>')
 [IO.File]::Copy($page, $secondPage)
 [IO.File]::WriteAllText((Join-Path $work 'scene.css'), 'html,body{margin:0;width:100%;height:100%;background:rgb(240,16,192)} body.green{background:rgb(16,224,80)}')
-[IO.File]::WriteAllText((Join-Path $work 'scene.js'), 'setInterval(() => document.body.classList.toggle("green"), 500);')
+[IO.File]::WriteAllText((Join-Path $work 'scene.js'), 'const marker=document.createElement("div"); const color=crypto.getRandomValues(new Uint8Array(3)); marker.style.cssText=`position:fixed;left:180px;top:180px;width:160px;height:160px;background:rgb(${color[0]},${color[1]},${color[2]})`; document.body.appendChild(marker); setInterval(() => document.body.classList.toggle("green"), 500);')
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
@@ -707,6 +707,7 @@ try {
             if (-not $resized) { throw 'HTML wallpaper did not follow the changed display geometry.' }
             if (-not [WebPreviewProbe]::ClickControl($controlWindow, 112)) { throw 'Could not pause before restoring display size.' }
             Start-Sleep -Seconds 4
+            $stateBeforeResize = (Get-TestPixel 250 250).ToArgb()
             [WebPreviewProbe]::RestoreResolution()
             $restoredGeometry = $false
             for ($i = 0; $i -lt 100; $i++) {
@@ -716,6 +717,8 @@ try {
             }
             if (-not $restoredGeometry) { throw 'Paused HTML wallpaper did not recover the original display geometry.' }
             Start-Sleep -Seconds 5
+            $stateAfterResize = (Get-TestPixel 250 250).ToArgb()
+            if ($stateAfterResize -ne $stateBeforeResize) { throw 'HTML page state changed during paused display resize.' }
             $displayPaused = Get-TestFrame (Get-TestPixel 200 125)
             if (-not $displayPaused) { throw 'Paused HTML frame was not visible after display resize.' }
             for ($i = 0; $i -lt 6; $i++) {
@@ -730,7 +733,8 @@ try {
                 if ($frame -and ($displayResumed.Length -eq 0 -or $displayResumed[$displayResumed.Length - 1] -ne $frame[0])) { $displayResumed += $frame }
             }
             if ($displayResumed -notmatch 'MGM|GMG') { throw 'HTML animation did not resume after display resize.' }
-            Write-Output ('HTML display resize check: ' + $resolutionChange + '; paused=' + $displayPaused + '; resumed=' + $displayResumed)
+            if ((Get-TestPixel 250 250).ToArgb() -ne $stateBeforeResize) { throw 'HTML page state changed after resuming.' }
+            Write-Output ('HTML display resize check: ' + $resolutionChange + '; paused=' + $displayPaused + '; resumed=' + $displayResumed + '; pageStatePreserved=True')
         }
     } finally {
         [WebPreviewProbe]::RestoreResolution()

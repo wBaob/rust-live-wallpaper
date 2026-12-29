@@ -288,7 +288,6 @@ mod preview {
                 &mut end,
             )? {
                 SessionEnd::Finished => return Ok(()),
-                SessionEnd::DisplayChanged => continue,
                 SessionEnd::DesktopLost { stable } => {
                     if budget.on_loss(stable).is_none() {
                         return Err("Desktop did not recover after 20 attempts.".into());
@@ -309,7 +308,6 @@ mod preview {
 
     enum SessionEnd {
         Finished,
-        DisplayChanged,
         DesktopLost { stable: bool },
     }
 
@@ -638,17 +636,6 @@ mod preview {
                     Ok((next, next_monitor)) => {
                         display_retry.observe(true, session_started.elapsed());
                         if next != placement {
-                            // A paused or pending capture belongs to the old viewport.
-                            // Recreate the session to avoid showing a stale snapshot.
-                            if snapshot.is_some()
-                                || applied_pause.get()
-                                || pause_in_flight.get()
-                                || capture_in_flight.get()
-                                || capture_result.borrow().is_some()
-                                || decoding.is_some()
-                            {
-                                return Ok(SessionEnd::DisplayChanged);
-                            }
                             if unsafe {
                                 SetWindowPos(
                                     window,
@@ -675,6 +662,23 @@ mod preview {
                                     "Cannot resize web wallpaper: {}",
                                     io::Error::last_os_error()
                                 ));
+                            }
+                            if let Some(frame) = snapshot.as_ref() {
+                                let layered = surface.as_ref().is_some_and(|item| !item.legacy);
+                                let (x, y) = if layered { (next.x, next.y) } else { (0, 0) };
+                                if let Err(error) = frame.resize(x, y, next.width, next.height) {
+                                    if surface.as_ref().is_some_and(surface_lost)
+                                        || unsafe { IsWindow(window) } == 0
+                                    {
+                                        return Ok(SessionEnd::DesktopLost {
+                                            stable: recovery::stable(
+                                                ready_at,
+                                                session_started.elapsed(),
+                                            ),
+                                        });
+                                    }
+                                    return Err(error);
+                                }
                             }
                             placement = next;
                         }

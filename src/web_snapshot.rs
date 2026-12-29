@@ -6,8 +6,8 @@ use windows_sys::Win32::{
     Graphics::Gdi::{CreateDIBSection, DeleteObject, BITMAPINFO, BI_RGB, DIB_RGB_COLORS, HBITMAP},
     UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, IsWindow, SendMessageW, SetLayeredWindowAttributes,
-        SetWindowPos, IMAGE_BITMAP, LWA_ALPHA, STM_SETIMAGE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-        WS_CHILD, WS_DISABLED, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+        SetWindowPos, IMAGE_BITMAP, LWA_ALPHA, STM_SETIMAGE, SWP_NOACTIVATE, SWP_NOZORDER,
+        SWP_SHOWWINDOW, WS_CHILD, WS_DISABLED, WS_EX_LAYERED, WS_EX_TRANSPARENT,
     },
 };
 
@@ -98,13 +98,13 @@ impl Snapshot {
             ptr::copy_nonoverlapping(pixels.as_ptr(), destination.cast::<u8>(), pixels.len());
         }
         let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
-        // SS_BITMAP. Layered desktop windows also use SS_REALSIZECONTROL.
+        // SS_BITMAP | SS_REALSIZECONTROL scales the frame to the current viewport.
         let window = unsafe {
             CreateWindowExW(
                 WS_EX_TRANSPARENT | if placement.layered { WS_EX_LAYERED } else { 0 },
                 class.as_ptr(),
                 ptr::null(),
-                WS_CHILD | WS_DISABLED | 0x0e | if placement.layered { 0x40 } else { 0 },
+                WS_CHILD | WS_DISABLED | 0x0e | 0x40,
                 placement.x,
                 placement.y,
                 placement.width,
@@ -150,6 +150,27 @@ impl Snapshot {
 
     pub fn window(&self) -> HWND {
         self.window
+    }
+
+    pub fn resize(&self, x: i32, y: i32, width: i32, height: i32) -> Result<(), String> {
+        if unsafe {
+            SetWindowPos(
+                self.window,
+                ptr::null_mut(),
+                x,
+                y,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        } == 0
+        {
+            return Err(format!(
+                "Could not resize web snapshot: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
     }
 }
 
