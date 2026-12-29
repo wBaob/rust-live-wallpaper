@@ -479,7 +479,12 @@ mod preview {
                     placement.y,
                     placement.width,
                     placement.height,
-                    SWP_NOACTIVATE | if defer_initial_show { 0 } else { SWP_SHOWWINDOW },
+                    SWP_NOACTIVATE
+                        | if defer_initial_show {
+                            0
+                        } else {
+                            SWP_SHOWWINDOW
+                        },
                 )
             } == 0
             {
