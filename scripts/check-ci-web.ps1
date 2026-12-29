@@ -708,8 +708,12 @@ try {
             if (-not [WebPreviewProbe]::ClickControl($controlWindow, 112)) { throw 'Could not pause before restoring display size.' }
             Start-Sleep -Seconds 4
             $markerBefore = Get-TestPixel 250 250
+            $markerBefore300 = Get-TestPixel 300 300
             if ($markerBefore.R -lt 32 -or $markerBefore.R -gt 127 -or $markerBefore.G -lt 32 -or $markerBefore.G -gt 127 -or $markerBefore.B -lt 192 -or
-                $markerBefore.ToArgb() -ne (Get-TestPixel 300 300).ToArgb()) { throw 'HTML page state marker is not visible before resize.' }
+                $markerBefore.ToArgb() -ne $markerBefore300.ToArgb()) {
+                Write-Output ('HTML marker diagnostics: at250=' + $markerBefore.ToString() + '; at300=' + $markerBefore300.ToString() + '; window250=' + [WebPreviewProbe]::WindowAt(250, 250) + '; window300=' + [WebPreviewProbe]::WindowAt(300, 300) + '; hostWindows=' + [WebPreviewProbe]::OwnedWindows([uint32]$webHostId))
+                throw 'HTML page state marker is not visible before resize.'
+            }
             $stateBeforeResize = $markerBefore.ToArgb()
             [WebPreviewProbe]::RestoreResolution()
             $restoredGeometry = $false
