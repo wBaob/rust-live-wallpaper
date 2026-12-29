@@ -47,9 +47,11 @@ error when pausing. Desktop
 mode is experimental: after a desktop host or Explorer window is lost, it retries
 up to 20 times to reconnect. On isolated GitHub-hosted Windows Server 2022 and
 Windows latest runners, the same host process resumed visible HTML animation after
-Explorer restarted. Recovery across other configurations is not established;
-display changes, mixed DPI, and physical multi-monitor setups are not handled or
-verified. Optional desktop flags
+Explorer restarted. Recovery across other configurations is not established. The host periodically
+checks display geometry and attempts to resize when it changes. If a change occurs
+during a pause or snapshot capture, it reloads the page to replace the old snapshot;
+in-memory page state is lost. Display changes, mixed DPI, and physical multi-monitor
+setups have not yet been validated. Optional desktop flags
 `--pause-when-fullscreen` and `--pause-on-battery` request automatic pausing;
 `--pause-when-maximized` adds maximized windows when fullscreen monitoring is
 enabled. Fullscreen monitoring also observes the session lock. These policies

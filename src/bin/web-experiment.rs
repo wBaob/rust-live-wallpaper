@@ -23,12 +23,15 @@ mod recovery;
 #[path = "../session_lock.rs"]
 mod session_lock;
 #[cfg(windows)]
+#[path = "../timing.rs"]
+mod timing;
+#[cfg(windows)]
 #[path = "../web_snapshot.rs"]
 mod web_snapshot;
 #[cfg(windows)]
 mod preview {
     use crate::{
-        desktop_order, desktop_surface, fullscreen, monitors, power, recovery, session_lock,
+        desktop_order, desktop_surface, fullscreen, monitors, power, recovery, session_lock, timing,
         web_snapshot,
     };
     use std::{
@@ -55,8 +58,8 @@ mod preview {
             CreateWindowExW, DestroyWindow, DispatchMessageW, GetClientRect, GetParent, GetWindow,
             IsWindow, MsgWaitForMultipleObjectsEx, PeekMessageW, SetWindowPos, TranslateMessage,
             CW_USEDEFAULT, GW_HWNDPREV, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
-            SWP_NOACTIVATE, SWP_SHOWWINDOW, WM_QUIT, WS_CHILD, WS_DISABLED, WS_EX_TRANSPARENT,
-            WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+            SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WM_QUIT, WS_CHILD, WS_DISABLED,
+            WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
         },
     };
     use windows_webview::{
@@ -285,6 +288,7 @@ mod preview {
                 &mut end,
             )? {
                 SessionEnd::Finished => return Ok(()),
+                SessionEnd::DisplayChanged => continue,
                 SessionEnd::DesktopLost { stable } => {
                     if budget.on_loss(stable).is_none() {
                         return Err("Desktop did not recover after 20 attempts.".into());
@@ -305,6 +309,7 @@ mod preview {
 
     enum SessionEnd {
         Finished,
+        DisplayChanged,
         DesktopLost { stable: bool },
     }
 
@@ -373,7 +378,7 @@ mod preview {
         } else {
             None
         };
-        let (placement, target_monitor) = match current_placement(surface.as_ref(), monitor) {
+        let (mut placement, mut target_monitor) = match current_placement(surface.as_ref(), monitor) {
             Ok(value) => value,
             Err(_) if surface.as_ref().is_some_and(surface_lost) => {
                 return Ok(SessionEnd::DesktopLost { stable: false });
@@ -585,6 +590,9 @@ mod preview {
             Instant,
         )> = None;
         let mut snapshot: Option<web_snapshot::Snapshot> = None;
+        let mut last_display_check = Instant::now();
+        let mut previous_tick = Instant::now();
+        let mut display_retry = monitors::DisplayRetry::default();
         let mut last_foreground_check: Option<Instant> = None;
         let mut last_power_check: Option<Instant> = None;
         let mut foreground_reason = if pause_fullscreen { None } else { Some(false) };
@@ -617,6 +625,65 @@ mod preview {
             }
             if let Some(error) = failure.borrow_mut().take() {
                 return Err(error);
+            }
+            let now = Instant::now();
+            if timing::interrupted(previous_tick, now) {
+                display_retry = monitors::DisplayRetry::default();
+            }
+            previous_tick = now;
+            if desktop && last_display_check.elapsed() >= Duration::from_secs(2) {
+                last_display_check = now;
+                match current_placement(surface.as_ref(), monitor) {
+                    Ok((next, next_monitor)) => {
+                        display_retry.observe(true, session_started.elapsed());
+                        if next != placement {
+                            // A paused or pending capture belongs to the old viewport.
+                            // Recreate the session to avoid showing a stale snapshot.
+                            if snapshot.is_some()
+                                || applied_pause.get()
+                                || pause_in_flight.get()
+                                || capture_in_flight.get()
+                                || capture_result.borrow().is_some()
+                                || decoding.is_some()
+                            {
+                                return Ok(SessionEnd::DisplayChanged);
+                            }
+                            if unsafe {
+                                SetWindowPos(
+                                    window,
+                                    ptr::null_mut(),
+                                    next.x,
+                                    next.y,
+                                    next.width,
+                                    next.height,
+                                    SWP_NOACTIVATE | SWP_NOZORDER,
+                                )
+                            } == 0 {
+                                if surface.as_ref().is_some_and(surface_lost)
+                                    || unsafe { IsWindow(window) } == 0
+                                {
+                                    return Ok(SessionEnd::DesktopLost {
+                                        stable: recovery::stable(
+                                            ready_at,
+                                            session_started.elapsed(),
+                                        ),
+                                    });
+                                }
+                                return Err(format!(
+                                    "Cannot resize web wallpaper: {}",
+                                    io::Error::last_os_error()
+                                ));
+                            }
+                            placement = next;
+                        }
+                        target_monitor = next_monitor;
+                    }
+                    Err(error) => {
+                        if display_retry.observe(false, session_started.elapsed()) {
+                            return Err(format!("Display did not become available: {error}"));
+                        }
+                    }
+                }
             }
             if !pause_in_flight.get() {
                 pause_requested_at = None;
