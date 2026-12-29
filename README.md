@@ -64,9 +64,10 @@ On both isolated Windows runner images, a nearly transparent fullscreen test
 window caused the synthetic HTML page to pause and it resumed after the test
 window closed. Battery and session-lock behavior were not exercised there.
 After a gap of at least three seconds in its event loop, the HTML host gives
-pending startup, pause, and snapshot operations a fresh timeout. This heuristic
-can also trigger under heavy scheduling delays and repeated gaps can extend the
-timeouts. Actual sleep and resume remain untested.
+pending startup, pause, and snapshot operations a fresh timeout and restarts
+the recovery stability observation. This heuristic can also trigger under heavy
+scheduling delays, and repeated gaps can extend the timeouts. Actual sleep and
+resume remain untested.
 The specified profile folder
 is created if needed and WebView2 may write browser data there. Relative assets
 in the HTML file's folder are served through a virtual host. The preview requests
