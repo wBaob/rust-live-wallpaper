@@ -518,6 +518,7 @@ mod preview {
         let result_host = Rc::clone(&host);
         let result_ready = Rc::clone(&ready);
         let result_failure = Rc::clone(&failure);
+        let initial_controller_hidden = defer_initial_show;
         let folder = folder.to_owned();
         let url = url.to_owned();
         let creation = WebViewHost::builder()
@@ -602,6 +603,9 @@ mod preview {
                     host.controller()
                         .set_bounds(0, 0, 784, 561)
                         .map_err(error)?;
+                    if initial_controller_hidden {
+                        host.controller().set_visible(false).map_err(error)?;
+                    }
                     web.navigate(&url).map_err(error)?;
                     Ok(host)
                 };
@@ -792,6 +796,12 @@ mod preview {
                         io::Error::last_os_error()
                     ));
                 }
+                let host = host.borrow();
+                host.as_ref()
+                    .ok_or("WebView2 reported readiness before its host was available.")?
+                    .controller()
+                    .set_visible(true)
+                    .map_err(error)?;
                 defer_initial_show = false;
             }
             if let Some(host) = host.borrow().as_ref() {

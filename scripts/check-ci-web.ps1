@@ -584,6 +584,9 @@ try {
         $frame = Get-TestFrame (Get-TestPixel $monitorX $monitorY)
         if ($frame -and ($sequence.Length -eq 0 -or $sequence[$sequence.Length - 1] -ne $frame[0])) { $sequence += $frame }
     }
+    if ($sequence -notmatch 'MGM|GMG' -and -not $monitorProcess.HasExited) {
+        Write-Output ('Selected monitor diagnostics: sequence=' + $sequence + '; pixel=' + (Get-TestPixel $monitorX $monitorY).ToString() + '; window=' + [WebPreviewProbe]::WindowAt($monitorX, $monitorY) + '; hostWindows=' + [WebPreviewProbe]::OwnedWindows([uint32]$monitorProcess.Id))
+    }
     if (-not $monitorProcess.WaitForExit(20000)) { throw 'Selected monitor host did not stop.' }
     Start-Sleep -Milliseconds 500
     $after = Get-TestFrame (Get-TestPixel $monitorX $monitorY)
