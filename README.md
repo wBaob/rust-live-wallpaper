@@ -69,7 +69,11 @@ are kept until the replacement reports readiness. On both isolated Windows runne
 images, a local test page deliberately delayed navigation beyond 22 seconds;
 the host remained pending and the assignment was saved after it became ready.
 A timeout is reported as an error; it does not establish why the browser failed
-to start.
+to start. For a managed desktop start, the new HTML window stays hidden until
+navigation completes. On both isolated runner images, the previous synthetic
+wallpaper remained animated while a replacement loaded and after the test
+terminated the new host; the saved assignment also remained unchanged. This
+does not establish seamless transitions for every page or display configuration.
 After a gap of at least three seconds in its event loop, the HTML host gives
 pending startup, pause, and snapshot operations a fresh timeout and restarts
 any unfinished recovery stability observation. This heuristic can also trigger
