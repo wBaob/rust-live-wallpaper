@@ -652,6 +652,7 @@ mod preview {
         let capture_in_flight = Rc::new(Cell::new(false));
         let capture_result: CaptureResult = Rc::new(RefCell::new(None));
         let mut capture_requested_at: Option<Instant> = None;
+        let mut capture_timed_out = false;
         let mut decoding: Option<DecodeTask> = None;
         let mut snapshot: Option<web_snapshot::Snapshot> = None;
         let mut last_display_check = Instant::now();
@@ -784,7 +785,8 @@ mod preview {
             } else if capture_requested_at
                 .is_some_and(|when| when.elapsed() >= Duration::from_secs(10))
             {
-                return Err("Web snapshot timed out.".into());
+                capture_requested_at = None;
+                capture_timed_out = true;
             }
             if unsafe { IsWindow(window) } == 0 {
                 break;
@@ -873,8 +875,16 @@ mod preview {
                 if !paused {
                     snapshot_failed = false;
                 }
+                if paused && capture_timed_out && capture_in_flight.get() && !snapshot_failed {
+                    snapshot_failure(
+                        "Web snapshot timed out; waiting for WebView2. Restart the wallpaper if it does not recover.".into(),
+                        *announced,
+                        &mut snapshot_failed,
+                    )?;
+                }
                 if let Some((epoch, result)) = capture_result.borrow_mut().take() {
-                    if paused && epoch == pause_epoch {
+                    let timed_out = std::mem::replace(&mut capture_timed_out, false);
+                    if paused && epoch == pause_epoch && !timed_out {
                         match result {
                             Ok(image) => {
                                 // This hook is absent from distributed builds. It lets the
@@ -1007,12 +1017,23 @@ mod preview {
                     let result = Rc::clone(&capture_result);
                     let pending = Rc::clone(&capture_in_flight);
                     let epoch = pause_epoch;
+                    #[cfg(feature = "ci-test-hooks")]
+                    let suppress_result = env::var_os("GITHUB_ACTIONS").as_deref()
+                        == Some(std::ffi::OsStr::new("true"))
+                        && env::var_os("RUNNER_ENVIRONMENT").as_deref()
+                            == Some(std::ffi::OsStr::new("github-hosted"))
+                        && env::var_os("WALLPAPER_TEST_BAD_SNAPSHOT").as_deref()
+                            == Some(std::ffi::OsStr::new("timeout"));
                     capture_in_flight.set(true);
                     capture_requested_at = Some(Instant::now());
                     if let Err(reason) = host.webview().call_dev_tools_protocol_method(
                         "Page.captureScreenshot",
                         r#"{"format":"png","fromSurface":true}"#,
                         move |outcome| {
+                            #[cfg(feature = "ci-test-hooks")]
+                            if suppress_result {
+                                return;
+                            }
                             *result.borrow_mut() = Some((epoch, outcome.map_err(error)));
                             pending.set(false);
                         },

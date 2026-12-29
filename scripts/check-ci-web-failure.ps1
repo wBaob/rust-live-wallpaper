@@ -1,3 +1,4 @@
+param([ValidateSet('corrupt', 'timeout')][string]$Fault = 'corrupt')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'This test may run only on an isolated GitHub-hosted runner.'
@@ -60,7 +61,7 @@ $start = [System.Diagnostics.ProcessStartInfo]::new()
 $start.FileName = Join-Path $work 'wallpaper-control.exe'
 $start.UseShellExecute = $false
 $start.Environment['LOCALAPPDATA'] = Join-Path $work 'data'
-$start.Environment['WALLPAPER_TEST_BAD_SNAPSHOT'] = '1'
+$start.Environment['WALLPAPER_TEST_BAD_SNAPSHOT'] = if ($Fault -eq 'timeout') { 'timeout' } else { '1' }
 $control = [System.Diagnostics.Process]::Start($start)
 $window = [IntPtr]::Zero
 $terminal = [IntPtr]::Zero
@@ -88,13 +89,24 @@ try {
         $status = [WebFailureProbe]::Text($window,130)
     }
     if ($status -notmatch 'Could not pause web wallpaper.*playback continues') { throw "Pause failure was not reported: $status" }
+    if ($Fault -eq 'timeout' -and $status -notmatch 'timed out') { throw "Expected a capture timeout: $status" }
     $after = Wait-Animation
     if ($after -notmatch 'MGM|GMG') { throw "HTML wallpaper did not continue animating after the failed pause; frames=$after; status=$([WebFailureProbe]::Text($window,130))" }
     $remaining = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     if ($remaining.Count -ne 1 -or $remaining[0].ProcessId -ne $hostId) { throw 'HTML host was replaced or stopped after the failed pause.' }
     if (-not [WebFailureProbe]::Click($window,112)) { throw 'Could not resume after failed pause.' }
     if ((Wait-Animation) -notmatch 'MGM|GMG') { throw 'HTML wallpaper did not animate after resume.' }
-    Write-Output 'Injected snapshot decoder failure: warning shown, original host retained, animation continued, resume accepted.'
+    if ($Fault -eq 'timeout') {
+        if (-not [WebFailureProbe]::Click($window,112)) { throw 'Could not request a second pause.' }
+        $status = ''
+        for ($i=0; $i -lt 80 -and $status -notmatch 'timed out'; $i++) {
+            Start-Sleep -Milliseconds 250
+            $status = [WebFailureProbe]::Text($window,130)
+        }
+        if ($status -notmatch 'timed out') { throw "Pending capture was not reported on the second pause: $status" }
+        if ((Wait-Animation) -notmatch 'MGM|GMG') { throw 'Playback did not continue while the previous capture remained pending.' }
+    }
+    Write-Output "Injected snapshot $Fault failure: warning shown, original host retained, animation continued, resume accepted."
 } finally {
     if (-not $control.HasExited) { $control.Kill(); [void]$control.WaitForExit(10000) }
     $control.Dispose()

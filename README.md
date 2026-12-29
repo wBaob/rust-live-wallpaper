@@ -44,8 +44,10 @@ host attempts to display an in-memory page snapshot while the browser is hidden
 during a pause; this behavior is experimental. Snapshots are limited to 32 million
 pixels and a 128 MiB encoded response. If a running host cannot capture, decode,
 or create a snapshot, it reports a warning and continues playback instead of
-pausing. Resume and pause again to retry. Other failures, including capture or
-page-lifecycle timeouts, may still stop the host. Warning delivery and recovery
+pausing. Resume and pause again to retry. If a capture times out, the host waits
+for the outstanding WebView2 request before another capture; restart the
+wallpaper if it does not recover. Page-lifecycle timeouts may still stop the host.
+Warning delivery and recovery
 have not yet been verified in an interactive desktop session. Desktop
 mode is experimental: after a desktop host or Explorer window is lost, it retries
 up to 20 times to reconnect. On isolated GitHub-hosted Windows Server 2022 and

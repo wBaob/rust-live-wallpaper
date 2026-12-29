@@ -120,7 +120,9 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         timeout-minutes: 5
         shell: pwsh
-        run: ./scripts/check-ci-web-failure.ps1
+        run: |
+          ./scripts/check-ci-web-failure.ps1 -Fault corrupt
+          ./scripts/check-ci-web-failure.ps1 -Fault timeout
       - name: Check local HTML preview on isolated runner
         if: ${{ runner.environment == 'github-hosted' }}
         timeout-minutes: 15
