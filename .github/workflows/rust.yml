@@ -114,6 +114,7 @@ jobs:
           "WALLPAPER_PACKAGE_DIR=$directory" >> $env:GITHUB_ENV
       - name: Check local HTML preview on isolated runner
         if: ${{ runner.environment == 'github-hosted' }}
+        timeout-minutes: 15
         shell: pwsh
         run: ./scripts/check-ci-web.ps1
       - name: Upload verified experimental archive
