@@ -55,6 +55,9 @@ Document unsupported configurations and any manual recovery steps.
   replacement, restoration, profile ownership, and resource cleanup.
 - Measure large-page pause latency and memory. Address the current snapshot
   limits and verify state retention across display changes and interruptions.
+- Handle snapshot failures without unexpectedly ending an already running
+  wallpaper. Report an unsuccessful pause to the control window, avoid repeated
+  capture attempts, and distinguish this from failure before initial readiness.
 - Make runtime requirements, browser data storage, network access, and page
   permissions clear. Investigate isolation before accepting untrusted pages.
 - Test failed navigation, blocked actions, missing assets, process failures,
