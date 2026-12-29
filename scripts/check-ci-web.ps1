@@ -99,8 +99,6 @@ public static class WebPreviewProbe {
     [DllImport("user32.dll")] static extern uint GetGuiResources(IntPtr process, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr SendText(IntPtr hwnd, uint message, IntPtr wparam, string text);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr ReadText(IntPtr hwnd, uint message, IntPtr wparam, System.Text.StringBuilder text);
-    [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")]
@@ -156,13 +154,14 @@ public static class WebPreviewProbe {
     }
     public static bool ClickControl(IntPtr hwnd, int id) {
         var item = GetDlgItem(hwnd, id); if (item == IntPtr.Zero) return false;
-        SendMessageW(item, 0x00f5, IntPtr.Zero, IntPtr.Zero); return true;
+        IntPtr result; return SendMessageTimeoutW(item, 0x00f5, IntPtr.Zero, IntPtr.Zero, 2, 5000, out result) != IntPtr.Zero;
     }
     public static bool HasControl(IntPtr hwnd, int id) { return GetDlgItem(hwnd, id) != IntPtr.Zero; }
     public static bool Responsive(IntPtr hwnd) { IntPtr result; return SendMessageTimeoutW(hwnd, 0, IntPtr.Zero, IntPtr.Zero, 2, 5000, out result) != IntPtr.Zero; }
     public static string ControlText(IntPtr hwnd, int id) {
         var item = GetDlgItem(hwnd, id); var text = new System.Text.StringBuilder(32768);
-        if (item != IntPtr.Zero) ReadText(item, 0x000d, new IntPtr(text.Capacity), text);
+        IntPtr result;
+        if (item != IntPtr.Zero && ReadTextTimeout(item, 0x000d, new IntPtr(text.Capacity), text, 2, 5000, out result) == IntPtr.Zero) return "<unresponsive>";
         return text.ToString();
     }
     public static void Hide(IntPtr hwnd) { ShowWindow(hwnd, 0); }
@@ -832,7 +831,10 @@ try {
         Write-Output ('Control status at cleanup: ' + [WebPreviewProbe]::ControlText($controlWindow, 130))
     }
     if ($null -ne $control) {
-        if (-not $control.HasExited) { $control.Kill(); $control.WaitForExit() }
+        if (-not $control.HasExited) {
+            $control.Kill()
+            if (-not $control.WaitForExit(10000)) { Write-Warning 'Control process did not exit within 10 seconds after termination.' }
+        }
         $control.Dispose()
     }
     [WebPreviewProbe]::RestoreTerminal($terminal)
