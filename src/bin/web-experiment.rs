@@ -975,14 +975,7 @@ mod preview {
             assert_eq!(decode, resumed);
 
             let later = resumed + Duration::from_secs(3);
-            refresh_web_timers(
-                later,
-                true,
-                &mut startup,
-                &mut pause,
-                &mut capture,
-                None,
-            );
+            refresh_web_timers(later, true, &mut startup, &mut pause, &mut capture, None);
             assert_eq!(startup, resumed + STARTUP_TIMEOUT);
             assert_eq!(pause, Some(later));
             assert_eq!(capture, None);
