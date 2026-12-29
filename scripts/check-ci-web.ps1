@@ -88,7 +88,6 @@ public static class WebPreviewProbe {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr hwnd, System.Text.StringBuilder text, int size);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -104,6 +103,8 @@ public static class WebPreviewProbe {
     [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")]
+    static extern IntPtr ReadTextTimeout(IntPtr hwnd, uint message, IntPtr wparam, System.Text.StringBuilder text, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
@@ -195,9 +196,11 @@ public static class WebPreviewProbe {
         IntPtr found = IntPtr.Zero;
         WindowCallback find = (hwnd, param) => {
             uint pid; GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != expectedPid || ClassName(hwnd) != "Static") return true;
             var name = new System.Text.StringBuilder(128);
-            GetWindowTextW(hwnd, name, name.Capacity);
-            if (pid == expectedPid && name.ToString() == "Rust wallpaper web experiment") found = hwnd;
+            IntPtr result;
+            if (ReadTextTimeout(hwnd, 0x000d, new IntPtr(name.Capacity), name, 2, 1000, out result) != IntPtr.Zero &&
+                name.ToString() == "Rust wallpaper web experiment") found = hwnd;
             return true;
         };
         EnumWindows((hwnd, param) => { find(hwnd, param); EnumChildWindows(hwnd, find, IntPtr.Zero); return true; }, IntPtr.Zero);
@@ -678,10 +681,13 @@ try {
     $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     if ($hosts.Count -ne 1) { throw 'Expected one HTML host before Explorer restart.' }
     $webHostId = $hosts[0].ProcessId
+    Write-Output 'HTML display resize check: finding the desktop host.'
     $beforeGeometry = [WebPreviewProbe]::DesktopGeometry([uint32]$webHostId)
     if ($null -eq $beforeGeometry) { throw 'Could not inspect HTML desktop geometry.' }
     try {
+        Write-Output 'HTML display resize check: selecting an alternative display mode.'
         $resolutionChange = [WebPreviewProbe]::ChangeResolution()
+        Write-Output ('HTML display resize check: mode result=' + $resolutionChange)
         if ($resolutionChange -like 'unavailable:*') {
             Write-Output ('HTML display resize check skipped: ' + $resolutionChange)
         } else {
