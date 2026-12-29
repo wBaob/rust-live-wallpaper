@@ -30,9 +30,11 @@ $env:PATH = (Split-Path $exe) + [IO.Path]::PathSeparator + $env:PATH
 if ($LASTEXITCODE -ne 0) { throw 'Web preview unit tests failed.' }
 $page = Join-Path $work 'scene #1.html'
 $secondPage = Join-Path $work 'scene #2.html'
+$slowPage = Join-Path $work 'slow-start.html'
 $profile = Join-Path $work 'profile'
 [IO.File]::WriteAllText($page, '<!doctype html><html><head><link rel="stylesheet" href="scene.css"><script defer src="scene.js"></script></head><body></body></html>')
 [IO.File]::Copy($page, $secondPage)
+[IO.File]::WriteAllText($slowPage, '<!doctype html><html><head><script>const deadline=performance.now()+24000; while(performance.now()<deadline) {}</script></head><body>Slow test page</body></html>')
 [IO.File]::WriteAllText((Join-Path $work 'scene.css'), 'html,body{margin:0;width:100%;height:100%;background:rgb(240,16,192)} body.green{background:rgb(16,224,80)}')
 [IO.File]::WriteAllText((Join-Path $work 'scene.js'), 'const marker=document.createElement("div"); const color=crypto.getRandomValues(new Uint8Array(3)); marker.style.cssText=`position:fixed;left:180px;top:180px;width:160px;height:160px;background:rgb(${32+color[0]%96},${32+color[1]%96},${192+color[2]%64})`; document.body.appendChild(marker); setInterval(() => document.body.classList.toggle("green"), 500);')
 Add-Type -AssemblyName System.Drawing
@@ -295,7 +297,7 @@ try {
     if ($window -eq [IntPtr]::Zero) { throw 'Web preview window unavailable.' }
     $ready = $false
     $readyLine = ''
-    for ($i = 0; $i -lt 100 -and -not $ready; $i++) {
+    for ($i = 0; $i -lt 200 -and -not $ready; $i++) {
         if ($readyRead.IsCompleted) {
             $readyLine = $readyRead.GetAwaiter().GetResult()
             $ready = $readyLine -eq 'HTML navigation completed; preview running.'
@@ -373,7 +375,7 @@ try {
     $desktopReadyRead = $desktopProcess.StandardOutput.ReadLineAsync()
     $desktopErrorRead = $desktopProcess.StandardError.ReadToEndAsync()
     $desktopReady = $false
-    for ($i = 0; $i -lt 100 -and -not $desktopReady; $i++) {
+    for ($i = 0; $i -lt 200 -and -not $desktopReady; $i++) {
         if ($desktopReadyRead.IsCompleted) {
             $desktopReady = $desktopReadyRead.GetAwaiter().GetResult() -eq 'HTML navigation completed; desktop host running.'
             break
@@ -535,7 +537,7 @@ $eofProcess = [System.Diagnostics.Process]::Start($eofStart)
 $eofReady = $eofProcess.StandardOutput.ReadLineAsync()
 $eofError = $eofProcess.StandardError.ReadToEndAsync()
 try {
-    if (-not $eofReady.Wait(30000) -or $eofReady.GetAwaiter().GetResult() -ne 'HTML navigation completed; preview running.') {
+    if (-not $eofReady.Wait(50000) -or $eofReady.GetAwaiter().GetResult() -ne 'HTML navigation completed; preview running.') {
         throw 'EOF test preview did not become ready.'
     }
     $eofProcess.StandardInput.Close()
@@ -571,7 +573,7 @@ try {
     $readyByte = [byte[]]::new(1)
     $monitorReady = $monitorProcess.StandardOutput.BaseStream.ReadAsync($readyByte, 0, 1)
     $monitorError = $monitorProcess.StandardError.ReadToEndAsync()
-    if (-not $monitorReady.Wait(30000) -or $monitorReady.GetAwaiter().GetResult() -ne 1 -or $readyByte[0] -ne [byte][char]'R') {
+    if (-not $monitorReady.Wait(50000) -or $monitorReady.GetAwaiter().GetResult() -ne 1 -or $readyByte[0] -ne [byte][char]'R') {
         $detail = if ($monitorError.Wait(3000)) { $monitorError.GetAwaiter().GetResult() } else { 'stderr remained open' }
         throw ('Selected monitor host did not become ready: ' + $detail)
     }
@@ -633,7 +635,7 @@ try {
     if ($previewWindow -eq [IntPtr]::Zero) { throw 'HTML preview window did not appear.' }
     if (-not [WebPreviewProbe]::Activate($previewWindow)) { throw 'Could not foreground HTML preview.' }
     $previewSequence = ''
-    for ($i = 0; $i -lt 100 -and $previewSequence -notmatch 'MGM|GMG'; $i++) {
+    for ($i = 0; $i -lt 240 -and $previewSequence -notmatch 'MGM|GMG'; $i++) {
         Start-Sleep -Milliseconds 250
         $point = [WebPreviewProbe]::Center($previewWindow)
         if ($null -eq $point) { continue }
@@ -650,7 +652,7 @@ try {
     if (Get-TestFrame (Get-TestPixel 200 125)) { throw 'Control desktop baseline matches fixture colors.' }
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 105)) { throw 'Could not start HTML wallpaper.' }
     $sequence = ''
-    for ($i = 0; $i -lt 120 -and $sequence -notmatch 'MGM|GMG'; $i++) {
+    for ($i = 0; $i -lt 240 -and $sequence -notmatch 'MGM|GMG'; $i++) {
         Start-Sleep -Milliseconds 250
         $frame = Get-TestFrame (Get-TestPixel 200 125)
         if ($frame -and ($sequence.Length -eq 0 -or $sequence[$sequence.Length - 1] -ne $frame[0])) { $sequence += $frame }
@@ -811,7 +813,7 @@ try {
     if ($children.Count -ne 0) { throw 'HTML wallpaper host remained after Stop all.' }
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 109)) { throw 'Could not restore HTML wallpaper.' }
     $restored = ''
-    for ($i = 0; $i -lt 120 -and $restored -notmatch 'MGM|GMG'; $i++) {
+    for ($i = 0; $i -lt 240 -and $restored -notmatch 'MGM|GMG'; $i++) {
         Start-Sleep -Milliseconds 250
         [void][WebPreviewProbe]::CloseExplorerAt(200, 125, $newShellId)
         $frame = Get-TestFrame (Get-TestPixel 200 125)
@@ -864,7 +866,7 @@ try {
     [WebPreviewProbe]::Hide($controlWindow)
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 109)) { throw 'Could not restore HTML after restart.' }
     $restartSequence = ''
-    for ($i = 0; $i -lt 120 -and $restartSequence -notmatch 'MGM|GMG'; $i++) {
+    for ($i = 0; $i -lt 240 -and $restartSequence -notmatch 'MGM|GMG'; $i++) {
         Start-Sleep -Milliseconds 250
         [void][WebPreviewProbe]::CloseExplorerAt(200, 125, $newShellId)
         $frame = Get-TestFrame (Get-TestPixel 200 125)
@@ -872,6 +874,45 @@ try {
     }
     if ($restartSequence -notmatch 'MGM|GMG') { throw 'HTML wallpaper did not restore after control app restart.' }
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop HTML after restart.' }
+    for ($i = 0; $i -lt 80; $i++) {
+        $remainingHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+        if ($remainingHosts.Count -eq 0) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($remainingHosts.Count -ne 0) { throw 'HTML host remained before slow startup check.' }
+    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $slowPage) -or
+        -not [WebPreviewProbe]::ClickControl($controlWindow, 105)) { throw 'Could not request slow HTML wallpaper.' }
+    $slowChild = $null
+    for ($i = 0; $i -lt 100 -and $null -eq $slowChild; $i++) {
+        Start-Sleep -Milliseconds 250
+        $slowChild = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'") | Select-Object -First 1
+    }
+    if ($null -eq $slowChild) { throw 'Slow HTML host did not start.' }
+    Start-Sleep -Seconds 22
+    $slowChildStillRunning = $null -ne (Get-Process -Id $slowChild.ProcessId -ErrorAction SilentlyContinue)
+    $slowSettingsPath = Join-Path $controlData 'RustLiveWallpaper/settings.json'
+    $savedSlowPage = ''
+    if ([IO.File]::Exists($slowSettingsPath)) {
+        $slowSettings = Get-Content -Raw -LiteralPath $slowSettingsPath | ConvertFrom-Json
+        if ($slowSettings.assignments.Count -eq 1) { $savedSlowPage = -join ($slowSettings.assignments[0].media | ForEach-Object { [char]$_ }) }
+    }
+    if (-not $slowChildStillRunning -or $savedSlowPage -eq $slowPage) { throw 'Slow HTML host did not remain pending beyond 20 seconds.' }
+    for ($i = 0; $i -lt 200 -and $savedSlowPage -ne $slowPage; $i++) {
+        Start-Sleep -Milliseconds 250
+        if ([IO.File]::Exists($slowSettingsPath)) {
+            $slowSettings = Get-Content -Raw -LiteralPath $slowSettingsPath | ConvertFrom-Json
+            if ($slowSettings.assignments.Count -eq 1) { $savedSlowPage = -join ($slowSettings.assignments[0].media | ForEach-Object { [char]$_ }) }
+        }
+    }
+    if ($savedSlowPage -ne $slowPage) { throw 'Slow HTML wallpaper did not report readiness.' }
+    Write-Output 'HTML slow startup check: pendingAfter22Seconds=True; ready=True'
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop slow HTML wallpaper.' }
+    for ($i = 0; $i -lt 80; $i++) {
+        $remainingSlow = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+        if ($remainingSlow.Count -eq 0) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($remainingSlow.Count -ne 0) { throw 'Slow HTML host remained after Stop all.' }
     Write-Output ('Control HTML check: preview=' + $previewSequence + '; animated=' + $sequence + '; paused=' + $controlPaused + '; resumed=' + $controlResumed + '; restored=' + $restored + '; rotated=True; restart=' + $restartSequence + '; profiles=' + $markers.Count)
 } finally {
     if ($controlWindow -ne [IntPtr]::Zero -and [WebPreviewProbe]::Exists($controlWindow)) {

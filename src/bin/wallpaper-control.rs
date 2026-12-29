@@ -67,6 +67,9 @@ mod single_instance;
 #[path = "../startup.rs"]
 mod startup;
 #[cfg(windows)]
+#[path = "../startup_timeout.rs"]
+mod startup_timeout;
+#[cfg(windows)]
 #[path = "../timing.rs"]
 mod timing;
 #[cfg(windows)]
@@ -3114,11 +3117,16 @@ mod ui {
                                     Some(Err("Player closed before reporting readiness.".into()))
                                 }
                                 Err(TryRecvError::Empty)
-                                    if pending.started.elapsed() >= Duration::from_secs(20) =>
+                                    if crate::startup_timeout::expired(
+                                        pending.player.web,
+                                        pending.started.elapsed(),
+                                    ) =>
                                 {
-                                    Some(Err(
-                                        "Player did not become ready within 20 seconds.".into()
-                                    ))
+                                    Some(Err(format!(
+                                        "Player did not become ready within {} seconds.",
+                                        crate::startup_timeout::control(pending.player.web)
+                                            .as_secs()
+                                    )))
                                 }
                                 Err(TryRecvError::Empty) => None,
                             };

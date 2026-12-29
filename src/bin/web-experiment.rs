@@ -23,6 +23,10 @@ mod recovery;
 #[path = "../session_lock.rs"]
 mod session_lock;
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../startup_timeout.rs"]
+mod startup_timeout;
+#[cfg(windows)]
 #[path = "../timing.rs"]
 mod timing;
 #[cfg(windows)]
@@ -32,7 +36,7 @@ mod web_snapshot;
 mod preview {
     use crate::{
         desktop_order, desktop_surface, fullscreen, monitors, power, recovery, session_lock,
-        timing, web_snapshot,
+        startup_timeout, timing, web_snapshot,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -67,7 +71,7 @@ mod preview {
     };
 
     const ORIGIN: &str = "https://wallpaper.invalid/";
-    const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+    const STARTUP_TIMEOUT: Duration = startup_timeout::WEB_HOST;
 
     fn refresh_web_timers(
         now: Instant,
@@ -948,7 +952,10 @@ mod preview {
                 break;
             }
             if !ready.get() && Instant::now() >= startup_deadline {
-                return Err("WebView2 did not become ready within 20 seconds.".into());
+                return Err(format!(
+                    "WebView2 did not become ready within {} seconds.",
+                    STARTUP_TIMEOUT.as_secs()
+                ));
             }
             if unsafe {
                 MsgWaitForMultipleObjectsEx(0, ptr::null(), 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE)

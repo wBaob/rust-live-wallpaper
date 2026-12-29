@@ -63,6 +63,10 @@ battery power, or physical hardware.
 On both isolated Windows runner images, a nearly transparent fullscreen test
 window caused the synthetic HTML page to pause and it resumed after the test
 window closed. Battery and session-lock behavior were not exercised there.
+The HTML host waits up to 40 seconds for WebView2 navigation readiness; the
+control window waits up to 60 seconds from process launch. Existing assignments
+are kept until the replacement reports readiness. A timeout is reported as an
+error; it does not establish why the browser failed to start.
 After a gap of at least three seconds in its event loop, the HTML host gives
 pending startup, pause, and snapshot operations a fresh timeout and restarts
 any unfinished recovery stability observation. This heuristic can also trigger
