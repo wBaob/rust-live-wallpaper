@@ -49,12 +49,12 @@ up to 20 times to reconnect. On isolated GitHub-hosted Windows Server 2022 and
 Windows latest runners, the same host process resumed visible HTML animation after
 Explorer restarted. Recovery across other configurations is not established. The host periodically
 checks display geometry and attempts to resize when it changes. During a pause,
-it attempts to scale the captured frame without reloading the page. A previous
-build followed a change from 1024 × 768 to 800 × 600 on isolated GitHub-hosted
-Windows Server 2022 and Windows latest runners, but reloaded the page when the
-original size was restored during a pause. State preservation in the current
-build, mixed DPI, physical multi-monitor setups, and other display changes remain
-unvalidated. Optional desktop flags
+it attempts to scale the captured frame without reloading the page. On isolated
+GitHub-hosted Windows Server 2022 and Windows latest runners, a synthetic page
+retained its in-memory color marker and resumed animation after a change from
+1024 × 768 to 800 × 600 and back during a manual pause. This does not establish
+behavior for other pages, mixed DPI, physical multi-monitor setups, or other
+display changes. Optional desktop flags
 `--pause-when-fullscreen` and `--pause-on-battery` request automatic pausing;
 `--pause-when-maximized` adds maximized windows when fullscreen monitoring is
 enabled. Fullscreen monitoring also observes the session lock. These policies
