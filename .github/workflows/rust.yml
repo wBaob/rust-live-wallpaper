@@ -118,6 +118,14 @@ jobs:
         timeout-minutes: 15
         shell: pwsh
         run: ./scripts/check-ci-web.ps1
+      - name: Build host with isolated test hooks
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: cargo build --locked --release --features ci-test-hooks --bin web-experiment
+      - name: Check snapshot failure on isolated runner
+        if: ${{ runner.environment == 'github-hosted' }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./scripts/check-ci-web-failure.ps1
       - name: Upload verified experimental archive
         if: ${{ runner.environment == 'github-hosted' }}
         uses: actions/upload-artifact@v4

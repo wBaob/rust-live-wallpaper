@@ -877,6 +877,20 @@ mod preview {
                     if paused && epoch == pause_epoch {
                         match result {
                             Ok(image) => {
+                                // This hook is absent from distributed builds. It lets the
+                                // isolated runner exercise the actual decoder error path.
+                                #[cfg(feature = "ci-test-hooks")]
+                                let image = if env::var_os("GITHUB_ACTIONS").as_deref()
+                                    == Some(std::ffi::OsStr::new("true"))
+                                    && env::var_os("RUNNER_ENVIRONMENT").as_deref()
+                                        == Some(std::ffi::OsStr::new("github-hosted"))
+                                    && env::var_os("WALLPAPER_TEST_BAD_SNAPSHOT").as_deref()
+                                        == Some(std::ffi::OsStr::new("1"))
+                                {
+                                    r#"{"data":"!"}"#.to_owned()
+                                } else {
+                                    image
+                                };
                                 let (sender, receiver) = std::sync::mpsc::sync_channel(1);
                                 match thread::Builder::new()
                                     .name("web-snapshot-decode".into())
