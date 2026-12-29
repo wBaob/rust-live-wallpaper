@@ -62,8 +62,8 @@ mod preview {
             CreateWindowExW, DestroyWindow, DispatchMessageW, GetClientRect, GetParent, GetWindow,
             IsWindow, MsgWaitForMultipleObjectsEx, PeekMessageW, SetWindowPos, TranslateMessage,
             CW_USEDEFAULT, GW_HWNDPREV, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
-            SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WM_QUIT, WS_CHILD, WS_DISABLED,
-            WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WM_QUIT,
+            WS_CHILD, WS_DISABLED, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
         },
     };
     use windows_webview::{
@@ -72,6 +72,10 @@ mod preview {
 
     const ORIGIN: &str = "https://wallpaper.invalid/";
     const STARTUP_TIMEOUT: Duration = startup_timeout::WEB_HOST;
+
+    fn defer_desktop_visibility(desktop: bool, notify_ready: bool, announced: bool) -> bool {
+        desktop && notify_ready && !announced
+    }
 
     fn refresh_web_timers(
         now: Instant,
@@ -404,6 +408,7 @@ mod preview {
         let pause_battery = options.pause_battery;
         let seconds = options.seconds;
         let notify_ready = options.notify_ready;
+        let mut defer_initial_show = defer_desktop_visibility(desktop, notify_ready, *announced);
         let surface = if desktop {
             let Some(surface) = (unsafe { desktop_surface::locate(true)? }) else {
                 return Ok(SessionEnd::DesktopLost { stable: false });
@@ -474,7 +479,7 @@ mod preview {
                     placement.y,
                     placement.width,
                     placement.height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    SWP_NOACTIVATE | if defer_initial_show { 0 } else { SWP_SHOWWINDOW },
                 )
             } == 0
             {
@@ -757,6 +762,33 @@ mod preview {
             if unsafe { IsWindow(window) } == 0 {
                 break;
             }
+            if defer_initial_show && ready.get() {
+                if unsafe {
+                    SetWindowPos(
+                        window,
+                        ptr::null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                    )
+                } == 0
+                {
+                    if surface.as_ref().is_some_and(surface_lost)
+                        || unsafe { IsWindow(window) } == 0
+                    {
+                        return Ok(SessionEnd::DesktopLost {
+                            stable: recovery::stable(ready_at, session_started.elapsed()),
+                        });
+                    }
+                    return Err(format!(
+                        "Cannot show web wallpaper: {}",
+                        io::Error::last_os_error()
+                    ));
+                }
+                defer_initial_show = false;
+            }
             if let Some(host) = host.borrow().as_ref() {
                 if controller_hidden && !pause_in_flight.get() && !applied_pause.get() {
                     host.controller().set_visible(true).map_err(error)?;
@@ -974,6 +1006,14 @@ mod preview {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn only_new_controlled_desktop_sessions_wait_to_be_shown() {
+            assert!(defer_desktop_visibility(true, true, false));
+            assert!(!defer_desktop_visibility(true, true, true));
+            assert!(!defer_desktop_visibility(true, false, false));
+            assert!(!defer_desktop_visibility(false, true, false));
+        }
 
         #[test]
         fn interrupted_web_operations_get_a_fresh_timeout() {
