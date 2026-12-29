@@ -893,15 +893,25 @@ try {
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 105)) { throw 'Could not request HTML replacement while paused.' }
     $pausedReplacementPage = ''
-    for ($i = 0; $i -lt 240 -and $pausedReplacementPage -ne $page; $i++) {
-        Start-Sleep -Milliseconds 250
+    $pausedTransitionFrames = $beforePausedReplacement
+    for ($i = 0; $i -lt 480 -and $pausedReplacementPage -ne $page; $i++) {
+        Start-Sleep -Milliseconds 125
+        [void][WebPreviewProbe]::CloseExplorerAt(200, 125, $newShellId)
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and $pausedTransitionFrames[$pausedTransitionFrames.Length - 1] -ne $frame[0]) { $pausedTransitionFrames += $frame }
+        if ($pausedTransitionFrames.Length -gt 2) { throw 'HTML animation was observed while replacing a paused wallpaper.' }
         if ([IO.File]::Exists($settingsPath)) {
             $replacementSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
             if ($replacementSettings.assignments.Count -eq 1) { $pausedReplacementPage = -join ($replacementSettings.assignments[0].media | ForEach-Object { [char]$_ }) }
         }
     }
     if ($pausedReplacementPage -ne $page) { throw 'HTML replacement did not become ready while paused.' }
-    Start-Sleep -Seconds 3
+    for ($i = 0; $i -lt 24; $i++) {
+        Start-Sleep -Milliseconds 125
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and $pausedTransitionFrames[$pausedTransitionFrames.Length - 1] -ne $frame[0]) { $pausedTransitionFrames += $frame }
+        if ($pausedTransitionFrames.Length -gt 2) { throw 'HTML animation was observed after replacing a paused wallpaper.' }
+    }
     $pausedReplacementHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     if ($pausedReplacementHosts.Count -ne 1 -or $pausedReplacementHosts[0].ProcessId -eq $oldPausedId) { throw 'Paused HTML replacement did not replace the old host.' }
     $replacementFrame = Get-TestFrame (Get-TestPixel 200 125)
@@ -918,7 +928,7 @@ try {
         if ($frame -and ($pausedReplacementResumed.Length -eq 0 -or $pausedReplacementResumed[$pausedReplacementResumed.Length - 1] -ne $frame[0])) { $pausedReplacementResumed += $frame }
     }
     if ($pausedReplacementResumed -notmatch 'MGM|GMG') { throw 'New HTML wallpaper did not resume after paused replacement.' }
-    Write-Output ('HTML paused replacement check: paused=' + $replacementFrame + '; resumed=' + $pausedReplacementResumed)
+    Write-Output ('HTML paused replacement check: transition=' + $pausedTransitionFrames + '; paused=' + $replacementFrame + '; resumed=' + $pausedReplacementResumed)
     $stableHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     if ($stableHosts.Count -ne 1) { throw 'Expected one active HTML host before replacement.' }
     $stableHostId = [int]$stableHosts[0].ProcessId
