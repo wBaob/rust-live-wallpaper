@@ -43,9 +43,52 @@ using System.Runtime.InteropServices;
 public static class WebPreviewProbe {
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    struct DisplayMode {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string Device;
+        public ushort Spec, Driver, Size, Extra;
+        public uint Fields;
+        public int X, Y;
+        public uint Orientation, FixedOutput;
+        public short Color, Duplex, YResolution, TTOption, Collate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string Form;
+        public ushort LogPixels;
+        public uint Bits, Width, Height, Flags, Frequency, IcmMethod, IcmIntent, MediaType, DitherType, Reserved1, Reserved2, PanningWidth, PanningHeight;
+    }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string device, int mode, ref DisplayMode value);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int ChangeDisplaySettingsW(ref DisplayMode value, uint flags);
+    static DisplayMode originalMode;
+    static bool modeSaved;
+    static DisplayMode NewMode() { return new DisplayMode { Size=(ushort)Marshal.SizeOf(typeof(DisplayMode)) }; }
+    public static string ChangeResolution() {
+        originalMode = NewMode();
+        if (!EnumDisplaySettingsW(null, -1, ref originalMode)) return "unavailable: current mode";
+        for (int i = 0; i < 1000; i++) {
+            var candidate = NewMode();
+            if (!EnumDisplaySettingsW(null, i, ref candidate)) break;
+            if (candidate.Width < 800 || candidate.Height < 600 || candidate.Bits != originalMode.Bits || candidate.Frequency != originalMode.Frequency ||
+                (candidate.Width == originalMode.Width && candidate.Height == originalMode.Height)) continue;
+            candidate.Fields = 0x00080000 | 0x00100000;
+            if (ChangeDisplaySettingsW(ref candidate, 2) != 0) continue;
+            modeSaved = true;
+            int result = ChangeDisplaySettingsW(ref candidate, 0);
+            if (result != 0) throw new InvalidOperationException("Could not change isolated display mode: " + result);
+            return originalMode.Width + "x" + originalMode.Height + " -> " + candidate.Width + "x" + candidate.Height;
+        }
+        return "unavailable: no alternative mode";
+    }
+    public static void RestoreResolution() {
+        if (!modeSaved) return;
+        originalMode.Fields = 0x00080000 | 0x00100000;
+        int result = ChangeDisplaySettingsW(ref originalMode, 0);
+        if (result != 0) throw new InvalidOperationException("Could not restore isolated display mode: " + result);
+        modeSaved = false;
+    }
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr hwnd, System.Text.StringBuilder text, int size);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -147,6 +190,20 @@ public static class WebPreviewProbe {
         };
         EnumWindows((hwnd, param) => { collect(hwnd, param); EnumChildWindows(hwnd, collect, IntPtr.Zero); return true; }, IntPtr.Zero);
         return string.Join("|", items);
+    }
+    public static int[] DesktopGeometry(uint expectedPid) {
+        IntPtr found = IntPtr.Zero;
+        WindowCallback find = (hwnd, param) => {
+            uint pid; GetWindowThreadProcessId(hwnd, out pid);
+            var name = new System.Text.StringBuilder(128);
+            GetWindowTextW(hwnd, name, name.Capacity);
+            if (pid == expectedPid && name.ToString() == "Rust wallpaper web experiment") found = hwnd;
+            return true;
+        };
+        EnumWindows((hwnd, param) => { find(hwnd, param); EnumChildWindows(hwnd, find, IntPtr.Zero); return true; }, IntPtr.Zero);
+        Rect host, parent;
+        if (found == IntPtr.Zero || !GetWindowRect(found, out host) || !GetWindowRect(GetParent(found), out parent)) return null;
+        return new int[] { host.Left, host.Top, host.Right, host.Bottom, parent.Left, parent.Top, parent.Right, parent.Bottom };
     }
 }
 '@
@@ -621,6 +678,51 @@ try {
     $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     if ($hosts.Count -ne 1) { throw 'Expected one HTML host before Explorer restart.' }
     $webHostId = $hosts[0].ProcessId
+    $beforeGeometry = [WebPreviewProbe]::DesktopGeometry([uint32]$webHostId)
+    if ($null -eq $beforeGeometry) { throw 'Could not inspect HTML desktop geometry.' }
+    try {
+        $resolutionChange = [WebPreviewProbe]::ChangeResolution()
+        if ($resolutionChange -like 'unavailable:*') {
+            Write-Output ('HTML display resize check skipped: ' + $resolutionChange)
+        } else {
+            $resized = $false
+            for ($i = 0; $i -lt 80; $i++) {
+                Start-Sleep -Milliseconds 250
+                $geometry = [WebPreviewProbe]::DesktopGeometry([uint32]$webHostId)
+                if ($null -ne $geometry -and ($geometry[0..3] -join ',') -eq ($geometry[4..7] -join ',') -and
+                    ($geometry[4..7] -join ',') -ne ($beforeGeometry[4..7] -join ',')) { $resized = $true; break }
+            }
+            if (-not $resized) { throw 'HTML wallpaper did not follow the changed display geometry.' }
+            if (-not [WebPreviewProbe]::ClickControl($controlWindow, 112)) { throw 'Could not pause before restoring display size.' }
+            Start-Sleep -Seconds 4
+            [WebPreviewProbe]::RestoreResolution()
+            $restoredGeometry = $false
+            for ($i = 0; $i -lt 100; $i++) {
+                Start-Sleep -Milliseconds 250
+                $geometry = [WebPreviewProbe]::DesktopGeometry([uint32]$webHostId)
+                if ($null -ne $geometry -and ($geometry[0..3] -join ',') -eq ($beforeGeometry[0..3] -join ',')) { $restoredGeometry = $true; break }
+            }
+            if (-not $restoredGeometry) { throw 'Paused HTML wallpaper did not recover the original display geometry.' }
+            Start-Sleep -Seconds 5
+            $displayPaused = Get-TestFrame (Get-TestPixel 200 125)
+            if (-not $displayPaused) { throw 'Paused HTML frame was not visible after display resize.' }
+            for ($i = 0; $i -lt 6; $i++) {
+                Start-Sleep -Milliseconds 400
+                if ((Get-TestFrame (Get-TestPixel 200 125)) -ne $displayPaused) { throw 'HTML animation resumed unexpectedly after display resize.' }
+            }
+            if (-not [WebPreviewProbe]::ClickControl($controlWindow, 112)) { throw 'Could not resume after display resize.' }
+            $displayResumed = ''
+            for ($i = 0; $i -lt 40 -and $displayResumed -notmatch 'MGM|GMG'; $i++) {
+                Start-Sleep -Milliseconds 250
+                $frame = Get-TestFrame (Get-TestPixel 200 125)
+                if ($frame -and ($displayResumed.Length -eq 0 -or $displayResumed[$displayResumed.Length - 1] -ne $frame[0])) { $displayResumed += $frame }
+            }
+            if ($displayResumed -notmatch 'MGM|GMG') { throw 'HTML animation did not resume after display resize.' }
+            Write-Output ('HTML display resize check: ' + $resolutionChange + '; paused=' + $displayPaused + '; resumed=' + $displayResumed)
+        }
+    } finally {
+        [WebPreviewProbe]::RestoreResolution()
+    }
     $oldShellId = [WebPreviewProbe]::ShellProcessId()
     $shell = if ($oldShellId -ne 0) { Get-Process -Id $oldShellId -ErrorAction SilentlyContinue } else { $null }
     $expectedExplorer = Join-Path $env:WINDIR 'explorer.exe'
