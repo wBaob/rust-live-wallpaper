@@ -720,8 +720,13 @@ try {
             }
             if (-not $restoredGeometry) { throw 'Paused HTML wallpaper did not recover the original display geometry.' }
             Start-Sleep -Seconds 5
-            $stateAfterResize = (Get-TestPixel 250 250).ToArgb()
-            if ($stateAfterResize -ne $stateBeforeResize -or (Get-TestPixel 300 300).ToArgb() -ne $stateBeforeResize) { throw 'HTML page state changed during paused display resize.' }
+            $after250 = Get-TestPixel 250 250
+            $after300 = Get-TestPixel 300 300
+            $stateAfterResize = $after250.ToArgb()
+            if ($stateAfterResize -ne $stateBeforeResize -or $after300.ToArgb() -ne $stateBeforeResize) {
+                Write-Output ('HTML state diagnostics: before=' + $markerBefore.ToString() + '; after250=' + $after250.ToString() + '; after300=' + $after300.ToString() + '; window250=' + [WebPreviewProbe]::WindowAt(250, 250) + '; hostWindows=' + [WebPreviewProbe]::OwnedWindows([uint32]$webHostId))
+                throw 'HTML page state changed during paused display resize.'
+            }
             $displayPaused = Get-TestFrame (Get-TestPixel 200 125)
             if (-not $displayPaused) { throw 'Paused HTML frame was not visible after display resize.' }
             for ($i = 0; $i -lt 6; $i++) {
