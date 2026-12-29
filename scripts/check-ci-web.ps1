@@ -68,7 +68,7 @@ public static class WebPreviewProbe {
             if (!EnumDisplaySettingsW(null, i, ref candidate)) break;
             if (candidate.Width < 800 || candidate.Height < 600 || candidate.Bits != originalMode.Bits || candidate.Frequency != originalMode.Frequency ||
                 (candidate.Width == originalMode.Width && candidate.Height == originalMode.Height)) continue;
-            candidate.Fields = 0x00080000 | 0x00100000;
+            candidate.Fields = 0x00040000 | 0x00080000 | 0x00100000 | 0x00400000;
             if (ChangeDisplaySettingsW(ref candidate, 2) != 0) continue;
             modeSaved = true;
             int result = ChangeDisplaySettingsW(ref candidate, 0);
@@ -79,7 +79,7 @@ public static class WebPreviewProbe {
     }
     public static void RestoreResolution() {
         if (!modeSaved) return;
-        originalMode.Fields = 0x00080000 | 0x00100000;
+        originalMode.Fields = 0x00040000 | 0x00080000 | 0x00100000 | 0x00400000;
         int result = ChangeDisplaySettingsW(ref originalMode, 0);
         if (result != 0) throw new InvalidOperationException("Could not restore isolated display mode: " + result);
         modeSaved = false;
