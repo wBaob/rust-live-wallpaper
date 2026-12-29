@@ -72,8 +72,11 @@ A timeout is reported as an error; it does not establish why the browser failed
 to start. For a managed desktop start, the new HTML window stays hidden until
 navigation completes. On both isolated runner images, the previous synthetic
 wallpaper remained animated while a replacement loaded and after the test
-terminated the new host; the saved assignment also remained unchanged. This
-does not establish seamless transitions for every page or display configuration.
+terminated the new host; the saved assignment also remained unchanged. A
+separate synthetic replacement while Pause all was active showed no repeated
+color changes in 125 ms samples, retained a still frame, and resumed afterward.
+These samples cannot exclude brief changes between observations or establish
+seamless transitions for every page or display configuration.
 After a gap of at least three seconds in its event loop, the HTML host gives
 pending startup, pause, and snapshot operations a fresh timeout and restarts
 any unfinished recovery stability observation. This heuristic can also trigger
