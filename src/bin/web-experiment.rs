@@ -90,6 +90,12 @@ mod preview {
         }
     }
 
+    fn refresh_stability(ready_at: &mut Option<Duration>, elapsed: Duration) {
+        if ready_at.is_some() {
+            *ready_at = Some(elapsed);
+        }
+    }
+
     fn encode_segment(value: &str) -> String {
         let mut result = String::new();
         for byte in value.bytes() {
@@ -637,19 +643,10 @@ mod preview {
             if ready.get() && ready_at.is_none() {
                 ready_at = Some(session_started.elapsed());
             }
-            if desktop
-                && (unsafe { IsWindow(window) } == 0 || surface.as_ref().is_some_and(surface_lost))
-            {
-                return Ok(SessionEnd::DesktopLost {
-                    stable: recovery::stable(ready_at, session_started.elapsed()),
-                });
-            }
-            if let Some(error) = failure.borrow_mut().take() {
-                return Err(error);
-            }
             let now = Instant::now();
             if timing::interrupted(previous_tick, now) {
                 display_retry = monitors::DisplayRetry::default();
+                refresh_stability(&mut ready_at, session_started.elapsed());
                 refresh_web_timers(
                     now,
                     ready.get(),
@@ -660,6 +657,16 @@ mod preview {
                 );
             }
             previous_tick = now;
+            if desktop
+                && (unsafe { IsWindow(window) } == 0 || surface.as_ref().is_some_and(surface_lost))
+            {
+                return Ok(SessionEnd::DesktopLost {
+                    stable: recovery::stable(ready_at, session_started.elapsed()),
+                });
+            }
+            if let Some(error) = failure.borrow_mut().take() {
+                return Err(error);
+            }
             if desktop && last_display_check.elapsed() >= Duration::from_secs(2) {
                 last_display_check = now;
                 match current_placement(surface.as_ref(), monitor) {
@@ -979,6 +986,20 @@ mod preview {
             assert_eq!(startup, resumed + STARTUP_TIMEOUT);
             assert_eq!(pause, Some(later));
             assert_eq!(capture, None);
+        }
+
+        #[test]
+        fn interruption_does_not_make_a_session_stable() {
+            let mut ready_at = Some(Duration::from_secs(1));
+            let resumed = Duration::from_secs(31);
+            assert!(recovery::stable(ready_at, resumed));
+            refresh_stability(&mut ready_at, resumed);
+            assert!(!recovery::stable(ready_at, resumed));
+            assert!(recovery::stable(ready_at, resumed + recovery::STABLE_TIME));
+
+            let mut not_ready = None;
+            refresh_stability(&mut not_ready, resumed);
+            assert_eq!(not_ready, None);
         }
 
         #[test]
