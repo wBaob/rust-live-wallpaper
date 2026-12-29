@@ -178,6 +178,11 @@ public static class WebPreviewProbe {
         return GetClassNameW(hwnd, name, name.Capacity) > 0 ? name.ToString() : "?";
     }
     public static string ForegroundClass() { return ClassName(GetForegroundWindow()); }
+    public static string WindowAt(int x, int y) {
+        IntPtr root = GetAncestor(WindowFromPoint(new Point { X=x, Y=y }), 2);
+        uint pid; GetWindowThreadProcessId(root, out pid);
+        return ClassName(root) + ":pid=" + pid;
+    }
     public static bool CloseExplorerAt(int x, int y, uint shellPid) {
         var root = GetAncestor(WindowFromPoint(new Point { X=x, Y=y }), 2);
         uint pid; GetWindowThreadProcessId(root, out pid);
@@ -747,6 +752,10 @@ try {
             if ($newShellId -ne 0 -and $newShellId -ne $oldShellId) { break }
         }
         if ($newShellId -eq 0 -or $newShellId -eq $oldShellId) { throw 'Isolated Explorer did not restart.' }
+        $newShell = Get-Process -Id $newShellId -ErrorAction Stop
+        if ($newShell.SessionId -ne (Get-Process -Id $PID).SessionId -or $newShell.Path -ine $expectedExplorer) {
+            throw 'Restarted isolated runner shell could not be verified.'
+        }
         [WebPreviewProbe]::Hide($controlWindow)
         [void][WebPreviewProbe]::HideTerminalAt(200, 125)
         [void][WebPreviewProbe]::CloseExplorerAt(200, 125, $newShellId)
@@ -775,10 +784,16 @@ try {
     $restored = ''
     for ($i = 0; $i -lt 120 -and $restored -notmatch 'MGM|GMG'; $i++) {
         Start-Sleep -Milliseconds 250
+        [void][WebPreviewProbe]::CloseExplorerAt(200, 125, $newShellId)
         $frame = Get-TestFrame (Get-TestPixel 200 125)
         if ($frame -and ($restored.Length -eq 0 -or $restored[$restored.Length - 1] -ne $frame[0])) { $restored += $frame }
     }
-    if ($restored -notmatch 'MGM|GMG') { throw 'Saved HTML wallpaper did not restore.' }
+    if ($restored -notmatch 'MGM|GMG') {
+        $restoreHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+        $restoreWindows = @($restoreHosts | ForEach-Object { [WebPreviewProbe]::OwnedWindows([uint32]$_.ProcessId) }) -join '|'
+        Write-Output ('HTML restore diagnostics: sequence=' + $restored + '; windowAt=' + [WebPreviewProbe]::WindowAt(200, 125) + '; hostWindows=' + $restoreWindows)
+        throw 'Saved HTML wallpaper did not restore.'
+    }
     $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
     if ($markers.Count -ne 1) { throw 'Preview, playback and restore did not reuse the assignment profile.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $secondPage) -or
@@ -822,6 +837,7 @@ try {
     $restartSequence = ''
     for ($i = 0; $i -lt 120 -and $restartSequence -notmatch 'MGM|GMG'; $i++) {
         Start-Sleep -Milliseconds 250
+        [void][WebPreviewProbe]::CloseExplorerAt(200, 125, $newShellId)
         $frame = Get-TestFrame (Get-TestPixel 200 125)
         if ($frame -and ($restartSequence.Length -eq 0 -or $restartSequence[$restartSequence.Length - 1] -ne $frame[0])) { $restartSequence += $frame }
     }
