@@ -538,8 +538,6 @@ $controlStart = [System.Diagnostics.ProcessStartInfo]::new()
 $controlStart.FileName = $controlExe
 $controlStart.UseShellExecute = $false
 $controlStart.Environment['LOCALAPPDATA'] = $controlData
-$traceFile = Join-Path $work 'web-recovery-trace.txt'
-$controlStart.Environment['WALLPAPER_WEB_RECOVERY_TRACE'] = $traceFile
 $control = [System.Diagnostics.Process]::Start($controlStart)
 $controlWindow = [IntPtr]::Zero
 $terminal = [IntPtr]::Zero
@@ -722,7 +720,6 @@ try {
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop HTML after restart.' }
     Write-Output ('Control HTML check: preview=' + $previewSequence + '; animated=' + $sequence + '; paused=' + $controlPaused + '; resumed=' + $controlResumed + '; restored=' + $restored + '; rotated=True; restart=' + $restartSequence + '; profiles=' + $markers.Count)
 } finally {
-    if ([IO.File]::Exists($traceFile)) { Write-Output ('HTML recovery trace: ' + ((Get-Content -LiteralPath $traceFile) -join ' | ')) }
     if ($controlWindow -ne [IntPtr]::Zero -and [WebPreviewProbe]::Exists($controlWindow)) {
         Write-Output ('Control status at cleanup: ' + [WebPreviewProbe]::ControlText($controlWindow, 130))
     }

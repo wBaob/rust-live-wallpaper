@@ -45,7 +45,9 @@ during a pause; this behavior is experimental. Snapshots are limited to 32 milli
 pixels and a 128 MiB encoded response; a larger capture stops the host with an
 error when pausing. Desktop
 mode is experimental: after a desktop host or Explorer window is lost, it retries
-up to 20 times to reconnect. Recovery across configurations is not established;
+up to 20 times to reconnect. On isolated GitHub-hosted Windows Server 2022 and
+Windows latest runners, the same host process resumed visible HTML animation after
+Explorer restarted. Recovery across other configurations is not established;
 display changes, mixed DPI, and physical multi-monitor setups are not handled or
 verified. Optional desktop flags
 `--pause-when-fullscreen` and `--pause-on-battery` request automatic pausing;

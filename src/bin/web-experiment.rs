@@ -128,19 +128,6 @@ mod preview {
         value.to_string()
     }
 
-    fn recovery_trace(message: &str) {
-        if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
-            || env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
-        {
-            return;
-        }
-        if let Some(path) = env::var_os("WALLPAPER_WEB_RECOVERY_TRACE") {
-            if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
-                let _ = writeln!(file, "{message}");
-            }
-        }
-    }
-
     #[derive(Debug, PartialEq, Eq)]
     struct Options {
         seconds: Option<u64>,
@@ -299,11 +286,6 @@ mod preview {
             )? {
                 SessionEnd::Finished => return Ok(()),
                 SessionEnd::DesktopLost { stable } => {
-                    recovery_trace(if stable {
-                        "desktop lost after stable session"
-                    } else {
-                        "desktop lost before stable session"
-                    });
                     if budget.on_loss(stable).is_none() {
                         return Err("Desktop did not recover after 20 attempts.".into());
                     }
@@ -339,7 +321,6 @@ mod preview {
         announced: &mut bool,
         end: &mut Option<Instant>,
     ) -> Result<SessionEnd, String> {
-        recovery_trace("session start");
         let desktop = options.desktop;
         let monitor = &options.monitor;
         let pause_fullscreen = options.pause_fullscreen;
@@ -349,7 +330,6 @@ mod preview {
         let notify_ready = options.notify_ready;
         let surface = if desktop {
             let Some(surface) = (unsafe { desktop_surface::locate(true)? }) else {
-                recovery_trace("surface unavailable");
                 return Ok(SessionEnd::DesktopLost { stable: false });
             };
             Some(surface)
@@ -615,7 +595,6 @@ mod preview {
                 }
             }
             if ready.get() && ready_at.is_none() {
-                recovery_trace("navigation ready");
                 ready_at = Some(session_started.elapsed());
             }
             if desktop
@@ -626,7 +605,6 @@ mod preview {
                 });
             }
             if let Some(error) = failure.borrow_mut().take() {
-                recovery_trace("browser reported an error");
                 return Err(error);
             }
             if !pause_in_flight.get() {
@@ -792,11 +770,6 @@ mod preview {
                     && paused != applied_pause.get()
                     && (!paused || snapshot.is_some())
                 {
-                    recovery_trace(if paused {
-                        "request pause"
-                    } else {
-                        "request resume"
-                    });
                     if paused {
                         host.controller().set_visible(false).map_err(error)?;
                         controller_hidden = true;
