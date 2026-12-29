@@ -902,6 +902,12 @@ try {
         if ($frame -and ($oldDuringLoad.Length -eq 0 -or $oldDuringLoad[$oldDuringLoad.Length - 1] -ne $frame[0])) { $oldDuringLoad += $frame }
     }
     if ($oldDuringLoad -notmatch 'MGM|GMG') { throw 'Active HTML wallpaper was not visible while its replacement loaded.' }
+    $loadingHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+    $duringLoadSettings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $duringLoadPage = if ($duringLoadSettings.assignments.Count -eq 1) { -join ($duringLoadSettings.assignments[0].media | ForEach-Object { [char]$_ }) } else { '' }
+    if (@($loadingHosts | Where-Object { $_.ProcessId -eq $stableHostId }).Count -ne 1 -or
+        @($loadingHosts | Where-Object { $_.ProcessId -eq $failedCandidate.ProcessId }).Count -ne 1 -or
+        $duringLoadPage -ne $stablePage) { throw 'HTML replacement was not pending while the previous wallpaper was observed.' }
     $candidateProcess = Get-Process -Id $failedCandidate.ProcessId -ErrorAction Stop
     if ($candidateProcess.Path -ine $exe -or $candidateProcess.SessionId -ne $control.SessionId) { throw 'Replacement host could not be verified for isolated failure test.' }
     $candidateProcess.Kill()
