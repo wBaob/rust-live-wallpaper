@@ -1629,6 +1629,24 @@ try {
     }
     Write-Output ('Auto-change exhausted-library check: failureSeen=' + $failureSeen + '; stopped=' + $stoppedAfterFailure + '; originalHostKept=' + $activeKept + '; fieldKept=' + $fieldKept)
     if (-not $failureSeen -or -not $stoppedAfterFailure -or -not $activeKept -or -not $fieldKept) { throw 'Auto-change restarted or lost the active wallpaper after exhausting candidates.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $badProject) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 116) -or
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 122)) { throw 'Could not start rotation with an invalid project.' }
+    $projectSkipped = $false
+    $projectRotationStopped = $false
+    for ($i = 0; $i -lt 160; $i++) {
+        Start-Sleep -Milliseconds 250
+        $statusText = [WallpaperWindowProbe]::ControlStatus($appWindow)
+        $projectSkipped = $projectSkipped -or $statusText -match '^Auto-change skipped an unavailable or invalid project'
+        $projectRotationStopped = $projectSkipped -and -not [WallpaperWindowProbe]::IsChecked($appWindow, 122)
+        if ($projectRotationStopped) { break }
+    }
+    $projectRotationHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    if (-not $projectSkipped -or -not $projectRotationStopped -or $projectRotationHosts.Count -ne 1 -or
+        $projectRotationHosts[0].ProcessId -ne $activePid -or -not [WallpaperWindowProbe]::SelectLibraryItem($appWindow, 2) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 117)) { throw 'Auto-change did not safely skip the invalid project.' }
+    Write-Output 'Invalid project rotation check: skipped=True; originalHostKept=True'
     $savedBeforeImport = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
     $libraryBefore = @($savedBeforeImport.library | ForEach-Object { [string]::new([char[]]$_) })
     $beforeCancelHash = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash

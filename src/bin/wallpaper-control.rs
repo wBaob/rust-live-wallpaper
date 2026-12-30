@@ -1055,6 +1055,17 @@ mod ui {
             } {
                 let next = state.library[index].clone();
                 rotation.cursor = next.clone();
+                if project::is_project(&next) && project::resolve(&next).is_err() {
+                    rotation.failed.record(&next);
+                    unsafe {
+                        set_text(
+                            state.status,
+                            "Auto-change skipped an unavailable or invalid project.",
+                        );
+                    }
+                    state.rotation = Some(rotation);
+                    return;
+                }
                 match launch_configured(
                     state,
                     &rotation.mpv,
