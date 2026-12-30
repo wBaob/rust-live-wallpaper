@@ -119,6 +119,13 @@ jobs:
           } finally {
             if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture }
           }
+      - name: Verify 8K snapshot bitmap on isolated runner
+        if: ${{ runner.environment == 'github-hosted' }}
+        shell: pwsh
+        run: |
+          $env:WALLPAPER_CI_SNAPSHOT_TESTS = '1'
+          cargo test --locked --features web-experiment --bin web-experiment creates_8k_snapshot_bitmap_on_isolated_runner
+          if ($LASTEXITCODE -ne 0) { throw '8K snapshot bitmap verification failed.' }
       - name: Build and unpack experimental archive
         shell: pwsh
         run: |

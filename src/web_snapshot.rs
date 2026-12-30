@@ -267,13 +267,22 @@ mod tests {
             eprintln!("Skipping desktop bitmap test outside the isolated CI runner.");
             return;
         }
-        use windows_sys::Win32::Graphics::Gdi::{GetObjectW, DIBSECTION};
+        use windows_sys::Win32::Graphics::Gdi::{
+            CreateCompatibleDC, DeleteDC, GdiFlush, GetObjectW, GetPixel, SelectObject, DIBSECTION,
+            HDC,
+        };
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetParent, WS_OVERLAPPED};
 
         struct Parent(HWND);
         impl Drop for Parent {
             fn drop(&mut self) {
                 unsafe { DestroyWindow(self.0) };
+            }
+        }
+        struct MemoryDc(HDC);
+        impl Drop for MemoryDc {
+            fn drop(&mut self) {
+                unsafe { DeleteDC(self.0) };
             }
         }
         let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
@@ -341,12 +350,24 @@ mod tests {
                 ),
                 (7680, 4320, 7680 * 4, 32)
             );
-            assert_eq!(info.dsBmih.biHeight, -4320);
             assert!(!info.dsBm.bmBits.is_null());
             let bitmap = unsafe { std::slice::from_raw_parts(info.dsBm.bmBits.cast::<u8>(), len) };
             for (offset, marker) in markers {
                 assert_eq!(&bitmap[offset..offset + 4], &marker);
             }
+            // GetObject may report a positive height for top-down DIBs.
+            // Read GDI coordinates to verify the actual orientation.
+            let dc = unsafe { CreateCompatibleDC(ptr::null_mut()) };
+            assert!(!dc.is_null(), "Could not create memory DC");
+            let dc = MemoryDc(dc);
+            let previous = unsafe { SelectObject(dc.0, snapshot.bitmap.cast()) };
+            assert!(!previous.is_null(), "Could not select snapshot bitmap");
+            assert_ne!(unsafe { GdiFlush() }, 0);
+            assert_eq!(unsafe { GetPixel(dc.0, 0, 0) }, 0x000b1621);
+            assert_eq!(unsafe { GetPixel(dc.0, 5678, 1234) }, 0x002c3742);
+            assert_eq!(unsafe { GetPixel(dc.0, 7679, 4319) }, 0x004d5863);
+            assert!(!unsafe { SelectObject(dc.0, previous) }.is_null());
+            drop(dc);
             let window = snapshot.window();
             drop(snapshot);
             assert_eq!(
