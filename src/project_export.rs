@@ -148,7 +148,12 @@ fn export_bounded(
         if cancelled() {
             return Err("Export canceled.".into());
         }
-        if settings::same_library_entry(&relative, Path::new("project.rlwp")) {
+        if relative.components().next().is_some_and(|component| {
+            settings::same_library_entry(
+                Path::new(component.as_os_str()),
+                Path::new("project.rlwp"),
+            )
+        }) {
             return Err("An asset conflicts with the exported project file.".into());
         }
         let input = project_folder.join(&relative);
@@ -481,6 +486,33 @@ mod tests {
         )
         .is_err());
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn rejects_a_folder_that_would_conflict_with_the_exported_descriptor() {
+        let (base, project, output) = fixture();
+        let reserved = project.parent().unwrap().join("project.rlwp");
+        fs::create_dir(&reserved).unwrap();
+        fs::write(reserved.join("scene.html"), b"scene").unwrap();
+        fs::write(reserved.join("style.css"), b"style").unwrap();
+        for (source, assets) in [
+            ("project.rlwp/scene.html", ""),
+            ("scene.html", "PROJECT.RLWP/style.css"),
+        ] {
+            let error = export(
+                &project,
+                "Scene",
+                source,
+                assets,
+                &output,
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+            assert!(error.contains("conflicts with the exported project file"));
+            assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        }
+        assert_eq!(fs::read(reserved.join("scene.html")).unwrap(), b"scene");
         fs::remove_dir_all(base).unwrap();
     }
 
