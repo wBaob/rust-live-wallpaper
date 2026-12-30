@@ -1,12 +1,16 @@
 //! Small versioned local wallpaper project descriptors.
 use crate::library_import;
 use std::{
-    fs::{File, OpenOptions},
-    io::{Read, Write},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    os::windows::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
+use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
 
 const MAX_BYTES: u64 = 32768;
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn is_project(path: &Path) -> bool {
     path.extension()
@@ -59,26 +63,75 @@ pub fn create_next_to(media: &Path) -> Result<PathBuf, String> {
     if json.len() as u64 > MAX_BYTES {
         return Err("Project file would be too large.".into());
     }
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&destination)
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                "A project with that name already exists; it was not changed.".to_string()
-            } else {
-                format!("Could not create project: {e}")
-            }
-        })?;
-    output
-        .write_all(&json)
-        .and_then(|_| output.sync_all())
-        .map_err(|e| {
-            format!(
-                "Could not finish writing project: {e}. The new project file may be incomplete."
-            )
-        })?;
+    write_new(&destination, |output| output.write_all(&json)).map_err(|e| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            "A project with that name already exists; it was not changed.".to_string()
+        } else {
+            format!("Could not create project: {e}")
+        }
+    })?;
     Ok(destination)
+}
+
+struct TemporaryPath {
+    path: PathBuf,
+    cleanup: bool,
+}
+impl Drop for TemporaryPath {
+    fn drop(&mut self) {
+        if self.cleanup {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Finish a sibling temporary file before publishing it, without replacing a destination.
+fn write_new(
+    destination: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    let folder = destination
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing project folder"))?;
+    let mut temporary = None;
+    for _ in 0..32 {
+        let number = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = folder.join(format!(".rlwp-{}-{number}.tmp", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => {
+                temporary = Some((path, file));
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let (path, mut file) =
+        temporary.ok_or_else(|| io::Error::other("could not reserve a temporary project file"))?;
+    let mut temporary = TemporaryPath {
+        path,
+        cleanup: true,
+    };
+    let written = write(&mut file).and_then(|_| file.sync_all());
+    drop(file);
+    written?;
+    let from: Vec<u16> = temporary
+        .path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let to: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let moved = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+    if moved == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    temporary.cleanup = false;
+    Ok(())
 }
 
 /// Resolve a project to its existing media file. Other inputs pass through unchanged.
@@ -185,6 +238,59 @@ mod tests {
         assert!(resolve(&manifest).is_err());
         fs::remove_dir(link).unwrap();
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_write_never_publishes_partial_project() {
+        let folder = std::env::temp_dir().join(format!(
+            "wallpaper-create-failure-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&folder).unwrap();
+        let destination = folder.join("project.rlwp");
+        let result = write_new(&destination, |output| {
+            output.write_all(b"partial")?;
+            Err(io::Error::other("simulated write failure"))
+        });
+        assert!(result.is_err());
+        assert!(!destination.exists());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn competing_creations_do_not_replace_a_project() {
+        use std::sync::{Arc, Barrier};
+        let folder = std::env::temp_dir().join(format!(
+            "wallpaper-create-race-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&folder).unwrap();
+        let media = folder.join("scene.gif");
+        fs::write(&media, b"fixture").unwrap();
+        let barrier = Arc::new(Barrier::new(3));
+        let workers: Vec<_> = (0..2)
+            .map(|_| {
+                let barrier = Arc::clone(&barrier);
+                let media = media.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    create_next_to(&media)
+                })
+            })
+            .collect();
+        barrier.wait();
+        let results: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        let project = results.into_iter().find_map(Result::ok).unwrap();
+        assert_eq!(resolve(&project).unwrap(), media);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

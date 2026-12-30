@@ -26,7 +26,9 @@ trusted HTML file in the same folder or a subfolder. For example:
 Save this as `rain.rlwp` beside the `assets` folder, then select it in the
 control window. To create a single-source project without editing JSON, select a
 media file and choose **Create project**. The app creates a descriptor beside the
-source, selects it, and refuses to overwrite an existing file. Projects can be previewed, added to the library, started, and
+source, selects it, and refuses to overwrite an existing file. The descriptor
+is written to a temporary file before it is published; an abrupt process exit
+or failed cleanup may leave a `.rlwp-*.tmp` file beside the source. Projects can be previewed, added to the library, started, and
 restored like local media. The project file is saved as the assignment; moving
 it requires updating that saved path. The source must exist, use a supported
 extension, and resolve inside the project folder. Paths are checked when the

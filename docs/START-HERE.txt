@@ -35,8 +35,9 @@ An experimental .rlwp project is a JSON file such as
 an existing supported file in the project folder or its subfolders. Select the
 project to preview, start, save, or restore it. Select a media file and choose
 Create project to create and select a descriptor next to the source without
-overwriting an existing file. HTML still requires trust and WebView2. This
-single-source format has no layer editor or packaging yet.
+overwriting an existing file. An interrupted write or failed cleanup may leave a
+.rlwp-*.tmp file beside the source. HTML still requires trust and WebView2.
+This single-source format has no layer editor or packaging yet.
 
 Use Add file to keep the current wallpaper path in the library. Entries show
 the filename followed by its folder. Choose an entry

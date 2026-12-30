@@ -1911,7 +1911,8 @@ try {
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 136) -or
         [WallpaperWindowProbe]::ControlStatus($appWindow) -notmatch '^A project with that name already exists' -or
-        (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash -ne $createdHash) { throw 'Creating a duplicate project changed an existing file.' }
+        (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash -ne $createdHash -or
+        @(Get-ChildItem -LiteralPath $work -Filter '.rlwp-*.tmp' -Force).Count -ne 0) { throw 'Creating a duplicate project changed an existing file or left a temporary file.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoProject) -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not preview video project.' }
     $projectPreview = $false
