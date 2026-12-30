@@ -1979,6 +1979,23 @@ try {
     }
     if (-not $assetsRestored) { throw 'Edited project assets were not restored.' }
     Write-Output ('Project editor check: loaded=True; invalidRejected=True; separateCopy=True; assetsRestored=True; selectionChangedDuringSave=' + $changedWhileSaving + '; selectionKept=' + $selectionKept)
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 143)) { throw 'Could not check project files.' }
+    $checkOkay = $false
+    for ($i = 0; $i -lt 40 -and -not $checkOkay; $i++) {
+        Start-Sleep -Milliseconds 250
+        $checkOkay = [WallpaperWindowProbe]::ControlEnabled($appWindow, 143) -and
+            [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Opened 2 project file\(s\)'
+    }
+    if (-not $checkOkay -or -not [WallpaperWindowProbe]::SetControlText($appWindow, 142, "export-extra.txt`r`nmissing-asset.txt") -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 143)) { throw 'Could not check a missing asset.' }
+    $missingReported = $false
+    for ($i = 0; $i -lt 40 -and -not $missingReported; $i++) {
+        Start-Sleep -Milliseconds 250
+        $missingReported = [WallpaperWindowProbe]::ControlEnabled($appWindow, 143) -and
+            [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^1 of 3 project file\(s\) unavailable: missing-asset.txt'
+    }
+    if (-not $missingReported -or -not [WallpaperWindowProbe]::SetControlText($appWindow, 142, 'export-extra.txt')) { throw 'Missing project asset was not reported.' }
+    Write-Output 'Project file check: accessible=True; missingReported=True'
     if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 141)) { throw 'Could not open project export.' }
     $exportDialog = [IntPtr]::Zero
     for ($i = 0; $i -lt 40 -and $exportDialog -eq [IntPtr]::Zero; $i++) {

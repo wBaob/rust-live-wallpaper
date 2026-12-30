@@ -185,6 +185,7 @@ mod ui {
     const EDITOR_SAVE: usize = 140;
     const EDITOR_EXPORT: usize = 141;
     const EDITOR_ASSETS: usize = 142;
+    const EDITOR_CHECK: usize = 143;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -195,6 +196,9 @@ mod ui {
     const TRAY_EXIT: u32 = 203;
     const TRAY_PAUSE: u32 = 204;
     enum EditorOutcome {
+        Checked {
+            result: Result<project::FileInspection, String>,
+        },
         Exported {
             result: Result<PathBuf, String>,
         },
@@ -214,6 +218,7 @@ mod ui {
     struct EditorTask {
         receiver: Receiver<EditorOutcome>,
         cancel_export: Option<Arc<AtomicBool>>,
+        cancel_check: Option<Arc<AtomicBool>>,
     }
     struct FolderScan {
         receiver: Receiver<Result<Vec<PathBuf>, String>>,
@@ -357,6 +362,7 @@ mod ui {
         editor_create: HWND,
         editor_export: HWND,
         editor_assets: HWND,
+        editor_check: HWND,
         editor_base: Option<PathBuf>,
         editor_task: Option<EditorTask>,
         players: Sessions<Player>,
@@ -1907,6 +1913,7 @@ mod ui {
                 state.editor_create,
                 state.editor_export,
                 state.editor_assets,
+                state.editor_check,
             ] {
                 EnableWindow(control, if busy { 0 } else { 1 });
             }
@@ -1935,6 +1942,7 @@ mod ui {
                 state.editor_task = Some(EditorTask {
                     receiver,
                     cancel_export: None,
+                    cancel_check: None,
                 });
                 set_editor_busy(state, true);
                 "Creating project...".into()
@@ -1961,6 +1969,7 @@ mod ui {
                 state.editor_task = Some(EditorTask {
                     receiver,
                     cancel_export: None,
+                    cancel_check: None,
                 });
                 set_editor_busy(state, true);
                 "Loading project...".into()
@@ -1999,6 +2008,7 @@ mod ui {
                 state.editor_task = Some(EditorTask {
                     receiver,
                     cancel_export: None,
+                    cancel_check: None,
                 });
                 set_editor_busy(state, true);
                 "Saving project copy...".into()
@@ -2042,6 +2052,7 @@ mod ui {
                 state.editor_task = Some(EditorTask {
                     receiver,
                     cancel_export: Some(cancelled),
+                    cancel_check: None,
                 });
                 set_editor_busy(state, true);
                 unsafe {
@@ -2053,6 +2064,48 @@ mod ui {
             Err(error) => format!("Could not start project export: {error}"),
         }
     }
+    fn start_editor_check(state: &mut State) -> String {
+        if state.editor_task.is_some() {
+            return "A project operation is already running.".into();
+        }
+        let Some(base) = state.editor_base.clone() else {
+            return "Load a project before checking files.".into();
+        };
+        let title = unsafe { text(state.editor_title) };
+        let source = unsafe { text(state.editor_source) };
+        let assets = unsafe { text(state.editor_assets) };
+        let (Some(title), Some(source), Some(assets)) =
+            (title.to_str(), source.to_str(), assets.to_str())
+        else {
+            return "Project title, source, and asset paths must be Unicode.".into();
+        };
+        let (title, source, assets) = (title.to_owned(), source.to_owned(), assets.to_owned());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("wallpaper-project-check".into())
+            .spawn(move || {
+                let result =
+                    project::inspect_files(&base, &title, &source, &assets, &worker_cancelled);
+                let _ = sender.send(EditorOutcome::Checked { result });
+            }) {
+            Ok(_) => {
+                state.editor_task = Some(EditorTask {
+                    receiver,
+                    cancel_export: None,
+                    cancel_check: Some(cancelled),
+                });
+                set_editor_busy(state, true);
+                unsafe {
+                    set_text(state.editor_check, "Cancel check");
+                    EnableWindow(state.editor_check, 1);
+                }
+                "Checking project files...".into()
+            }
+            Err(error) => format!("Could not start file check: {error}"),
+        }
+    }
     fn finish_editor_task(
         state: &mut State,
         result: Result<EditorOutcome, TryRecvError>,
@@ -2060,6 +2113,7 @@ mod ui {
         state.editor_task = None;
         unsafe {
             set_text(state.editor_export, "Export project...");
+            set_text(state.editor_check, "Check files");
         }
         set_editor_busy(state, false);
         match result {
@@ -2094,6 +2148,8 @@ mod ui {
             | Ok(EditorOutcome::Created {
                 result: Err(error), ..
             }) => error,
+            Ok(EditorOutcome::Checked { result: Ok(report) }) => report.summary(),
+            Ok(EditorOutcome::Checked { result: Err(error) }) => error,
             Ok(EditorOutcome::Exported { result: Ok(path) }) => {
                 format!("Exported project to {}.", path.display())
             }
@@ -2991,6 +3047,17 @@ mod ui {
                     30,
                     EDITOR_EXPORT,
                 );
+                let editor_check = control(
+                    hwnd,
+                    "BUTTON",
+                    "Check files",
+                    WS_TABSTOP,
+                    400,
+                    1054,
+                    155,
+                    30,
+                    EDITOR_CHECK,
+                );
                 if monitor.is_null()
                     || battery.is_null()
                     || maximized.is_null()
@@ -3024,6 +3091,7 @@ mod ui {
                     || editor_save.is_null()
                     || editor_export.is_null()
                     || editor_assets.is_null()
+                    || editor_check.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -3258,6 +3326,7 @@ mod ui {
                         editor_create: create_project_button,
                         editor_export,
                         editor_assets,
+                        editor_check,
                         editor_base: None,
                         editor_task: None,
                         players: Sessions::default(),
@@ -3359,6 +3428,25 @@ mod ui {
                                     start_editor_load(state)
                                 } else {
                                     start_editor_save(state)
+                                };
+                                set_text(state.status, &message);
+                            }
+                        });
+                    }
+                    EDITOR_CHECK if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow_mut().as_mut() {
+                                let message = if let Some(cancel) = state
+                                    .editor_task
+                                    .as_ref()
+                                    .and_then(|task| task.cancel_check.as_ref())
+                                {
+                                    cancel.store(true, Ordering::Relaxed);
+                                    EnableWindow(state.editor_check, 0);
+                                    "Canceling file check; waiting for filesystem access to finish."
+                                        .to_string()
+                                } else {
+                                    start_editor_check(state)
                                 };
                                 set_text(state.status, &message);
                             }

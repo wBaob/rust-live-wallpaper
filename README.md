@@ -53,8 +53,12 @@ folder. The app creates a new numbered folder containing `project.rlwp`, the
 source, and only the additional files listed. It never replaces an existing
 export. The list is stored in version 2 edited copies and exported projects;
 version 1 projects load with an empty list. Additional assets are checked for
-existence during export. For HTML, explicitly list every local stylesheet, script,
-font, image, or other dependency; the app does not discover dependencies or
+existence during export. **Check files** opens the source and listed assets in
+the background and reports unavailable paths without reading their contents.
+The check can be canceled, but waits for the current filesystem operation; a
+check that has already finished may still report its result. Successful opening
+does not verify playback or detect unlisted dependencies. For HTML, explicitly
+list every local stylesheet, script, font, image, or other dependency; the app does not discover dependencies or
 include network resources. A missing dependency may prevent playback.
 
 Export runs in the background and can be canceled. It accepts up to 512 files

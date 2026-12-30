@@ -3,11 +3,16 @@ use crate::{library_import, settings};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::windows::ffi::OsStrExt,
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        io::AsRawHandle,
+    },
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
-use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFinalPathNameByHandleW, MoveFileExW, MOVEFILE_WRITE_THROUGH,
+};
 
 const MAX_BYTES: u64 = 32768;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -91,6 +96,31 @@ pub fn create_next_to(media: &Path) -> Result<PathBuf, String> {
         }
     })?;
     Ok(destination)
+}
+
+/// Resolve the file represented by an open handle, rather than reopening a checked path.
+pub(crate) fn opened_file_path(file: &File) -> io::Result<PathBuf> {
+    let mut buffer = vec![0u16; 32768];
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle().cast(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            0,
+        )
+    };
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length as usize >= buffer.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "asset path is too long",
+        ));
+    }
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(
+        &buffer[..length as usize],
+    )))
 }
 
 struct TemporaryPath {
@@ -362,6 +392,106 @@ pub fn prepare_export(
     Ok((data, paths))
 }
 
+pub struct FileInspection {
+    total: usize,
+    problems: Vec<(PathBuf, &'static str)>,
+}
+impl FileInspection {
+    pub fn summary(&self) -> String {
+        if self.problems.is_empty() {
+            return format!(
+                "Opened {} project file(s); contents and playback were not checked.",
+                self.total
+            );
+        }
+        let details = self
+            .problems
+            .iter()
+            .take(3)
+            .map(|(path, reason)| {
+                let label: String = path.display().to_string().chars().take(100).collect();
+                format!("{label} ({reason})")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let suffix = if self.problems.len() > 3 { ", ..." } else { "" };
+        format!(
+            "{} of {} project file(s) unavailable: {details}{suffix}.",
+            self.problems.len(),
+            self.total
+        )
+    }
+}
+
+/// Check the source and explicitly listed assets without reading their contents.
+pub fn inspect_files(
+    path: &Path,
+    title: &str,
+    source: &str,
+    assets: &str,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<FileInspection, String> {
+    inspect_files_with(path, title, source, assets, || {
+        cancelled.load(Ordering::Relaxed)
+    })
+}
+fn inspect_files_with(
+    path: &Path,
+    title: &str,
+    source: &str,
+    assets: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<FileInspection, String> {
+    if !is_project(path) || !path.is_absolute() {
+        return Err("Choose a .rlwp project file first.".into());
+    }
+    let descriptor = descriptor_from_fields(title, source, assets)?;
+    let folder = path.parent().ok_or("Project folder is unavailable.")?;
+    if cancelled() {
+        return Err("File check canceled.".into());
+    }
+    let root = folder
+        .canonicalize()
+        .map_err(|error| format!("Could not open project folder: {error}"))?;
+    let mut paths = vec![relative_asset(&descriptor.source)?];
+    for asset in descriptor.assets.as_deref().unwrap_or_default() {
+        paths.push(relative_asset(asset)?);
+    }
+    let mut problems = Vec::new();
+    for relative in &paths {
+        if cancelled() {
+            return Err("File check canceled.".into());
+        }
+        let candidate = folder.join(relative);
+        let issue = match candidate.canonicalize() {
+            Err(_) => Some("missing or inaccessible"),
+            Ok(canonical) if !canonical.starts_with(&root) => Some("outside project folder"),
+            Ok(_) => match File::open(&candidate) {
+                Err(_) => Some("cannot open"),
+                Ok(file) => match (opened_file_path(&file), file.metadata()) {
+                    (Ok(opened), Ok(metadata))
+                        if opened.starts_with(&root) && metadata.is_file() =>
+                    {
+                        None
+                    }
+                    (Ok(opened), _) if !opened.starts_with(&root) => Some("outside project folder"),
+                    _ => Some("not an accessible regular file"),
+                },
+            },
+        };
+        if let Some(issue) = issue {
+            problems.push((relative.clone(), issue));
+        }
+    }
+    if cancelled() {
+        return Err("File check canceled.".into());
+    }
+    Ok(FileInspection {
+        total: paths.len(),
+        problems,
+    })
+}
+
 /// Resolve a project to its existing media file. Other inputs pass through unchanged.
 /// This validates the current filesystem state, not future changes to it.
 pub fn resolve(path: &Path) -> Result<PathBuf, String> {
@@ -411,6 +541,16 @@ mod tests {
         )
         .unwrap();
         assert!(resolve(&manifest).is_err());
+        let report = inspect_files(
+            &manifest,
+            "Test",
+            "linked/scene.gif",
+            "",
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(report.problems.len(), 1);
+        assert!(report.summary().contains("outside project folder"));
         fs::remove_dir(link).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
@@ -520,6 +660,80 @@ mod tests {
         );
         assert_eq!(fs::read(&first).unwrap(), first_data);
         assert_eq!(fs::read(&original).unwrap(), original_bytes);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn file_inspection_reports_missing_files_without_writing() {
+        let folder = std::env::temp_dir().join(format!(
+            "wallpaper-check-project-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(folder.join("assets")).unwrap();
+        let source = folder.join("scene.html");
+        let css = folder.join("assets/style.css");
+        let manifest = folder.join("scene.rlwp");
+        fs::write(&source, b"source").unwrap();
+        fs::write(&css, b"style").unwrap();
+        fs::write(
+            &manifest,
+            br#"{"version":1,"title":"Scene","source":"scene.html"}"#,
+        )
+        .unwrap();
+        let original = fs::read(&manifest).unwrap();
+        let report = inspect_files(
+            &manifest,
+            "Scene",
+            "scene.html",
+            "assets/style.css\nmissing.js\nmissing.png",
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(report.total, 4);
+        assert_eq!(report.problems.len(), 2);
+        let summary = report.summary();
+        assert!(summary.contains("2 of 4"));
+        assert!(summary.contains("missing.js"));
+        assert!(summary.contains("missing.png"));
+        assert_eq!(fs::read(&manifest).unwrap(), original);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
+        let okay = inspect_files(
+            &manifest,
+            "Scene",
+            "scene.html",
+            "assets/style.css",
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            okay.summary(),
+            "Opened 2 project file(s); contents and playback were not checked."
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn file_inspection_can_be_canceled_without_writes() {
+        use std::cell::Cell;
+        let folder = std::env::temp_dir().join(format!(
+            "wallpaper-check-cancel-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("scene.gif"), []).unwrap();
+        fs::write(folder.join("extra.txt"), []).unwrap();
+        let manifest = folder.join("scene.rlwp");
+        fs::write(&manifest, b"not read by this check").unwrap();
+        let calls = Cell::new(0);
+        let result = inspect_files_with(&manifest, "Scene", "scene.gif", "extra.txt", || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 3
+        });
+        assert!(matches!(result, Err(ref error) if error == "File check canceled."));
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
+        assert_eq!(fs::read(&manifest).unwrap(), b"not read by this check");
         fs::remove_dir_all(folder).unwrap();
     }
 

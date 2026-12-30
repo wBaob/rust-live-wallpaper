@@ -3,17 +3,11 @@ use crate::{project, settings};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::windows::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::MetadataExt,
-        io::AsRawHandle,
-    },
+    os::windows::{ffi::OsStrExt, fs::MetadataExt},
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    GetFinalPathNameByHandleW, MoveFileExW, MOVEFILE_WRITE_THROUGH,
-};
+use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
 
 const MAX_FILES: usize = 512;
 const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
@@ -23,31 +17,6 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 struct Limits {
     files: usize,
     bytes: u64,
-}
-
-/// Resolve the file represented by an open handle, rather than reopening a checked path.
-fn opened_file_path(file: &File) -> io::Result<PathBuf> {
-    let mut buffer = vec![0u16; 32768];
-    let length = unsafe {
-        GetFinalPathNameByHandleW(
-            file.as_raw_handle().cast(),
-            buffer.as_mut_ptr(),
-            buffer.len() as u32,
-            0,
-        )
-    };
-    if length == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if length as usize >= buffer.len() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "asset path is too long",
-        ));
-    }
-    Ok(PathBuf::from(std::ffi::OsString::from_wide(
-        &buffer[..length as usize],
-    )))
 }
 
 struct Stage {
@@ -194,7 +163,7 @@ fn export_bounded(
         }
         let file = File::open(&input)
             .map_err(|e| format!("Could not open asset {}: {e}", relative.display()))?;
-        let opened = opened_file_path(&file)
+        let opened = project::opened_file_path(&file)
             .map_err(|e| format!("Could not verify asset {}: {e}", relative.display()))?;
         let metadata = file
             .metadata()
