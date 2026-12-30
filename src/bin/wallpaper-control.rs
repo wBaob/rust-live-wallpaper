@@ -2184,7 +2184,7 @@ mod ui {
             }
             state.library = next;
             if let Err(error) = unsafe { refresh_library(state, None) } {
-                return error;
+                return format!("Project was added and saved, but the list could not be refreshed: {error} Restart the app to reload the library.");
             }
         }
         let action = if added {
@@ -2379,7 +2379,7 @@ mod ui {
         }
         state.library = next;
         if let Err(error) = unsafe { refresh_library(state, None) } {
-            return error;
+            return format!("Library changes were saved, but the list could not be refreshed: {error} Restart the app to reload the library.");
         }
         format!("Added {added} file(s); {skipped} duplicate or unavailable entries skipped.")
     }
@@ -2424,7 +2424,7 @@ mod ui {
         }
         state.library = next;
         if let Err(error) = unsafe { refresh_library(state, selected) } {
-            return error;
+            return format!("Library changes were saved, but the list could not be refreshed: {error} Restart the app to reload the library.");
         }
         if add {
             "Added to library.".into()
@@ -2456,7 +2456,7 @@ mod ui {
         }
         state.library = next;
         if let Err(error) = unsafe { refresh_library(state, Some(selected)) } {
-            return error;
+            return format!("Library order was saved, but the list could not be refreshed: {error} Restart the app to reload the library.");
         }
         "Library order saved.".into()
     }
