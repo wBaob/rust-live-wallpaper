@@ -105,13 +105,17 @@ try {
         $hostId = $replacement.ProcessId
         $afterReplacement = Wait-Animation
         if ($afterReplacement -notmatch 'MGM|GMG') { throw "Same-page replacement stopped rendering; frames=$afterReplacement; status=$([WebFailureProbe]::Text($window,130))" }
+        Write-Output ('Same-page replacement animated: ' + $afterReplacement)
         if (-not [WebFailureProbe]::Click($window,128)) { throw 'Could not open preview while wallpaper is running.' }
         $preview = $null
+        $previewStatuses = [System.Collections.Generic.List[string]]::new()
         for ($i=0; $i -lt 100 -and $null -eq $preview; $i++) {
             Start-Sleep -Milliseconds 250
+            $observed = [WebFailureProbe]::Text($window,130)
+            if ($previewStatuses.Count -eq 0 -or $previewStatuses[$previewStatuses.Count - 1] -ne $observed) { $previewStatuses.Add($observed) }
             $preview = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'" | Where-Object { $_.ProcessId -ne $hostId }) | Select-Object -First 1
         }
-        if ($null -eq $preview) { throw 'HTML preview did not start.' }
+        if ($null -eq $preview) { throw ('HTML preview did not start; statuses=' + ($previewStatuses -join ' | ')) }
         $previewWindow = [IntPtr]::Zero
         for ($i=0; $i -lt 100 -and $previewWindow -eq [IntPtr]::Zero; $i++) {
             Start-Sleep -Milliseconds 250
