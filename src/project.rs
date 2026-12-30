@@ -400,6 +400,16 @@ impl FileInspection {
     pub fn has_problems(&self) -> bool {
         !self.problems.is_empty()
     }
+    fn require_source(&self, source: &Path) -> Result<(), String> {
+        if let Some((_, reason)) = self
+            .problems
+            .iter()
+            .find(|(path, _)| settings::same_library_entry(path, source))
+        {
+            return Err(format!("Project source is unavailable: {reason}."));
+        }
+        Ok(())
+    }
     pub fn summary(&self) -> String {
         if self.problems.is_empty() {
             return format!(
@@ -541,6 +551,7 @@ pub fn prepare_import(
     if cancelled.load(Ordering::Relaxed) {
         return Err("Project import canceled.".into());
     }
+    inspection.require_source(&relative_asset(&descriptor.source)?)?;
     Ok(ImportCandidate {
         project,
         inspection,
@@ -567,6 +578,20 @@ mod tests {
         sync::atomic::{AtomicU64, Ordering},
     };
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+    #[test]
+    fn import_requires_source_but_allows_unavailable_extra_assets() {
+        let source = Path::new("scene.html");
+        let missing_extra = FileInspection {
+            total: 2,
+            problems: vec![(PathBuf::from("missing.css"), "cannot open")],
+        };
+        assert!(missing_extra.require_source(source).is_ok());
+        let missing_source = FileInspection {
+            total: 2,
+            problems: vec![(PathBuf::from("SCENE.HTML"), "cannot open")],
+        };
+        assert!(missing_source.require_source(source).is_err());
+    }
     #[cfg(windows)]
     #[test]
     fn rejects_a_junction_outside_the_project_folder() {
