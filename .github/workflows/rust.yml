@@ -105,6 +105,20 @@ jobs:
           components: clippy, rust-docs
       - run: cargo clippy --locked --features web-experiment --bin web-experiment -- -D warnings
       - run: cargo clippy --locked --features web-experiment --example snapshot-memory -- -D warnings
+      - name: Verify synthetic 8K snapshot decoding
+        shell: pwsh
+        run: |
+          cargo build --locked --release --features web-experiment --example snapshot-memory
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build snapshot example.' }
+          $fixture = Join-Path $env:RUNNER_TEMP ('snapshot-8k-' + [guid]::NewGuid().ToString('N') + '.json')
+          try {
+            & ./target/release/examples/snapshot-memory.exe generate-8k $fixture
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create synthetic fixture.' }
+            & ./target/release/examples/snapshot-memory.exe verify-8k $fixture
+            if ($LASTEXITCODE -ne 0) { throw 'Synthetic 8K decoding failed.' }
+          } finally {
+            if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture }
+          }
       - name: Build and unpack experimental archive
         shell: pwsh
         run: |

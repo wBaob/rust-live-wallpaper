@@ -13,7 +13,8 @@ use windows_sys::Win32::{
 };
 
 const MAX_CAPTURE_BYTES: usize = 128 * 1024 * 1024;
-const MAX_PIXELS: u64 = 32_000_000;
+// Allow standard 8K UHD while retaining a strict bound on decoded memory.
+const MAX_PIXELS: u64 = 7680 * 4320;
 
 pub type Pixels = (u32, u32, Vec<u8>);
 
@@ -238,17 +239,17 @@ mod tests {
     }
 
     #[test]
-    fn rejects_8k_snapshot_before_decoding_pixels() {
+    fn rejects_larger_than_8k_snapshot_before_decoding_pixels() {
         let image = image::RgbaImage::from_raw(1, 1, vec![1, 2, 3, 255]).unwrap();
         let mut png = Cursor::new(Vec::new());
         image::DynamicImage::ImageRgba8(image)
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
         let mut png = png.into_inner();
-        // Valid IHDR for 7680 x 4320 RGBA, including the chunk CRC. The tiny
+        // Valid IHDR for 8192 x 4320 RGBA, including the chunk CRC. The tiny
         // image data remains invalid for these dimensions and must not be read.
         png[16..33].copy_from_slice(&[
-            0, 0, 0x1e, 0, 0, 0, 0x10, 0xe0, 8, 6, 0, 0, 0, 0xb6, 0x91, 0x14, 0x93,
+            0, 0, 0x20, 0, 0, 0, 0x10, 0xe0, 8, 6, 0, 0, 0, 0xcc, 0x8d, 0x74, 0x89,
         ]);
         let response = serde_json::json!({"data": STANDARD.encode(png)}).to_string();
         assert_eq!(

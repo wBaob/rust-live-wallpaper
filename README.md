@@ -41,8 +41,10 @@ In this mode, `P` and `R` request pause and resume through the experimental
 Chromium page lifecycle protocol. The protocol and its effect on different page
 types are not guaranteed; a failed request stops the host with an error. The
 host attempts to display an in-memory page snapshot while the browser is hidden
-during a pause; this behavior is experimental. Snapshots are limited to 32 million
-pixels and a 128 MiB encoded response. If a running host cannot capture, decode,
+during a pause; this behavior is experimental. Snapshots are limited to 33,177,600
+pixels and a 128 MiB encoded response. The pixel limit permits standard 8K UHD,
+but sufficiently large encoded images may still exceed the response limit;
+physical 8K desktop playback is not yet verified. If a running host cannot capture, decode,
 or create a snapshot, it reports a warning and continues playback instead of
 pausing. Resume and pause again to retry. If a capture times out, the host waits
 for the outstanding WebView2 request before another capture; restart the
