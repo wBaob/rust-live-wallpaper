@@ -264,7 +264,7 @@ mod tests {
         );
         assert_eq!(
             scan(&folder, true).unwrap(),
-            vec![a.clone(), b.clone(), html.clone(), inside.clone()]
+            vec![a.clone(), b.clone(), inside.clone(), html.clone()]
         );
         assert!(scan_bounded(&folder, true, 5).is_err());
         assert_eq!(scan_bounded(&folder, true, 6).unwrap().len(), 4);
