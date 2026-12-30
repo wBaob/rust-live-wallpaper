@@ -550,24 +550,32 @@ mod preview {
             )
             .create_for_hwnd(window, move |result| {
                 let setup = || -> Result<WebViewHost, String> {
-                    let host = result.map_err(error)?;
+                    let host = result.map_err(|e| format!("Could not create WebView2: {e}"))?;
                     let web = host.webview();
-                    let settings = web.settings().map_err(error)?;
-                    settings.set_web_message_enabled(false).map_err(error)?;
-                    settings.set_host_objects_allowed(false).map_err(error)?;
+                    let settings = web
+                        .settings()
+                        .map_err(|e| format!("Could not read WebView2 settings: {e}"))?;
+                    settings
+                        .set_web_message_enabled(false)
+                        .map_err(|e| format!("Could not configure web messages: {e}"))?;
+                    settings
+                        .set_host_objects_allowed(false)
+                        .map_err(|e| format!("Could not configure host objects: {e}"))?;
                     settings
                         .set_default_script_dialogs_enabled(false)
-                        .map_err(error)?;
-                    settings.set_dev_tools_enabled(false).map_err(error)?;
+                        .map_err(|e| format!("Could not configure script dialogs: {e}"))?;
+                    settings
+                        .set_dev_tools_enabled(false)
+                        .map_err(|e| format!("Could not configure developer tools: {e}"))?;
                     settings
                         .set_default_context_menus_enabled(false)
-                        .map_err(error)?;
+                        .map_err(|e| format!("Could not configure context menus: {e}"))?;
                     web.set_virtual_host_name_to_folder_mapping(
                         "wallpaper.invalid",
                         &folder,
                         HostResourceAccessKind::Deny,
                     )
-                    .map_err(error)?;
+                    .map_err(|e| format!("Could not map the local web folder: {e}"))?;
                     let denied = Rc::clone(&result_failure);
                     host.retain(
                         web.on_navigation_starting(move |event| {
@@ -576,7 +584,7 @@ mod preview {
                                     Some("Could not cancel external navigation.".into());
                             }
                         })
-                        .map_err(error)?,
+                        .map_err(|e| format!("Could not monitor navigation starts: {e}"))?,
                     );
                     let loaded = Rc::clone(&result_ready);
                     let navigation_failure = Rc::clone(&result_failure);
@@ -589,7 +597,7 @@ mod preview {
                                     Some("HTML navigation failed.".into());
                             }
                         })
-                        .map_err(error)?,
+                        .map_err(|e| format!("Could not monitor navigation completion: {e}"))?,
                     );
                     let popup_failure = Rc::clone(&result_failure);
                     host.retain(
@@ -599,7 +607,7 @@ mod preview {
                                     Some("Could not block a new window.".into());
                             }
                         })
-                        .map_err(error)?,
+                        .map_err(|e| format!("Could not monitor new windows: {e}"))?,
                     );
                     let permission_failure = Rc::clone(&result_failure);
                     host.retain(
@@ -609,7 +617,7 @@ mod preview {
                                     Some("Could not deny a permission request.".into());
                             }
                         })
-                        .map_err(error)?,
+                        .map_err(|e| format!("Could not monitor permission requests: {e}"))?,
                     );
                     let download_failure = Rc::clone(&result_failure);
                     host.retain(
@@ -619,15 +627,18 @@ mod preview {
                                     Some("Could not cancel a download.".into());
                             }
                         })
-                        .map_err(error)?,
+                        .map_err(|e| format!("Could not monitor downloads: {e}"))?,
                     );
                     host.controller()
                         .set_bounds(0, 0, 784, 561)
-                        .map_err(error)?;
+                        .map_err(|e| format!("Could not size the WebView2 controller: {e}"))?;
                     if initial_controller_hidden {
-                        host.controller().set_visible(false).map_err(error)?;
+                        host.controller()
+                            .set_visible(false)
+                            .map_err(|e| format!("Could not hide the WebView2 controller: {e}"))?;
                     }
-                    web.navigate(&url).map_err(error)?;
+                    web.navigate(&url)
+                        .map_err(|e| format!("Could not start HTML navigation: {e}"))?;
                     Ok(host)
                 };
                 match setup() {
@@ -641,7 +652,9 @@ mod preview {
             {
                 return Ok(SessionEnd::DesktopLost { stable: false });
             }
-            return Err(error(error_value));
+            return Err(format!(
+                "Could not start WebView2 initialization: {error_value}"
+            ));
         }
         let mut startup_deadline = Instant::now() + STARTUP_TIMEOUT;
         let session_started = Instant::now();
@@ -840,7 +853,7 @@ mod preview {
                     .ok_or("WebView2 reported readiness before its host was available.")?
                     .controller()
                     .set_visible(true)
-                    .map_err(error)?;
+                    .map_err(|e| format!("Could not show the WebView2 controller: {e}"))?;
                 defer_initial_show = false;
             }
             if let Some(host) = host.borrow().as_ref() {
