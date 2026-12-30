@@ -534,6 +534,29 @@ pub fn set_library(path: &Path, library: Vec<PathBuf>) -> Result<(), PreferenceE
     settings.library = library;
     save(path, &settings).map_err(PreferenceError::Save)
 }
+
+/// Remove a saved assignment and its dependent auto-change preference.
+pub fn forget_assignment(path: &Path, monitor: &Option<String>) -> Result<bool, PreferenceError> {
+    let Some(mut settings) = load(path).map_err(PreferenceError::Read)? else {
+        return Ok(false);
+    };
+    let before = settings.assignments.len();
+    settings
+        .assignments
+        .retain(|item| !same_target(&item.monitor, monitor));
+    let rotation_matches = settings
+        .rotation_on_launch
+        .as_ref()
+        .is_some_and(|rotation| same_target(&rotation.monitor, monitor));
+    if rotation_matches {
+        settings.rotation_on_launch = None;
+    }
+    if before == settings.assignments.len() && !rotation_matches {
+        return Ok(false);
+    }
+    save(path, &settings).map_err(PreferenceError::Save)?;
+    Ok(true)
+}
 pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
     if settings
         .monitor
@@ -687,6 +710,76 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn forgetting_one_assignment_preserves_other_settings_and_refuses_corruption() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-wallpaper-forget-{}-{}.json",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let first = Some("DISPLAY1".to_string());
+        let second = Some("DISPLAY2".to_string());
+        assert!(!forget_assignment(&path, &first).unwrap());
+        let settings = Settings {
+            assignments: vec![
+                Assignment {
+                    monitor: first.clone(),
+                    media: PathBuf::from(r"C:\one.gif"),
+                    fit: Fit::Fill,
+                },
+                Assignment {
+                    monitor: second.clone(),
+                    media: PathBuf::from(r"C:\two.gif"),
+                    fit: Fit::Contain,
+                },
+            ],
+            library: vec![PathBuf::from(r"C:\library.gif")],
+            rotation_on_launch: Some(RotationPreference {
+                monitor: first.clone(),
+                seconds: 60,
+                shuffle: true,
+            }),
+            restore_on_launch: true,
+            audio_volume: 42,
+            ..Settings::default()
+        };
+        save(&path, &settings).unwrap();
+        assert!(forget_assignment(&path, &second).unwrap());
+        let other = load(&path).unwrap().unwrap();
+        assert_eq!(other.assignments, vec![settings.assignments[0].clone()]);
+        assert_eq!(other.rotation_on_launch, settings.rotation_on_launch);
+        save(&path, &settings).unwrap();
+        assert!(forget_assignment(&path, &Some("display1".into())).unwrap());
+        let result = load(&path).unwrap().unwrap();
+        assert_eq!(result.assignments, vec![settings.assignments[1].clone()]);
+        assert_eq!(result.library, settings.library);
+        assert_eq!(result.audio_volume, 42);
+        assert!(result.restore_on_launch);
+        assert!(result.rotation_on_launch.is_none());
+        assert!(!forget_assignment(&path, &first).unwrap());
+        assert!(!forget_assignment(&path, &None).unwrap());
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let locked = OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&path)
+                .unwrap();
+            assert!(matches!(
+                forget_assignment(&path, &second),
+                Err(PreferenceError::Save(_))
+            ));
+            drop(locked);
+            assert_eq!(load(&path).unwrap(), Some(result));
+        }
+        fs::write(&path, b"{broken").unwrap();
+        assert!(matches!(
+            forget_assignment(&path, &second),
+            Err(PreferenceError::Read(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"{broken");
+        fs::remove_file(path).unwrap();
+    }
     #[test]
     fn checked_save_preserves_unreadable_and_newer_settings() {
         let path = std::env::temp_dir().join(format!(

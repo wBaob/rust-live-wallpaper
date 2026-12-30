@@ -159,6 +159,7 @@ mod ui {
     const STATUS: usize = 130;
     const LIBRARY_MOVE_UP: usize = 131;
     const LIBRARY_MOVE_DOWN: usize = 132;
+    const FORGET_SAVED: usize = 133;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -1505,6 +1506,67 @@ mod ui {
             }
         }
     }
+    fn forget_saved(state: &mut State) -> String {
+        if !state.settings_readable {
+            return "Settings are unavailable; saved wallpaper was not changed.".into();
+        }
+        let target = match selected_target(state) {
+            Ok(target) => target,
+            Err(error) => return error,
+        };
+        if state.pending.has_conflict(&target) {
+            return "Wait for the pending wallpaper to start, or stop it, before forgetting."
+                .into();
+        }
+        let monitor = match &target {
+            Target::Desktop => None,
+            Target::Monitor(name) => Some(name.clone()),
+        };
+        if state.rotation.as_ref().is_some_and(|rotation| {
+            let rotating = match &rotation.target {
+                Target::Desktop => None,
+                Target::Monitor(name) => Some(name.clone()),
+            };
+            settings::same_target(&rotating, &monitor)
+        }) {
+            return "Stop auto-change for this target before forgetting its saved wallpaper."
+                .into();
+        }
+        let result = settings::location()
+            .map_err(settings::PreferenceError::Read)
+            .and_then(|path| settings::forget_assignment(&path, &monitor));
+        match result {
+            Ok(saved_removed) => {
+                let before = state.assignments.len();
+                state
+                    .assignments
+                    .retain(|assignment| !settings::same_target(&assignment.monitor, &monitor));
+                let memory_removed = before != state.assignments.len();
+                if state
+                    .saved_rotation
+                    .as_ref()
+                    .is_some_and(|rotation| settings::same_target(&rotation.monitor, &monitor))
+                {
+                    state.saved_rotation = None;
+                    state.pending_rotation_restore = None;
+                    unsafe {
+                        SendMessageW(state.restore_rotation, BM_SETCHECK, 0, 0);
+                    }
+                }
+                if saved_removed || memory_removed {
+                    "Saved wallpaper forgotten; playback was not changed.".into()
+                } else {
+                    "No saved wallpaper for the selected target.".into()
+                }
+            }
+            Err(error) => {
+                if matches!(error, settings::PreferenceError::Read(_)) {
+                    state.settings_readable = false;
+                }
+                format!("Could not forget saved wallpaper: {error}")
+            }
+        }
+    }
     fn apply_volume(state: &mut State) -> String {
         let value = unsafe { text(state.volume) };
         let Some(volume) = value.to_str().and_then(volume::parse) else {
@@ -2423,6 +2485,17 @@ mod ui {
                     24,
                     RESTORE_ROTATION,
                 );
+                let forget_saved_button = control(
+                    hwnd,
+                    "BUTTON",
+                    "Forget saved for selected target",
+                    WS_TABSTOP,
+                    18,
+                    720,
+                    300,
+                    30,
+                    FORGET_SAVED,
+                );
                 let status = control(
                     hwnd,
                     "EDIT",
@@ -2432,7 +2505,7 @@ mod ui {
                         | WS_VSCROLL
                         | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
                     18,
-                    720,
+                    760,
                     540,
                     50,
                     STATUS,
@@ -2447,6 +2520,7 @@ mod ui {
                     || rotate_seconds.is_null()
                     || shuffle_rotation.is_null()
                     || restore_rotation.is_null()
+                    || forget_saved_button.is_null()
                     || fit.is_null()
                     || preview_button.is_null()
                     || pause_button.is_null()
@@ -3027,6 +3101,12 @@ mod ui {
                     RESTORE => STATE.with(|s| {
                         if let Some(state) = s.borrow_mut().as_mut() {
                             let message = restore_saved(state);
+                            set_text(state.status, &message);
+                        }
+                    }),
+                    FORGET_SAVED => STATE.with(|s| {
+                        if let Some(state) = s.borrow_mut().as_mut() {
+                            let message = forget_saved(state);
                             set_text(state.status, &message);
                         }
                     }),

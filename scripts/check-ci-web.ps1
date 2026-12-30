@@ -673,6 +673,30 @@ try {
         if ($savedPage -ne $page -or -not $emptyMpv) { Start-Sleep -Milliseconds 250 }
     }
     if ($savedPage -ne $page -or -not $emptyMpv) { throw 'HTML assignment or empty mpv path was not saved.' }
+    $beforeForget = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+    if ($beforeForget.Count -ne 1 -or -not [WebPreviewProbe]::ClickControl($controlWindow, 133)) { throw 'Could not forget the saved HTML assignment.' }
+    $forgotten = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $afterForget = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+    if ($forgotten.assignments.Count -ne 0 -or $afterForget.Count -ne 1 -or $beforeForget[0].ProcessId -ne $afterForget[0].ProcessId -or
+        [WebPreviewProbe]::ControlText($controlWindow, 130) -notmatch '^Saved wallpaper forgotten') { throw 'Forgetting the saved assignment changed playback or did not save.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 109) -or
+        [WebPreviewProbe]::ControlText($controlWindow, 130) -ne 'No saved wallpaper assignments.') { throw 'A forgotten assignment could still be restored.' }
+    $afterForgetSequence = ''
+    for ($i = 0; $i -lt 40 -and $afterForgetSequence -notmatch 'MGM|GMG'; $i++) {
+        Start-Sleep -Milliseconds 250
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($afterForgetSequence.Length -eq 0 -or $afterForgetSequence[$afterForgetSequence.Length - 1] -ne $frame[0])) { $afterForgetSequence += $frame }
+    }
+    if ($afterForgetSequence -notmatch 'MGM|GMG') { throw 'HTML animation stopped after forgetting its assignment.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 105)) { throw 'Could not save the HTML assignment again.' }
+    $savedPage = ''
+    for ($i = 0; $i -lt 120 -and $savedPage -ne $page; $i++) {
+        Start-Sleep -Milliseconds 250
+        $saved = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        $savedPage = if ($saved.assignments.Count -eq 1) { -join ($saved.assignments[0].media | ForEach-Object { [char]$_ }) } else { '' }
+    }
+    if ($savedPage -ne $page) { throw 'HTML assignment was not saved after restarting.' }
+    Write-Output ('Forget saved HTML check: assignmentRemoved=True; sameHost=True; animated=' + $afterForgetSequence + '; restoreEmpty=True; savedAgain=True')
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 112)) { throw 'Could not pause HTML wallpaper.' }
     Start-Sleep -Seconds 3
     $controlPaused = Get-TestFrame (Get-TestPixel 200 125)
@@ -944,6 +968,11 @@ try {
             Where-Object { $_.ProcessId -ne $stableHostId -and $_.CommandLine.Contains($slowPage) }) | Select-Object -First 1
     }
     if ($null -eq $failedCandidate) { throw 'Slow replacement host did not start.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 133) -or
+        [WebPreviewProbe]::ControlText($controlWindow, 130) -notmatch '^Wait for the pending wallpaper') { throw 'Forgetting was not blocked during a pending start.' }
+    $duringForget = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $duringForgetPage = if ($duringForget.assignments.Count -eq 1) { -join ($duringForget.assignments[0].media | ForEach-Object { [char]$_ }) } else { '' }
+    if ($duringForgetPage -ne $stablePage -or $null -eq (Get-Process -Id $failedCandidate.ProcessId -ErrorAction SilentlyContinue)) { throw 'Forgetting changed a pending start or its saved assignment.' }
     $candidateGeometry = $null
     for ($i = 0; $i -lt 60 -and $null -eq $candidateGeometry; $i++) {
         Start-Sleep -Milliseconds 250
