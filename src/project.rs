@@ -1,8 +1,8 @@
 //! Small versioned local wallpaper project descriptors.
 use crate::library_import;
 use std::{
-    fs::File,
-    io::Read,
+    fs::{File, OpenOptions},
+    io::{Read, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -12,6 +12,73 @@ pub fn is_project(path: &Path) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
         .is_some_and(|s| s.eq_ignore_ascii_case("rlwp"))
+}
+
+/// Create a new descriptor alongside an existing media file without overwriting.
+pub fn create_next_to(media: &Path) -> Result<PathBuf, String> {
+    if !media.is_absolute() || !library_import::is_supported_media(media) || !media.is_file() {
+        return Err("Choose an existing supported media file first.".into());
+    }
+    let folder = media.parent().ok_or("Media folder is unavailable.")?;
+    let source = media
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Project source filename must be Unicode.")?;
+    let title = media
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .ok_or("Project title must be Unicode.")?;
+    if source.is_empty()
+        || source.len() > 4096
+        || source.contains(':')
+        || title.trim().is_empty()
+        || title.chars().count() > 120
+        || title.chars().any(char::is_control)
+    {
+        return Err("Media filename cannot be used as a project title or source.".into());
+    }
+    let root = folder
+        .canonicalize()
+        .map_err(|e| format!("Could not open media folder: {e}"))?;
+    let target = media
+        .canonicalize()
+        .map_err(|e| format!("Could not open media file: {e}"))?;
+    if !target.starts_with(root) || !target.is_file() {
+        return Err("Media file must resolve inside its folder.".into());
+    }
+    let mut filename = media
+        .file_name()
+        .ok_or("Media filename is unavailable.")?
+        .to_os_string();
+    filename.push(".rlwp");
+    let destination = folder.join(filename);
+    let json = serde_json::to_vec_pretty(
+        &serde_json::json!({"version": 1, "title": title, "source": source}),
+    )
+    .map_err(|e| format!("Could not encode project: {e}"))?;
+    if json.len() as u64 > MAX_BYTES {
+        return Err("Project file would be too large.".into());
+    }
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&destination)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "A project with that name already exists; it was not changed.".to_string()
+            } else {
+                format!("Could not create project: {e}")
+            }
+        })?;
+    output
+        .write_all(&json)
+        .and_then(|_| output.sync_all())
+        .map_err(|e| {
+            format!(
+                "Could not finish writing project: {e}. The new project file may be incomplete."
+            )
+        })?;
+    Ok(destination)
 }
 
 /// Resolve a project to its existing media file. Other inputs pass through unchanged.
@@ -118,6 +185,27 @@ mod tests {
         assert!(resolve(&manifest).is_err());
         fs::remove_dir(link).unwrap();
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn creates_a_project_without_overwriting_existing_files() {
+        let folder = std::env::temp_dir().join(format!(
+            "wallpaper-create-project-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&folder).unwrap();
+        let media = folder.join("дождь.gif");
+        fs::write(&media, b"original").unwrap();
+        let project = create_next_to(&media).unwrap();
+        assert_eq!(resolve(&project).unwrap(), media);
+        let saved = fs::read(&project).unwrap();
+        assert!(create_next_to(&media).is_err());
+        assert_eq!(fs::read(&project).unwrap(), saved);
+        assert_eq!(fs::read(&media).unwrap(), b"original");
+        assert!(create_next_to(&project).is_err());
+        assert!(create_next_to(&folder.join("missing.mp4")).is_err());
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

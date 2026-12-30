@@ -13,9 +13,8 @@ $videoFixture1080 = (Resolve-Path -LiteralPath './tests/fixtures/alternating-108
 $audioFixture = Join-Path $work 'test-tone.wav'
 $scalingFixture = Join-Path $work 'scaling.png'
 $secondFixture = Join-Path $work 'animation-second.gif'
-$videoProject = Join-Path $work 'video-project.rlwp'
+$videoProject = Join-Path $work 'animation.gif.rlwp'
 $badProject = Join-Path $work 'bad-project.rlwp'
-[IO.File]::WriteAllText($videoProject, '{"version":1,"title":"Animation","source":"animation.gif"}')
 [IO.File]::WriteAllText($badProject, '{"version":1,"title":"Broken","source":"missing.gif"}')
 $unicodeFixture = Join-Path $work 'ДОЖДЬ.gif'
 $unicodeCaseVariant = Join-Path $work 'дождь.gif'
@@ -1903,6 +1902,16 @@ try {
             if ([WallpaperWindowProbe]::ShellProcessId() -eq 0) { Start-Process -FilePath $expectedExplorer | Out-Null }
         }
     }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 136)) { throw 'Could not create video project.' }
+    if (-not (Test-Path -LiteralPath $videoProject) -or [WallpaperWindowProbe]::ControlText($appWindow, 102) -ne $videoProject) { throw 'Created project was not selected.' }
+    $createdProject = Get-Content -Raw -LiteralPath $videoProject | ConvertFrom-Json
+    if ($createdProject.version -ne 1 -or $createdProject.source -ne 'animation.gif') { throw 'Created project descriptor has the wrong source.' }
+    $createdHash = (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 136) -or
+        [WallpaperWindowProbe]::ControlStatus($appWindow) -notmatch '^A project with that name already exists' -or
+        (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash -ne $createdHash) { throw 'Creating a duplicate project changed an existing file.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoProject) -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not preview video project.' }
     $projectPreview = $false
@@ -1938,7 +1947,7 @@ try {
         $videoRestored = [string]::new([char[]]$restored.media) -eq $videoFixture
     }
     if (-not $videoRestored) { throw 'Ordinary video assignment did not return after project check.' }
-    Write-Output 'Video project check: preview=True; started=True; saved=True; invalidPreserved=True'
+    Write-Output 'Video project check: created=True; duplicatePreserved=True; preview=True; started=True; saved=True; invalidPreserved=True'
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
     if (-not [WallpaperWindowProbe]::IsChecked($appWindow, 113) -and -not [WallpaperWindowProbe]::ClickControl($appWindow, 113)) { throw 'Restore on launch checkbox is unavailable.' }
     $savedForRestore = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json

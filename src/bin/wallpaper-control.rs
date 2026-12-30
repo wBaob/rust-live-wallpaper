@@ -175,6 +175,7 @@ mod ui {
     const FORGET_SAVED: usize = 133;
     const PAUSE_REPORT: usize = 134;
     const IMPORT_SUBFOLDERS: usize = 135;
+    const CREATE_PROJECT: usize = 136;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -2267,6 +2268,17 @@ mod ui {
                     220,
                     MONITOR,
                 );
+                let create_project_button = control(
+                    hwnd,
+                    "BUTTON",
+                    "Create project",
+                    WS_TABSTOP,
+                    460,
+                    176,
+                    95,
+                    30,
+                    CREATE_PROJECT,
+                );
                 let battery = control(
                     hwnd,
                     "BUTTON",
@@ -2632,6 +2644,7 @@ mod ui {
                     || library_control.is_null()
                     || import_button.is_null()
                     || import_subfolders.is_null()
+                    || create_project_button.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -2950,6 +2963,27 @@ mod ui {
                     return 0;
                 }
                 match id {
+                    CREATE_PROJECT if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow().as_ref() {
+                                let result = paths::absolute_input(&PathBuf::from(text(state.video)))
+                                    .map_err(|error| format!("Could not resolve media path: {error}"))
+                                    .and_then(|media| project::create_next_to(&media));
+                                let message = match result {
+                                    Ok(path) => {
+                                        let value: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                                        if SetWindowTextW(state.video, value.as_ptr()) != 0 {
+                                            format!("Created project {}; selected for preview or playback.", path.display())
+                                        } else {
+                                            format!("Created project {}, but could not select it.", path.display())
+                                        }
+                                    }
+                                    Err(error) => error,
+                                };
+                                set_text(state.status, &message);
+                            }
+                        });
+                    }
                     IMPORT_FOLDER if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
                         let canceled = STATE.with(|slot| {
                             if let Some(state) = slot.borrow().as_ref() {
