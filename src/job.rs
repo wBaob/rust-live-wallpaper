@@ -1,16 +1,15 @@
 //! Windows job ownership for child-process cleanup.
-use std::{
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    process::Child,
-    ptr,
-};
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+use std::{os::windows::io::AsRawHandle, process::Child, ptr};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, HANDLE},
+    System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    },
 };
 // Windows closes this non-inheritable handle even if our process is terminated.
-pub struct Job(OwnedHandle);
+pub struct Job(HANDLE);
 impl Job {
     pub fn new() -> Result<Self, String> {
         unsafe {
@@ -21,11 +20,11 @@ impl Job {
                     std::io::Error::last_os_error()
                 ));
             }
-            let job = Self(OwnedHandle::from_raw_handle(handle.cast()));
+            let job = Self(handle);
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             if SetInformationJobObject(
-                job.0.as_raw_handle().cast(),
+                handle,
                 JobObjectExtendedLimitInformation,
                 (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
                 std::mem::size_of_val(&limits) as u32,
@@ -40,9 +39,7 @@ impl Job {
         }
     }
     pub fn assign(&self, child: &Child) -> Result<(), String> {
-        let ok = unsafe {
-            AssignProcessToJobObject(self.0.as_raw_handle().cast(), child.as_raw_handle().cast())
-        };
+        let ok = unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle().cast()) };
         if ok == 0 {
             return Err(format!(
                 "AssignProcessToJobObject: {}",
@@ -50,5 +47,12 @@ impl Job {
             ));
         }
         Ok(())
+    }
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
     }
 }
