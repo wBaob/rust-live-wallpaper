@@ -43,8 +43,10 @@ types are not guaranteed; a failed request stops the host with an error. The
 host attempts to display an in-memory page snapshot while the browser is hidden
 during a pause; this behavior is experimental. Snapshots are limited to 33,177,600
 pixels and a 128 MiB encoded response. The pixel limit permits standard 8K UHD,
-but sufficiently large encoded images may still exceed the response limit;
-physical 8K desktop playback is not yet verified. If a running host cannot capture, decode,
+but sufficiently large encoded images may still exceed the response limit.
+Isolated Windows runners created synthetic 8K snapshot bitmaps in hidden windows
+and checked their dimensions, pixel orientation, and window cleanup. This does
+not verify playback on a physical 8K desktop. If a running host cannot capture, decode,
 or create a snapshot, it reports a warning and continues playback instead of
 pausing. Resume and pause again to retry. If a capture times out, the host waits
 for the outstanding WebView2 request before another capture; restart the
