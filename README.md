@@ -28,9 +28,11 @@ control window. To create a single-source project without editing JSON, select a
 media file and choose **Create project**. The app creates a descriptor beside the
 source, selects it, and refuses to overwrite an existing file. The descriptor
 is written to a temporary file before it is published; an abrupt process exit
-or failed cleanup may leave a `.rlwp-*.tmp` file beside the source. Projects can be previewed, added to the library, started, and
-restored like local media. The project file is saved as the assignment; moving
-it requires updating that saved path. The source must exist, use a supported
+or failed cleanup may leave a `.rlwp-*.tmp` file beside the source. Projects can
+be previewed, added to the library, started, and restored like local media. The
+project file is saved as the assignment; moving it requires updating that saved
+path. Version 1 requires exactly the `version`, `title`, and `source` fields;
+unknown or duplicate fields are rejected. The source must exist, use a supported
 extension, and resolve inside the project folder. Paths are checked when the
 project is opened, but this is not a sandbox against concurrent filesystem
 changes. HTML projects can run scripts and access the network; use trusted

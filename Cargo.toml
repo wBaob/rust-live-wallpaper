@@ -6,7 +6,7 @@ default-run = "wallpaper-probe"
 publish = false
 
 [features]
-web-experiment = ["dep:windows-webview", "dep:base64", "dep:image", "dep:serde"]
+web-experiment = ["dep:windows-webview", "dep:base64", "dep:image"]
 ci-test-hooks = ["web-experiment"]
 
 [[bin]]
@@ -22,7 +22,7 @@ required-features = ["web-experiment"]
 windows-webview = { version = "=0.101.0", default-features = false, optional = true }
 base64 = { version = "0.23", optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
-serde = { version = "1", features = ["derive"], optional = true }
+serde = { version = "1", features = ["derive"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_RemoteDesktop", "Win32_System_LibraryLoader", "Win32_System_Com", "Win32_System_Memory", "Win32_Graphics_Gdi", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry"] }
 
 [dependencies]

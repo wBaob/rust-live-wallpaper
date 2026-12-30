@@ -12,6 +12,14 @@ use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUG
 const MAX_BYTES: u64 = 32768;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Descriptor {
+    version: u64,
+    title: String,
+    source: String,
+}
+
 pub fn is_project(path: &Path) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
@@ -149,30 +157,17 @@ pub fn resolve(path: &Path) -> Result<PathBuf, String> {
     if data.len() as u64 > MAX_BYTES {
         return Err("Project file is too large.".into());
     }
-    let value: serde_json::Value =
+    let descriptor: Descriptor =
         serde_json::from_slice(&data).map_err(|e| format!("Invalid project JSON: {e}"))?;
-    let object = value.as_object().ok_or("Project must be a JSON object.")?;
-    if object
-        .keys()
-        .any(|key| !matches!(key.as_str(), "version" | "title" | "source"))
-    {
-        return Err("Project contains an unsupported field.".into());
-    }
-    if object.get("version").and_then(|v| v.as_u64()) != Some(1) {
+    if descriptor.version != 1 {
         return Err("Unsupported project version.".into());
     }
-    let title = object
-        .get("title")
-        .and_then(|v| v.as_str())
-        .ok_or("Project title is required.")?;
+    let title = &descriptor.title;
     if title.trim().is_empty() || title.chars().count() > 120 || title.chars().any(char::is_control)
     {
         return Err("Project title must contain 1–120 printable characters.".into());
     }
-    let source = object
-        .get("source")
-        .and_then(|v| v.as_str())
-        .ok_or("Project source is required.")?;
+    let source = &descriptor.source;
     if source.is_empty() || source.len() > 4096 || source.contains(':') || source.contains('\0') {
         return Err("Project source must be a relative media path.".into());
     }
@@ -315,6 +310,31 @@ mod tests {
     }
 
     #[test]
+    fn edited_project_is_reloaded_without_rewriting_it() {
+        let folder = std::env::temp_dir().join(format!(
+            "wallpaper-edit-project-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&folder).unwrap();
+        let first = folder.join("first.gif");
+        let second = folder.join("second.mp4");
+        fs::write(&first, []).unwrap();
+        fs::write(&second, []).unwrap();
+        let project = create_next_to(&first).unwrap();
+        assert_eq!(resolve(&project).unwrap(), first);
+        let edited = br#"{"version":1,"title":"Updated","source":"second.mp4"}"#;
+        fs::write(&project, edited).unwrap();
+        assert_eq!(resolve(&project).unwrap(), second);
+        assert_eq!(fs::read(&project).unwrap(), edited);
+        let unsupported = br#"{"version":2,"title":"Updated","source":"second.mp4"}"#;
+        fs::write(&project, unsupported).unwrap();
+        assert!(resolve(&project).is_err());
+        assert_eq!(fs::read(&project).unwrap(), unsupported);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn resolves_relative_media_and_rejects_invalid_projects() {
         let root = std::env::temp_dir().join(format!(
             "wallpaper-project-{}-{}",
@@ -340,6 +360,9 @@ mod tests {
             r#"{"version":1,"title":"Rain","source":"assets/missing.gif"}"#,
             r#"{"version":1,"title":"Rain","source":"assets/scene.rlwp"}"#,
             r#"{"version":1,"title":"Rain","source":"assets/scene.gif","extra":true}"#,
+            r#"{"version":1,"version":2,"title":"Rain","source":"assets/scene.gif"}"#,
+            r#"{"version":1,"title":"Rain","source":"assets/scene.gif","source":"../outside.gif"}"#,
+            r#"{"version":1,"title":"Rain","title":"Other","source":"assets/scene.gif"}"#,
         ] {
             fs::write(&project, invalid).unwrap();
             assert!(resolve(&project).is_err(), "accepted {invalid}");
