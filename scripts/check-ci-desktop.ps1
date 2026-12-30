@@ -1972,9 +1972,10 @@ try {
         Start-Sleep -Milliseconds 250
         $copySaved = [WallpaperWindowProbe]::ControlEnabled($appWindow, 140) -and (Test-Path -LiteralPath $editedProject)
     }
-    $selectionKept = -not $changedWhileSaving -or [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $fixture
-    if (-not $copySaved -or -not $selectionKept -or
+    $selectionKept = $changedWhileSaving -and [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $fixture
+    if (-not $copySaved -or ($changedWhileSaving -and -not $selectionKept) -or
         (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash -ne $createdHash) { throw 'Editor did not save a separate project copy or preserve the current selection.' }
+    if (-not $changedWhileSaving) { Write-Output 'INCONCLUSIVE: save completed before the selection could be changed.' }
     $editedDescriptor = Get-Content -Raw -LiteralPath $editedProject | ConvertFrom-Json
     if ($editedDescriptor.version -ne 2 -or $editedDescriptor.title -ne 'Edited' -or $editedDescriptor.source -ne 'animation-second.gif' -or
         @($editedDescriptor.assets).Count -ne 1 -or $editedDescriptor.assets[0] -ne 'export-extra.txt') { throw 'Edited project did not retain its fields and assets.' }
