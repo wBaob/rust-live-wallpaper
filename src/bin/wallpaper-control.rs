@@ -167,6 +167,7 @@ mod ui {
     const LIBRARY_MOVE_DOWN: usize = 132;
     const FORGET_SAVED: usize = 133;
     const PAUSE_REPORT: usize = 134;
+    const IMPORT_SUBFOLDERS: usize = 135;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -292,6 +293,7 @@ mod ui {
         library_control: HWND,
         library: Vec<PathBuf>,
         import_button: HWND,
+        import_subfolders: HWND,
         folder_scan: Option<Receiver<Result<Vec<PathBuf>, String>>>,
         rotate_checkbox: HWND,
         rotate_seconds: HWND,
@@ -1836,11 +1838,15 @@ mod ui {
         if state.folder_scan.is_some() {
             return "A folder scan is already running.".into();
         }
+        let recursive = unsafe {
+            SendMessageW(state.import_subfolders, BM_GETCHECK, 0, 0) == BST_CHECKED as isize
+        };
         let (sender, receiver) = mpsc::sync_channel(1);
         match std::thread::Builder::new()
             .name("wallpaper-folder-scan".into())
             .spawn(move || {
-                let result = library_import::scan(&folder).map_err(|error| error.to_string());
+                let result =
+                    library_import::scan(&folder, recursive).map_err(|error| error.to_string());
                 let _ = sender.send(result);
             }) {
             Ok(_) => {
@@ -2428,6 +2434,17 @@ mod ui {
                     30,
                     LIBRARY_MOVE_DOWN,
                 );
+                let import_subfolders = control(
+                    hwnd,
+                    "BUTTON",
+                    "Include subfolders when importing",
+                    WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                    240,
+                    500,
+                    300,
+                    30,
+                    IMPORT_SUBFOLDERS,
+                );
                 let fast_rendering = control(
                     hwnd,
                     "BUTTON",
@@ -2576,6 +2593,7 @@ mod ui {
                     || status.is_null()
                     || library_control.is_null()
                     || import_button.is_null()
+                    || import_subfolders.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -2787,6 +2805,7 @@ mod ui {
                         library_control,
                         library: saved_library,
                         import_button,
+                        import_subfolders,
                         folder_scan: None,
                         rotate_checkbox,
                         rotate_seconds,

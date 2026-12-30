@@ -1,4 +1,4 @@
-//! Bounded, non-recursive discovery of media files in a chosen folder.
+//! Bounded discovery of media files in a chosen folder.
 use std::{
     ffi::OsString,
     fs, io,
@@ -76,28 +76,57 @@ fn supported(path: &Path) -> bool {
         })
 }
 
-pub fn scan(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    scan_bounded(folder, MAX_ENTRIES)
+/// Discover direct files, optionally descending into ordinary subdirectories.
+/// Links and Windows reparse points are skipped during descent.
+pub fn scan(folder: &Path, recursive: bool) -> io::Result<Vec<PathBuf>> {
+    scan_bounded(folder, recursive, MAX_ENTRIES)
 }
 
-fn scan_bounded(folder: &Path, limit: usize) -> io::Result<Vec<PathBuf>> {
+fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn scan_bounded(folder: &Path, recursive: bool, limit: usize) -> io::Result<Vec<PathBuf>> {
     if !folder.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "folder path must be absolute",
         ));
     }
+    let mut folders = vec![folder.to_path_buf()];
     let mut paths = Vec::new();
-    for (index, entry) in fs::read_dir(folder)?.enumerate() {
-        if index >= limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("folder contains more than {limit} entries"),
-            ));
-        }
-        let entry = entry?;
-        if entry.file_type()?.is_file() && supported(&entry.path()) {
-            paths.push(entry.path());
+    let mut entries_seen = 0usize;
+    while let Some(current) = folders.pop() {
+        for entry in fs::read_dir(current)? {
+            if entries_seen >= limit {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("folder scan contains more than {limit} entries"),
+                ));
+            }
+            entries_seen += 1;
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if is_link_or_reparse(&metadata) {
+                continue;
+            }
+            if metadata.is_file() && supported(&entry.path()) {
+                paths.push(entry.path());
+            } else if recursive && metadata.is_dir() {
+                folders.push(entry.path());
+            }
         }
     }
     paths.sort_unstable();
@@ -172,6 +201,35 @@ mod tests {
         assert_eq!(label, expected);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn recursive_scan_skips_directory_junctions() {
+        use std::{os::windows::process::CommandExt, process::Command};
+        let base = std::env::temp_dir().join(format!(
+            "wallpaper-junction-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let root = base.join("root");
+        let external = base.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&external).unwrap();
+        fs::write(external.join("hidden.gif"), []).unwrap();
+        fs::write(root.join("visible.gif"), []).unwrap();
+        let junction = root.join("junction");
+        let status = Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&external)
+            .creation_flags(0x08000000)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(scan(&root, true).unwrap(), vec![root.join("visible.gif")]);
+        fs::remove_dir(&junction).unwrap();
+        fs::remove_dir_all(base).unwrap();
+    }
+
     #[test]
     fn scans_supported_direct_files_without_descending() {
         let folder = std::env::temp_dir().join(format!(
@@ -193,18 +251,24 @@ mod tests {
         assert!(is_html(&html));
         assert!(!is_html(&b));
         assert_eq!(
-            scan(&folder).unwrap(),
+            scan(&folder, false).unwrap(),
             vec![a.clone(), b.clone(), html.clone()]
         );
         assert_eq!(
-            scan_bounded(&folder, 4).unwrap_err().kind(),
+            scan_bounded(&folder, false, 4).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
         assert_eq!(
-            scan_bounded(&folder, 5).unwrap(),
+            scan_bounded(&folder, false, 5).unwrap(),
             vec![a.clone(), b.clone(), html.clone()]
         );
-        assert!(scan(Path::new("relative-folder")).is_err());
+        assert_eq!(
+            scan(&folder, true).unwrap(),
+            vec![a.clone(), b.clone(), html.clone(), inside.clone()]
+        );
+        assert!(scan_bounded(&folder, true, 5).is_err());
+        assert_eq!(scan_bounded(&folder, true, 6).unwrap().len(), 4);
+        assert!(scan(Path::new("relative-folder"), false).is_err());
         for path in [&a, &b, &html, &ignored, &inside] {
             fs::remove_file(path).unwrap();
         }

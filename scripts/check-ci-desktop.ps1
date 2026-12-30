@@ -1640,6 +1640,19 @@ try {
     $noDuplicateEntries = @($savedAfterRepeat.library).Count -eq $libraryAfter.Count
     Write-Output ('Folder import UI check: imported=' + $imported + '; previousKept=' + $preserved + '; ignoredAndNestedSkipped=' + $ignored + '; duplicatesReported=' + $duplicatesReported + '; noDuplicateEntries=' + $noDuplicateEntries)
     if (-not $imported -or -not $preserved -or -not $ignored -or -not $duplicatesReported -or -not $noDuplicateEntries) { throw 'Folder import did not preserve and merge the expected library entries.' }
+    if ([WallpaperWindowProbe]::IsChecked($appWindow, 135) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 135) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 124)) { throw 'Could not enable recursive folder import.' }
+    $recursiveImported = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Milliseconds 500
+        $recursiveSaved = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        $recursiveLibrary = @($recursiveSaved.library | ForEach-Object { [string]::new([char[]]$_) })
+        $recursiveImported = $recursiveLibrary -contains $importNestedFile -and @($libraryAfter | Where-Object { $_ -notin $recursiveLibrary }).Count -eq 0
+        if ($recursiveImported) { break }
+    }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 135)) { throw 'Could not restore direct folder import.' }
+    Write-Output ('Recursive folder import UI check: nestedImported=' + $recursiveImported)
+    if (-not $recursiveImported) { throw 'Recursive import did not add the nested file while retaining the library.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $secondFixture)) { throw 'Could not restore the test selection.' }
     if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 124)) { throw 'Could not open the folder picker.' }
     $folderDialog = [IntPtr]::Zero
