@@ -3,6 +3,7 @@ use std::{
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 const MAX_ENTRIES: usize = 4096;
@@ -78,8 +79,10 @@ fn supported(path: &Path) -> bool {
 
 /// Discover direct files, optionally descending into ordinary subdirectories.
 /// Links and Windows reparse points are skipped during descent.
-pub fn scan(folder: &Path, recursive: bool) -> io::Result<Vec<PathBuf>> {
-    scan_bounded(folder, recursive, MAX_ENTRIES)
+pub fn scan(folder: &Path, recursive: bool, cancelled: &AtomicBool) -> io::Result<Vec<PathBuf>> {
+    scan_bounded(folder, recursive, MAX_ENTRIES, || {
+        cancelled.load(Ordering::Relaxed)
+    })
 }
 
 fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
@@ -98,7 +101,12 @@ fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
     }
 }
 
-fn scan_bounded(folder: &Path, recursive: bool, limit: usize) -> io::Result<Vec<PathBuf>> {
+fn scan_bounded(
+    folder: &Path,
+    recursive: bool,
+    limit: usize,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<Vec<PathBuf>> {
     if !folder.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -109,7 +117,21 @@ fn scan_bounded(folder: &Path, recursive: bool, limit: usize) -> io::Result<Vec<
     let mut paths = Vec::new();
     let mut entries_seen = 0usize;
     while let Some(current) = folders.pop() {
-        for entry in fs::read_dir(current)? {
+        if cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "folder scan canceled",
+            ));
+        }
+        let mut entries = fs::read_dir(current)?;
+        loop {
+            if cancelled() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "folder scan canceled",
+                ));
+            }
+            let Some(entry) = entries.next() else { break };
             if entries_seen >= limit {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -128,6 +150,12 @@ fn scan_bounded(folder: &Path, recursive: bool, limit: usize) -> io::Result<Vec<
                 folders.push(entry.path());
             }
         }
+    }
+    if cancelled() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "folder scan canceled",
+        ));
     }
     paths.sort_unstable();
     Ok(paths)
@@ -201,6 +229,34 @@ mod tests {
         assert_eq!(label, expected);
     }
 
+    #[test]
+    fn cancellation_discards_partial_results() {
+        use std::cell::Cell;
+        let folder = std::env::temp_dir().join(format!(
+            "wallpaper-cancel-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&folder).unwrap();
+        for index in 0..10 {
+            fs::write(folder.join(format!("{index}.gif")), []).unwrap();
+        }
+        let calls = Cell::new(0);
+        let result = scan_bounded(&folder, false, MAX_ENTRIES, || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 5
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(calls.get() >= 5);
+        assert_eq!(
+            scan(&folder, false, &AtomicBool::new(true))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn recursive_scan_skips_directory_junctions() {
@@ -225,7 +281,10 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        assert_eq!(scan(&root, true).unwrap(), vec![root.join("visible.gif")]);
+        assert_eq!(
+            scan(&root, true, &AtomicBool::new(false)).unwrap(),
+            vec![root.join("visible.gif")]
+        );
         fs::remove_dir(&junction).unwrap();
         fs::remove_dir_all(base).unwrap();
     }
@@ -251,24 +310,26 @@ mod tests {
         assert!(is_html(&html));
         assert!(!is_html(&b));
         assert_eq!(
-            scan(&folder, false).unwrap(),
+            scan(&folder, false, &AtomicBool::new(false)).unwrap(),
             vec![a.clone(), b.clone(), html.clone()]
         );
         assert_eq!(
-            scan_bounded(&folder, false, 4).unwrap_err().kind(),
+            scan_bounded(&folder, false, 4, || false)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::InvalidInput
         );
         assert_eq!(
-            scan_bounded(&folder, false, 5).unwrap(),
+            scan_bounded(&folder, false, 5, || false).unwrap(),
             vec![a.clone(), b.clone(), html.clone()]
         );
         assert_eq!(
-            scan(&folder, true).unwrap(),
+            scan(&folder, true, &AtomicBool::new(false)).unwrap(),
             vec![a.clone(), b.clone(), inside.clone(), html.clone()]
         );
-        assert!(scan_bounded(&folder, true, 5).is_err());
-        assert_eq!(scan_bounded(&folder, true, 6).unwrap().len(), 4);
-        assert!(scan(Path::new("relative-folder"), false).is_err());
+        assert!(scan_bounded(&folder, true, 5, || false).is_err());
+        assert_eq!(scan_bounded(&folder, true, 6, || false).unwrap().len(), 4);
+        assert!(scan(Path::new("relative-folder"), false, &AtomicBool::new(false)).is_err());
         for path in [&a, &b, &html, &ignored, &inside] {
             fs::remove_file(path).unwrap();
         }

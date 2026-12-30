@@ -43,6 +43,8 @@ path. It adds supported files directly in that folder, up to the library limit.
 Select Include subfolders when importing to scan nested folders for this session.
 Links and reparse points inside the selected folder are skipped. A scan of more
 than 4096 entries fails without changing the library.
+While scanning, choose Cancel import to discard the results. Cancellation may
+wait for the current filesystem operation to finish before another scan can start.
 Previous and Next cycle through available library files for the selected display,
 starting before or after the file shown in the wallpaper field. Missing files
 are skipped. If the field is not in the library, Previous starts at the end and

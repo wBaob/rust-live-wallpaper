@@ -18,6 +18,7 @@ $unicodeCaseVariant = Join-Path $work 'дождь.gif'
 $missingFixture = Join-Path $work 'animation-missing.gif'
 $invalidFixture = Join-Path $work 'animation-invalid.gif'
 $importFolder = Join-Path $work 'import-folder'
+$cancelFolder = Join-Path $work 'cancel-folder'
 $importNested = Join-Path $importFolder 'nested'
 $importFirst = Join-Path $importFolder 'first.gif'
 $importSecond = Join-Path $importFolder 'second.MP4'
@@ -77,6 +78,8 @@ try {
     }
 } finally { $writer.Dispose() }
 [System.IO.Directory]::CreateDirectory($importNested) | Out-Null
+[System.IO.Directory]::CreateDirectory($cancelFolder) | Out-Null
+for ($i = 0; $i -lt 400; $i++) { [System.IO.File]::WriteAllBytes((Join-Path $cancelFolder ('fixture-' + $i + '.gif')), [byte[]]@()) }
 [System.IO.File]::Copy($fixture, $importFirst)
 [System.IO.File]::Copy($fixture, $importSecond)
 [System.IO.File]::WriteAllText($importIgnored, 'not media')
@@ -260,6 +263,15 @@ public static class WallpaperWindowProbe {
     public static bool ClickControl(IntPtr hwnd, int id) {
         IntPtr item = GetDlgItem(hwnd, id); if (item == IntPtr.Zero) return false;
         SendMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero); return true;
+    }
+    public static bool StartAndCancelImport(IntPtr hwnd) {
+        IntPtr item = GetDlgItem(hwnd, 124); if (item == IntPtr.Zero) return false;
+        SendMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero);
+        var text = new StringBuilder(128);
+        ReadText(item, 0x000d, new UIntPtr((uint)text.Capacity), text);
+        if (text.ToString() != "Cancel import") return false;
+        SendMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero);
+        return true;
     }
     public static bool ControlEnabled(IntPtr hwnd, int id) {
         IntPtr item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && IsWindowEnabled(item);
@@ -1615,6 +1627,19 @@ try {
     if (-not $failureSeen -or -not $stoppedAfterFailure -or -not $activeKept -or -not $fieldKept) { throw 'Auto-change restarted or lost the active wallpaper after exhausting candidates.' }
     $savedBeforeImport = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
     $libraryBefore = @($savedBeforeImport.library | ForEach-Object { [string]::new([char[]]$_) })
+    $beforeCancelHash = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $cancelFolder) -or
+        -not [WallpaperWindowProbe]::StartAndCancelImport($appWindow)) { throw 'Could not request and cancel folder import.' }
+    $cancelCompleted = $false
+    for ($i = 0; $i -lt 40; $i++) {
+        Start-Sleep -Milliseconds 250
+        $cancelCompleted = [WallpaperWindowProbe]::ControlStatus($appWindow) -eq 'Folder import canceled; library was not changed.' -and
+            [WallpaperWindowProbe]::ControlText($appWindow, 124) -eq 'Import folder' -and [WallpaperWindowProbe]::ControlEnabled($appWindow, 124)
+        if ($cancelCompleted) { break }
+    }
+    $cancelKeptSettings = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $beforeCancelHash
+    Write-Output ('Cancel folder import UI check: completed=' + $cancelCompleted + '; settingsUnchanged=' + $cancelKeptSettings)
+    if (-not $cancelCompleted -or -not $cancelKeptSettings) { throw 'Canceled import changed settings or did not finish cleanly.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $importFolder) -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 124)) { throw 'Folder import controls are unavailable.' }
     $imported = $false

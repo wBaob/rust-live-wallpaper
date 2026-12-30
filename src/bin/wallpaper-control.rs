@@ -107,7 +107,11 @@ mod ui {
         process::{Child, Command, ExitStatus, Stdio},
         ptr,
         rc::{Rc, Weak},
-        sync::mpsc::{self, Receiver, TryRecvError},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc::{self, Receiver, TryRecvError},
+            Arc,
+        },
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
@@ -177,6 +181,10 @@ mod ui {
     const TRAY_STOP: u32 = 202;
     const TRAY_EXIT: u32 = 203;
     const TRAY_PAUSE: u32 = 204;
+    struct FolderScan {
+        receiver: Receiver<Result<Vec<PathBuf>, String>>,
+        cancelled: Arc<AtomicBool>,
+    }
     struct Player {
         child: Child,
         _job: Rc<Job>,
@@ -294,7 +302,7 @@ mod ui {
         library: Vec<PathBuf>,
         import_button: HWND,
         import_subfolders: HWND,
-        folder_scan: Option<Receiver<Result<Vec<PathBuf>, String>>>,
+        folder_scan: Option<FolderScan>,
         rotate_checkbox: HWND,
         rotate_seconds: HWND,
         shuffle_rotation: HWND,
@@ -1842,26 +1850,39 @@ mod ui {
             SendMessageW(state.import_subfolders, BM_GETCHECK, 0, 0) == BST_CHECKED as isize
         };
         let (sender, receiver) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
         match std::thread::Builder::new()
             .name("wallpaper-folder-scan".into())
             .spawn(move || {
-                let result =
-                    library_import::scan(&folder, recursive).map_err(|error| error.to_string());
+                let result = library_import::scan(&folder, recursive, &worker_cancelled)
+                    .map_err(|error| error.to_string());
                 let _ = sender.send(result);
             }) {
             Ok(_) => {
-                state.folder_scan = Some(receiver);
+                state.folder_scan = Some(FolderScan {
+                    receiver,
+                    cancelled,
+                });
                 unsafe {
-                    EnableWindow(state.import_button, 0);
+                    set_text(state.import_button, "Cancel import");
                 }
                 "Scanning folder for wallpapers...".into()
             }
             Err(error) => format!("Could not start folder scan: {error}"),
         }
     }
-    fn finish_folder_scan(state: &mut State, result: Result<Vec<PathBuf>, String>) -> String {
+    fn finish_folder_scan(
+        state: &mut State,
+        result: Result<Vec<PathBuf>, String>,
+        cancelled: bool,
+    ) -> String {
         unsafe {
+            set_text(state.import_button, "Import folder");
             EnableWindow(state.import_button, 1);
+        }
+        if cancelled {
+            return "Folder import canceled; library was not changed.".into();
         }
         if !state.settings_readable {
             return "Settings are unavailable; library was not changed.".into();
@@ -2913,6 +2934,23 @@ mod ui {
                 }
                 match id {
                     IMPORT_FOLDER if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        let canceled = STATE.with(|slot| {
+                            if let Some(state) = slot.borrow().as_ref() {
+                                if let Some(scan) = state.folder_scan.as_ref() {
+                                    scan.cancelled.store(true, Ordering::Relaxed);
+                                    EnableWindow(state.import_button, 0);
+                                    set_text(
+                                        state.status,
+                                        "Canceling import; waiting for folder access to finish.",
+                                    );
+                                    return true;
+                                }
+                            }
+                            false
+                        });
+                        if canceled {
+                            return 0;
+                        }
                         let entered = STATE.with(|slot| {
                             slot.borrow().as_ref().and_then(|state| {
                                 paths::absolute_input(&PathBuf::from(text(state.video))).ok()
@@ -3220,21 +3258,19 @@ mod ui {
                 STATE.with(|s| {
                     if let Some(state) = s.borrow_mut().as_mut() {
                         let now = Instant::now();
-                        let scan = state
-                            .folder_scan
-                            .as_ref()
-                            .map(|receiver| receiver.try_recv());
+                        let scan = state.folder_scan.as_ref().map(|scan| {
+                            (scan.receiver.try_recv(), scan.cancelled.load(Ordering::Relaxed))
+                        });
                         match scan {
-                            Some(Ok(result)) => {
+                            Some((Ok(result), cancelled)) => {
                                 state.folder_scan = None;
-                                let message = finish_folder_scan(state, result);
+                                let message = finish_folder_scan(state, result, cancelled);
                                 set_text(state.status, &message);
                             }
-                            Some(Err(TryRecvError::Disconnected)) => {
+                            Some((Err(TryRecvError::Disconnected), cancelled)) => {
                                 state.folder_scan = None;
                                 let message = finish_folder_scan(
-                                    state,
-                                    Err("Folder scan stopped unexpectedly.".into()),
+                                    state, Err("Folder scan stopped unexpectedly.".into()), cancelled,
                                 );
                                 set_text(state.status, &message);
                             }
