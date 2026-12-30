@@ -78,12 +78,29 @@ fn allocate(root: &Path, identity: &[u8], hash: u64) -> io::Result<PathBuf> {
 }
 
 pub fn for_assignment(root: &Path, page: &Path, monitor: Option<&str>) -> io::Result<PathBuf> {
+    for_purpose(root, page, monitor, false)
+}
+
+pub fn for_preview(root: &Path, page: &Path, monitor: Option<&str>) -> io::Result<PathBuf> {
+    for_purpose(root, page, monitor, true)
+}
+
+fn for_purpose(
+    root: &Path,
+    page: &Path,
+    monitor: Option<&str>,
+    preview: bool,
+) -> io::Result<PathBuf> {
     let page = fs::canonicalize(page)?;
     let path: Vec<u16> = page.as_os_str().encode_wide().collect();
     let target = monitor.map(str::to_ascii_uppercase);
-    let identity =
-        serde_json::to_vec(&serde_json::json!({"version": 1, "page": path, "monitor": target}))
-            .map_err(io::Error::other)?;
+    let identity = if preview {
+        serde_json::json!({"version": 1, "page": path, "monitor": target, "preview": true})
+    } else {
+        // Keep the existing assignment identity unchanged for persistent data.
+        serde_json::json!({"version": 1, "page": path, "monitor": target})
+    };
+    let identity = serde_json::to_vec(&identity).map_err(io::Error::other)?;
     if identity.len() as u64 > MAX_IDENTITY_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -118,6 +135,12 @@ mod tests {
             for_assignment(&profiles, &page, Some("DISPLAY1")).unwrap()
         );
         assert_ne!(first, for_assignment(&profiles, &page, None).unwrap());
+        let preview = for_preview(&profiles, &page, Some("display1")).unwrap();
+        assert_ne!(first, preview);
+        assert_eq!(
+            preview,
+            for_preview(&profiles, &page, Some("DISPLAY1")).unwrap()
+        );
         let collision_a = allocate(&profiles, b"first", 42).unwrap();
         let collision_b = allocate(&profiles, b"second", 42).unwrap();
         assert_ne!(collision_a, collision_b);

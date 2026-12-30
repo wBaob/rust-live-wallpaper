@@ -109,6 +109,8 @@ the video scaling, fast-rendering, and volume controls do not apply. Browser
 audio is requested muted. The app stores a persistent WebView2 profile for each
 page and display assignment under `%LOCALAPPDATA%\RustLiveWallpaper\WebProfiles`;
 profiles can retain page storage and browser data after playback stops.
+HTML previews use a separate persistent profile, so their page state can differ
+from the running wallpaper. Existing wallpaper profiles are not moved or erased.
 On both isolated Windows runner images, the control window opened an animated
 HTML preview, started the page without an mpv path, paused and resumed it, rotated
 between two synthetic pages, and restored an assignment after restarting the

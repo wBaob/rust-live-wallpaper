@@ -116,6 +116,19 @@ try {
             $preview = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'" | Where-Object { $_.ProcessId -ne $hostId }) | Select-Object -First 1
         }
         if ($null -eq $preview) { throw ('HTML preview did not start; statuses=' + ($previewStatuses -join ' | ')) }
+        $profileRoot = Join-Path $work 'data/RustLiveWallpaper/WebProfiles'
+        $assignmentProfile = $null
+        $previewProfile = $null
+        foreach ($directory in [IO.Directory]::GetDirectories($profileRoot)) {
+            $marker = Join-Path $directory 'wallpaper-identity.json'
+            if (-not [IO.File]::Exists($marker)) { continue }
+            $identity = Get-Content -Raw -LiteralPath $marker | ConvertFrom-Json
+            if ($identity.preview -eq $true) { $previewProfile = $directory } else { $assignmentProfile = $directory }
+        }
+        if ($null -eq $assignmentProfile -or $null -eq $previewProfile -or
+            $assignmentProfile -eq $previewProfile -or
+            -not $replacement.CommandLine.Contains($assignmentProfile) -or
+            -not $preview.CommandLine.Contains($previewProfile)) { throw 'Preview did not use a separate browser profile.' }
         $previewWindow = [IntPtr]::Zero
         for ($i=0; $i -lt 100 -and $previewWindow -eq [IntPtr]::Zero; $i++) {
             Start-Sleep -Milliseconds 250
@@ -124,20 +137,20 @@ try {
         if ($previewWindow -eq [IntPtr]::Zero) { throw 'HTML preview window did not open.' }
         [WebFailureProbe]::Activate($previewWindow)
         $point = [WebFailureProbe]::Center($previewWindow)
-        if ($null -eq $point -or (Wait-Animation $point[0] $point[1]) -notmatch 'MGM|GMG') { throw 'Same-profile preview did not animate.' }
+        if ($null -eq $point -or (Wait-Animation $point[0] $point[1]) -notmatch 'MGM|GMG') { throw 'HTML preview did not animate.' }
         if (-not [WebFailureProbe]::Click($window,128)) { throw 'Could not close preview.' }
         for ($i=0; $i -lt 80 -and $null -ne (Get-Process -Id $preview.ProcessId -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
         if ($null -ne (Get-Process -Id $preview.ProcessId -ErrorAction SilentlyContinue)) { throw 'Preview did not exit.' }
         $afterPreview = Wait-Animation
         $remaining = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
-        if ($afterPreview -notmatch 'MGM|GMG' -or $remaining.Count -ne 1 -or $remaining[0].ProcessId -ne $hostId) { throw "Wallpaper stopped after closing same-profile preview; frames=$afterPreview" }
+        if ($afterPreview -notmatch 'MGM|GMG' -or $remaining.Count -ne 1 -or $remaining[0].ProcessId -ne $hostId) { throw "Wallpaper stopped after closing preview; frames=$afterPreview" }
         if (-not [WebFailureProbe]::Click($window,112)) { throw 'Could not pause after replacing the same HTML.' }
         Start-Sleep -Seconds 3
         $fixed = Get-Frame
         if (-not $fixed) { throw 'No frame was visible after the same-page pause.' }
         for ($i=0; $i -lt 8; $i++) { Start-Sleep -Milliseconds 250; if ((Get-Frame) -ne $fixed) { throw 'Same-page replacement did not pause.' } }
         if (-not [WebFailureProbe]::Click($window,112) -or (Wait-Animation) -notmatch 'MGM|GMG') { throw 'Same-page replacement did not resume.' }
-        Write-Output "Same HTML profile: replacement=$afterReplacement; previewClosed=$afterPreview; pauseAndResume=True"
+        Write-Output "Same HTML replacement: animated=$afterReplacement; previewProfileSeparate=True; previewClosed=$afterPreview; pauseAndResume=True"
         return
     }
     if (-not [WebFailureProbe]::Click($window,112)) { throw 'Could not request pause.' }

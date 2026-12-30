@@ -1103,7 +1103,7 @@ mod ui {
         let web = library_import::is_html(&PathBuf::from(unsafe { text(state.video) }));
         match start_preview(state) {
             Ok(_) if web => {
-                "Trusted HTML preview requested; browser audio mute requested. Loading is not yet verified."
+                "Trusted HTML preview requested; audio mute requested. Preview uses separate browser data."
                     .into()
             }
             Ok(true) => {
@@ -1144,7 +1144,11 @@ mod ui {
         }
         Ok(path)
     }
-    fn web_command(page: &std::path::Path, target: &Target) -> Result<(Command, PathBuf), String> {
+    fn web_command(
+        page: &std::path::Path,
+        target: &Target,
+        preview: bool,
+    ) -> Result<(Command, PathBuf), String> {
         let host = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name("web-experiment.exe");
@@ -1161,8 +1165,12 @@ mod ui {
             Target::Desktop => None,
             Target::Monitor(name) => Some(name.as_str()),
         };
-        let profile = web_profiles::for_assignment(&root, page, monitor)
-            .map_err(|e| format!("Could not prepare web profile: {e}"))?;
+        let profile = if preview {
+            web_profiles::for_preview(&root, page, monitor)
+        } else {
+            web_profiles::for_assignment(&root, page, monitor)
+        }
+        .map_err(|e| format!("Could not prepare web profile: {e}"))?;
         let mut command = Command::new(host);
         command.arg(page).arg(&profile).arg("--stay");
         Ok((command, profile))
@@ -1185,7 +1193,7 @@ mod ui {
         let (width, height) = geometry.unwrap_or((640, 360));
         let (mut command, job) = if web {
             let (command, profile) =
-                web_command(&media, target.as_ref().unwrap_or(&Target::Desktop))?;
+                web_command(&media, target.as_ref().unwrap_or(&Target::Desktop), true)?;
             (command, state.web_jobs.for_profile(&profile)?)
         } else {
             (Command::new(mpv), Rc::new(Job::new()?))
@@ -1309,7 +1317,7 @@ mod ui {
             }
         }
         let (mut command, job) = if web {
-            let (mut command, profile) = web_command(video, &target)?;
+            let (mut command, profile) = web_command(video, &target, false)?;
             command.args(["--pause-when-fullscreen", "--notify-ready"]);
             (command, state.web_jobs.for_profile(&profile)?)
         } else {
