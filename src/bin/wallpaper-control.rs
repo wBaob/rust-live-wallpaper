@@ -43,6 +43,9 @@ mod power;
 #[path = "../process_cleanup.rs"]
 mod process_cleanup;
 #[cfg(windows)]
+#[path = "../project.rs"]
+mod project;
+#[cfg(windows)]
 #[path = "../ready.rs"]
 mod ready;
 #[cfg(windows)]
@@ -90,8 +93,8 @@ mod ui {
         fit::Fit,
         fullscreen,
         job::Job,
-        library_import, manual, monitor_choice, monitors, paths, power, process_cleanup, ready,
-        restore, rotation, scroll, session_lock,
+        library_import, manual, monitor_choice, monitors, paths, power, process_cleanup, project,
+        ready, restore, rotation, scroll, session_lock,
         sessions::{Sessions, Target},
         settings, single_instance, startup, timing, volume, web_profiles,
     };
@@ -837,7 +840,8 @@ mod ui {
         let mpv = mpv_path(state, false)?;
         if !mpv.is_file()
             && settings::next_library_index(&state.library, Some(&cursor), |path| {
-                path.is_file() && library_import::is_html(path)
+                path.is_file()
+                    && project::resolve(path).is_ok_and(|media| library_import::is_html(&media))
             })
             .is_none()
         {
@@ -1117,16 +1121,15 @@ mod ui {
             }
             return "Preview closed.".into();
         }
-        let web = library_import::is_html(&PathBuf::from(unsafe { text(state.video) }));
         match start_preview(state) {
-            Ok(_) if web => {
+            Ok((_, true)) => {
                 "Trusted HTML preview requested; audio mute requested. Preview uses separate browser data."
                     .into()
             }
-            Ok(true) => {
+            Ok((true, false)) => {
                 "Preview started without sound. Display ratio unavailable; using 16:9.".into()
             }
-            Ok(false) => "Preview started without sound. Playback is not yet verified.".into(),
+            Ok((false, false)) => "Preview started without sound. Playback is not yet verified.".into(),
             Err(error) => error,
         }
     }
@@ -1192,12 +1195,13 @@ mod ui {
         command.arg(page).arg(&profile).arg("--stay");
         Ok((command, profile))
     }
-    fn start_preview(state: &mut State) -> Result<bool, String> {
+    fn start_preview(state: &mut State) -> Result<(bool, bool), String> {
         let media = paths::absolute_input(&PathBuf::from(unsafe { text(state.video) }))
             .map_err(|e| format!("Could not resolve media path: {e}"))?;
         if !media.is_file() {
             return Err(format!("Media file is missing: {}", media.display()));
         }
+        let media = project::resolve(&media)?;
         let web = library_import::is_html(&media);
         let mpv = mpv_path(state, !web)?;
         let fit_index = unsafe { SendMessageW(state.fit, CB_GETCURSEL, 0, 0) };
@@ -1275,7 +1279,7 @@ mod ui {
         unsafe {
             set_text(state.preview_button, "Close preview");
         }
-        Ok(geometry.is_none())
+        Ok((geometry.is_none(), web))
     }
     fn launch_target(
         state: &mut State,
@@ -1316,7 +1320,8 @@ mod ui {
         if !video.is_file() {
             return Err(format!("Media file is missing: {}", video.display()));
         }
-        let web = library_import::is_html(video);
+        let media = project::resolve(video)?;
+        let web = library_import::is_html(&media);
         if !web && !mpv.is_file() {
             return Err("Choose a valid mpv executable.".into());
         }
@@ -1334,7 +1339,7 @@ mod ui {
             }
         }
         let (mut command, job) = if web {
-            let (mut command, profile) = web_command(video, &target, false)?;
+            let (mut command, profile) = web_command(&media, &target, false)?;
             command.args(["--pause-when-fullscreen", "--notify-ready"]);
             (command, state.web_jobs.for_profile(&profile)?)
         } else {
@@ -1345,7 +1350,7 @@ mod ui {
                 return Err("video-experiment.exe must be beside this application.".into());
             }
             let mut command = Command::new(host);
-            command.arg(mpv).arg(video).args([
+            command.arg(mpv).arg(&media).args([
                 "--stay",
                 "--pause-when-fullscreen",
                 "--notify-ready",
@@ -1446,7 +1451,8 @@ mod ui {
         start_file(state, video)
     }
     fn start_file(state: &mut State, video: PathBuf) -> Result<Option<String>, String> {
-        let web = library_import::is_html(&video);
+        let media = project::resolve(&video)?;
+        let web = library_import::is_html(&media);
         let mpv = mpv_path(state, !web)?;
         let target = selected_target(state)?;
         let monitor = match &target {

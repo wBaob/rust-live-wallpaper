@@ -13,6 +13,10 @@ $videoFixture1080 = (Resolve-Path -LiteralPath './tests/fixtures/alternating-108
 $audioFixture = Join-Path $work 'test-tone.wav'
 $scalingFixture = Join-Path $work 'scaling.png'
 $secondFixture = Join-Path $work 'animation-second.gif'
+$videoProject = Join-Path $work 'video-project.rlwp'
+$badProject = Join-Path $work 'bad-project.rlwp'
+[IO.File]::WriteAllText($videoProject, '{"version":1,"title":"Animation","source":"animation.gif"}')
+[IO.File]::WriteAllText($badProject, '{"version":1,"title":"Broken","source":"missing.gif"}')
 $unicodeFixture = Join-Path $work 'ДОЖДЬ.gif'
 $unicodeCaseVariant = Join-Path $work 'дождь.gif'
 $missingFixture = Join-Path $work 'animation-missing.gif'
@@ -1881,6 +1885,42 @@ try {
             if ([WallpaperWindowProbe]::ShellProcessId() -eq 0) { Start-Process -FilePath $expectedExplorer | Out-Null }
         }
     }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoProject) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not preview video project.' }
+    $projectPreview = $false
+    for ($i = 0; $i -lt 80 -and -not $projectPreview; $i++) {
+        Start-Sleep -Milliseconds 250
+        $previewChildren = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'")
+        $projectPreview = $previewChildren.Count -eq 1 -and $previewChildren[0].CommandLine.Contains($fixture)
+    }
+    if (-not $projectPreview -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 128) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Could not start video project after preview.' }
+    $projectReady = $false
+    for ($i = 0; $i -lt 120 -and -not $projectReady; $i++) {
+        Start-Sleep -Milliseconds 250
+        $projectHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $projectSaved = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        $projectMedia = [string]::new([char[]]$projectSaved.media)
+        $projectReady = $projectHosts.Count -eq 1 -and $projectHosts[0].CommandLine.Contains($fixture) -and $projectMedia -eq $videoProject
+    }
+    if (-not $projectReady) { throw 'Video project did not start and save its descriptor.' }
+    $projectHash = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $badProject) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Could not test a broken video project.' }
+    $afterBadProject = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    if ($afterBadProject.Count -ne 1 -or $afterBadProject[0].ProcessId -ne $projectHosts[0].ProcessId -or
+        (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -ne $projectHash -or
+        [WallpaperWindowProbe]::ControlStatus($appWindow) -notmatch 'Project source') { throw 'Invalid video project changed playback or settings.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoFixture) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Could not restore ordinary video after project check.' }
+    $videoRestored = $false
+    for ($i = 0; $i -lt 120 -and -not $videoRestored; $i++) {
+        Start-Sleep -Milliseconds 250
+        $restored = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+        $videoRestored = [string]::new([char[]]$restored.media) -eq $videoFixture
+    }
+    if (-not $videoRestored) { throw 'Ordinary video assignment did not return after project check.' }
+    Write-Output 'Video project check: preview=True; started=True; saved=True; invalidPreserved=True'
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
     if (-not [WallpaperWindowProbe]::IsChecked($appWindow, 113) -and -not [WallpaperWindowProbe]::ClickControl($appWindow, 113)) { throw 'Restore on launch checkbox is unavailable.' }
     $savedForRestore = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json

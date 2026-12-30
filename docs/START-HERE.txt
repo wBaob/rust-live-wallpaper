@@ -30,6 +30,12 @@ available until you have checked it on your system.
    app with Windows to register the app for this user's Windows sign-in. Both
    options are needed to restore wallpapers after sign-in.
 
+An experimental .rlwp project is a JSON file such as
+{"version":1,"title":"Rain","source":"assets/rain.mp4"}. The source must be
+an existing supported file in the project folder or its subfolders. Select the
+project to preview, start, save, or restore it. HTML still requires trust and
+WebView2. This single-source format has no editor or packaging yet.
+
 Use Add file to keep the current wallpaper path in the library. Entries show
 the filename followed by its folder. Choose an entry
 from the list to put it in the wallpaper field. Remove only removes the entry;

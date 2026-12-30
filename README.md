@@ -14,6 +14,25 @@ The diagnostic lists descendant windows flat, so indentation does not represent 
 
 The experimental controls can start an external player and retain a basic list of local wallpaper files. An isolated GitHub-hosted Windows runner has shown alternating synthetic frames behind desktop icons when started from the control window, and the sampled area no longer contained those frames after Stop all. This covers one virtual environment, not physical hardware or all Windows configurations. Multi-monitor support and production performance remain unvalidated.
 
+## Experimental local projects
+
+A `.rlwp` file is a small JSON project that refers to one video, image, or
+trusted HTML file in the same folder or a subfolder. For example:
+
+```json
+{"version": 1, "title": "Rain", "source": "assets/rain.mp4"}
+```
+
+Save this as `rain.rlwp` beside the `assets` folder, then select it in the
+control window. Projects can be previewed, added to the library, started, and
+restored like local media. The project file is saved as the assignment; moving
+it requires updating that saved path. The source must exist, use a supported
+extension, and resolve inside the project folder. Paths are checked when the
+project is opened, but this is not a sandbox against concurrent filesystem
+changes. HTML projects can run scripts and access the network; use trusted
+content only. Projects currently contain one source; a scene editor, packaging,
+and layers are not implemented. This format is experimental and may change.
+
 ## Temporary desktop experiment
 
 `cargo run --release --bin desktop-experiment` creates a disabled 400 × 250 black test window beneath the desktop icon view for five seconds, then destroys it. It does not alter the saved wallpaper. This experimental command supports only the layout where the icon view is a direct child of Progman and reports an error on other layouts. It checks window ordering through Win32; visual appearance, icon input, Explorer recovery, DPI and multi-monitor behavior are not established by that check.
@@ -316,7 +335,7 @@ second spelling of a Cyrillic filename and removed the test entry successfully.
 
 You can also drop one file or folder onto the control window to put its path in the wallpaper field. Dropping a file does not start it or add it to the library; use **Start wallpaper** or **Add file** afterward. A dropped folder can be used with **Import folder**. Multiple simultaneous paths are rejected without changing the field. On isolated Windows runners, a simulated mouse drag from a test window selected a file with a Unicode name without starting playback. The drop-message handler was also checked with a folder and multiple paths. Dragging from Explorer has not yet been verified interactively.
 
-**Import folder** opens a folder picker where you can select a folder or type its path; if the wallpaper field already contains a folder, it imports that folder directly. It scans direct files in a background thread, skips duplicates, and reports entries that do not fit in the library. It accepts MP4, MKV, WebM, MOV, AVI, M4V, PNG, JPEG, GIF, WebP and BMP extensions; matching an extension does not guarantee a file can be played. Select **Include subfolders when importing** to scan nested folders; the choice lasts for the current session. Links and Windows reparse points inside the selected folder are skipped. A scan with more than 4096 entries is rejected without changing the library. While a scan is running, choose **Cancel import** to discard its results. Cancellation waits for any current filesystem operation to return; a new scan cannot start until the worker exits.
+**Import folder** opens a folder picker where you can select a folder or type its path; if the wallpaper field already contains a folder, it imports that folder directly. It scans direct files in a background thread, skips duplicates, and reports entries that do not fit in the library. It accepts MP4, MKV, WebM, MOV, AVI, M4V, PNG, JPEG, GIF, WebP, BMP, HTML and RLWP project extensions; matching an extension does not guarantee a file can be played. Select **Include subfolders when importing** to scan nested folders; the choice lasts for the current session. Links and Windows reparse points inside the selected folder are skipped. A scan with more than 4096 entries is rejected without changing the library. While a scan is running, choose **Cancel import** to discard its results. Cancellation waits for any current filesystem operation to return; a new scan cannot start until the worker exits.
 
 The media file picker shows the same extensions by default; its **All files**
 filter can be used for other formats supported by the selected mpv build.

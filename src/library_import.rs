@@ -44,9 +44,10 @@ pub fn file_dialog_filter() -> Vec<u16> {
     let patterns = MEDIA_EXTENSIONS
         .iter()
         .map(|extension| format!("*.{extension}"))
+        .chain(std::iter::once("*.rlwp".to_string()))
         .collect::<Vec<_>>()
         .join(";");
-    format!("Video, image and trusted HTML files\0{patterns}\0All files\0*.*\0\0")
+    format!("Video, image, trusted HTML and project files\0{patterns}\0All files\0*.*\0\0")
         .encode_utf16()
         .collect()
 }
@@ -67,7 +68,7 @@ pub fn display_label(path: &Path) -> OsString {
     label
 }
 
-fn supported(path: &Path) -> bool {
+pub fn is_supported_media(path: &Path) -> bool {
     path.extension()
         .and_then(|value| value.to_str())
         .is_some_and(|extension| {
@@ -144,7 +145,9 @@ fn scan_bounded(
             if is_link_or_reparse(&metadata) {
                 continue;
             }
-            if metadata.is_file() && supported(&entry.path()) {
+            if metadata.is_file()
+                && (is_supported_media(&entry.path()) || crate::project::is_project(&entry.path()))
+            {
                 paths.push(entry.path());
             } else if recursive && metadata.is_dir() {
                 folders.push(entry.path());
@@ -187,7 +190,8 @@ mod tests {
     fn file_picker_includes_all_folder_import_formats() {
         let filter = String::from_utf16(&file_dialog_filter()).unwrap();
         let parts: Vec<_> = filter.split('\0').collect();
-        assert_eq!(parts[0], "Video, image and trusted HTML files");
+        assert_eq!(parts[0], "Video, image, trusted HTML and project files");
+        assert!(parts[1].split(';').any(|pattern| pattern == "*.rlwp"));
         for extension in MEDIA_EXTENSIONS {
             assert!(parts[1]
                 .split(';')
@@ -227,6 +231,23 @@ mod tests {
         let mut expected: Vec<u16> = name.encode_wide().collect();
         expected.extend("  —  C:\\Wallpapers".encode_utf16());
         assert_eq!(label, expected);
+    }
+
+    #[test]
+    fn folder_scan_discovers_project_descriptors() {
+        let folder = std::env::temp_dir().join(format!(
+            "wallpaper-project-import-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&folder).unwrap();
+        let project = folder.join("scene.RLWP");
+        fs::write(&project, b"{}").unwrap();
+        assert_eq!(
+            scan(&folder, false, &AtomicBool::new(false)).unwrap(),
+            vec![project]
+        );
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

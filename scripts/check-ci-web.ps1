@@ -29,6 +29,10 @@ $env:PATH = (Split-Path $exe) + [IO.Path]::PathSeparator + $env:PATH
 & cargo test --locked --features web-experiment --bin web-experiment
 if ($LASTEXITCODE -ne 0) { throw 'Web preview unit tests failed.' }
 $page = Join-Path $work 'scene #1.html'
+$webProject = Join-Path $work 'scene.rlwp'
+$invalidProject = Join-Path $work 'invalid.rlwp'
+[IO.File]::WriteAllText($webProject, '{"version":1,"title":"Scene","source":"scene #1.html"}')
+[IO.File]::WriteAllText($invalidProject, '{"version":1,"title":"Invalid","source":"../outside.html"}')
 $secondPage = Join-Path $work 'scene #2.html'
 $slowPage = Join-Path $work 'slow-start.html'
 $profile = Join-Path $work 'profile'
@@ -623,6 +627,7 @@ try {
     if (-not [WebPreviewProbe]::HasControl($controlWindow, 130) -or -not [WebPreviewProbe]::Responsive($controlWindow)) { throw 'Control app did not finish creating controls.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 116)) { throw 'Could not add HTML page to the library.' }
+    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $webProject)) { throw 'Could not select HTML project.' }
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not request HTML preview.' }
     $previewChild = $null
     for ($i = 0; $i -lt 100 -and $null -eq $previewChild; $i++) {
@@ -664,15 +669,37 @@ try {
     $settingsPath = Join-Path $controlData 'RustLiveWallpaper/settings.json'
     $savedPage = ''
     $emptyMpv = $false
-    for ($i = 0; $i -lt 80 -and ($savedPage -ne $page -or -not $emptyMpv); $i++) {
+    for ($i = 0; $i -lt 80 -and ($savedPage -ne $webProject -or -not $emptyMpv); $i++) {
         if ([IO.File]::Exists($settingsPath)) {
             $saved = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
             $savedPage = if ($saved.assignments.Count -eq 1) { -join ($saved.assignments[0].media | ForEach-Object { [char]$_ }) } else { '' }
             $emptyMpv = $saved.mpv.Count -eq 0
         }
-        if ($savedPage -ne $page -or -not $emptyMpv) { Start-Sleep -Milliseconds 250 }
+        if ($savedPage -ne $webProject -or -not $emptyMpv) { Start-Sleep -Milliseconds 250 }
     }
-    if ($savedPage -ne $page -or -not $emptyMpv) { throw 'HTML assignment or empty mpv path was not saved.' }
+    if ($savedPage -ne $webProject -or -not $emptyMpv) { throw 'HTML project assignment or empty mpv path was not saved.' }
+    $projectHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+    $projectHash = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    if ($projectHosts.Count -ne 1 -or -not [WebPreviewProbe]::SetControlText($controlWindow, 102, $invalidProject) -or
+        -not [WebPreviewProbe]::ClickControl($controlWindow, 105)) { throw 'Could not test an invalid project replacement.' }
+    $afterInvalid = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+    if ($afterInvalid.Count -ne 1 -or $afterInvalid[0].ProcessId -ne $projectHosts[0].ProcessId -or
+        (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -ne $projectHash -or
+        [WebPreviewProbe]::ControlText($controlWindow, 130) -notmatch 'Project source') { throw 'Invalid project changed the active wallpaper or saved settings.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop HTML project.' }
+    for ($i = 0; $i -lt 80 -and @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'").Count -ne 0; $i++) { Start-Sleep -Milliseconds 100 }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 109)) { throw 'Could not restore HTML project.' }
+    $restoredProject = $false
+    $restoredFrames = ''
+    for ($i = 0; $i -lt 120 -and -not $restoredProject; $i++) {
+        Start-Sleep -Milliseconds 250
+        $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+        $frame = Get-TestFrame (Get-TestPixel 200 125)
+        if ($frame -and ($restoredFrames.Length -eq 0 -or $restoredFrames[$restoredFrames.Length - 1] -ne $frame[0])) { $restoredFrames += $frame }
+        $restoredProject = $hosts.Count -eq 1 -and $restoredFrames -match 'MGM|GMG'
+    }
+    if (-not $restoredProject -or -not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page)) { throw 'HTML project was not restored.' }
+    Write-Output 'HTML project check: preview=True; started=True; saved=True; invalidPreserved=True; restored=True'
     $beforeForget = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     if ($beforeForget.Count -ne 1 -or -not [WebPreviewProbe]::ClickControl($controlWindow, 133)) { throw 'Could not forget the saved HTML assignment.' }
     $forgotten = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
