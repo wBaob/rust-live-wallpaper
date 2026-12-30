@@ -142,6 +142,7 @@ jobs:
         timeout-minutes: 5
         shell: pwsh
         run: |
+          ./scripts/check-ci-web-failure.ps1 -Fault repeat
           ./scripts/check-ci-web-failure.ps1 -Fault corrupt
           ./scripts/check-ci-web-failure.ps1 -Fault timeout
           ./scripts/check-ci-web-failure.ps1 -Fault late

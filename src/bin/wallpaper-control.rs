@@ -93,6 +93,7 @@ mod ui {
     };
     use std::{
         cell::{Cell, RefCell},
+        collections::HashMap,
         ffi::OsString,
         os::windows::{
             ffi::{OsStrExt, OsStringExt},
@@ -101,6 +102,7 @@ mod ui {
         path::PathBuf,
         process::{Child, Command, ExitStatus, Stdio},
         ptr,
+        rc::{Rc, Weak},
         sync::mpsc::{self, Receiver, TryRecvError},
         time::{Duration, Instant},
     };
@@ -171,12 +173,25 @@ mod ui {
     const TRAY_PAUSE: u32 = 204;
     struct Player {
         child: Child,
-        _job: Job,
+        _job: Rc<Job>,
         web: bool,
         pause_policy: rotation::PausePolicy,
         errors: Option<diagnostics::Capture>,
         manual: Option<manual::Sender>,
         exited: Option<(ExitStatus, Instant)>,
+    }
+    #[derive(Default)]
+    struct WebJobs(HashMap<PathBuf, Weak<Job>>);
+    impl WebJobs {
+        fn for_profile(&mut self, profile: &std::path::Path) -> Result<Rc<Job>, String> {
+            self.0.retain(|_, job| job.strong_count() != 0);
+            if let Some(job) = self.0.get(profile).and_then(Weak::upgrade) {
+                return Ok(job);
+            }
+            let job = Rc::new(Job::new()?);
+            self.0.insert(profile.to_path_buf(), Rc::downgrade(&job));
+            Ok(job)
+        }
     }
     struct Pending {
         player: Player,
@@ -284,6 +299,7 @@ mod ui {
         choices: Vec<monitor_choice::Choice>,
         status: HWND,
         players: Sessions<Player>,
+        web_jobs: WebJobs,
         pending: Sessions<Pending>,
         preview_button: HWND,
         preview: Option<Player>,
@@ -1128,7 +1144,7 @@ mod ui {
         }
         Ok(path)
     }
-    fn web_command(page: &std::path::Path, target: &Target) -> Result<Command, String> {
+    fn web_command(page: &std::path::Path, target: &Target) -> Result<(Command, PathBuf), String> {
         let host = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name("web-experiment.exe");
@@ -1148,8 +1164,8 @@ mod ui {
         let profile = web_profiles::for_assignment(&root, page, monitor)
             .map_err(|e| format!("Could not prepare web profile: {e}"))?;
         let mut command = Command::new(host);
-        command.arg(page).arg(profile).arg("--stay");
-        Ok(command)
+        command.arg(page).arg(&profile).arg("--stay");
+        Ok((command, profile))
     }
     fn start_preview(state: &mut State) -> Result<bool, String> {
         let media = paths::absolute_input(&PathBuf::from(unsafe { text(state.video) }))
@@ -1167,11 +1183,12 @@ mod ui {
         let target = selected_target(state).ok();
         let geometry = target.as_ref().and_then(preview_geometry);
         let (width, height) = geometry.unwrap_or((640, 360));
-        let job = Job::new()?;
-        let mut command = if web {
-            web_command(&media, target.as_ref().unwrap_or(&Target::Desktop))?
+        let (mut command, job) = if web {
+            let (command, profile) =
+                web_command(&media, target.as_ref().unwrap_or(&Target::Desktop))?;
+            (command, state.web_jobs.for_profile(&profile)?)
         } else {
-            Command::new(mpv)
+            (Command::new(mpv), Rc::new(Job::new()?))
         };
         if !web {
             command
@@ -1291,11 +1308,10 @@ mod ui {
                 return Err(format!("Monitor is not connected: {name}"));
             }
         }
-        let job = Job::new()?;
-        let mut command = if web {
-            let mut command = web_command(video, &target)?;
+        let (mut command, job) = if web {
+            let (mut command, profile) = web_command(video, &target)?;
             command.args(["--pause-when-fullscreen", "--notify-ready"]);
-            command
+            (command, state.web_jobs.for_profile(&profile)?)
         } else {
             let host = std::env::current_exe()
                 .map_err(|e| e.to_string())?
@@ -1320,7 +1336,7 @@ mod ui {
                     "running"
                 },
             ]);
-            command
+            (command, Rc::new(Job::new()?))
         };
         if battery {
             command.arg("--pause-on-battery");
@@ -2756,6 +2772,7 @@ mod ui {
                         choices,
                         status,
                         players: Sessions::default(),
+                        web_jobs: WebJobs::default(),
                         pending: Sessions::default(),
                         preview_button,
                         preview: None,
@@ -3498,6 +3515,32 @@ mod ui {
         use windows_sys::Win32::System::Memory::{
             GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
         };
+
+        #[test]
+        fn web_hosts_share_a_job_only_while_their_profile_is_in_use() {
+            let mut jobs = WebJobs::default();
+            let first = jobs
+                .for_profile(std::path::Path::new(r"C:\profile-one"))
+                .unwrap();
+            let second = jobs
+                .for_profile(std::path::Path::new(r"C:\profile-one"))
+                .unwrap();
+            let other = jobs
+                .for_profile(std::path::Path::new(r"C:\profile-two"))
+                .unwrap();
+            assert!(Rc::ptr_eq(&first, &second));
+            assert!(!Rc::ptr_eq(&first, &other));
+            let retired = Rc::downgrade(&first);
+            drop(first);
+            assert!(retired.upgrade().is_some());
+            drop(second);
+            assert!(retired.upgrade().is_none());
+            let replacement = jobs
+                .for_profile(std::path::Path::new(r"C:\profile-one"))
+                .unwrap();
+            assert!(!Rc::ptr_eq(&replacement, &other));
+            assert_eq!(jobs.0.len(), 2);
+        }
 
         unsafe fn send_drop(hwnd: HWND, paths: &[&str]) {
             let mut names: Vec<u16> = Vec::new();
