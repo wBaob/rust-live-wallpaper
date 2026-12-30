@@ -696,6 +696,18 @@ try {
         $savedPage = if ($saved.assignments.Count -eq 1) { -join ($saved.assignments[0].media | ForEach-Object { [char]$_ }) } else { '' }
     }
     if ($savedPage -ne $page) { throw 'HTML assignment was not saved after restarting.' }
+    $newHost = $null
+    $restartFrames = ''
+    for ($i = 0; $i -lt 120 -and ($null -eq $newHost -or $restartFrames -notmatch 'MGM|GMG'); $i++) {
+        Start-Sleep -Milliseconds 250
+        $replacement = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+        if ($replacement.Count -eq 1 -and $replacement[0].ProcessId -ne $beforeForget[0].ProcessId) { $newHost = $replacement[0] }
+        if ($null -ne $newHost) {
+            $frame = Get-TestFrame (Get-TestPixel 200 125)
+            if ($frame -and ($restartFrames.Length -eq 0 -or $restartFrames[$restartFrames.Length - 1] -ne $frame[0])) { $restartFrames += $frame }
+        }
+    }
+    if ($null -eq $newHost -or $restartFrames -notmatch 'MGM|GMG') { throw 'Restarted HTML did not become visibly animated.' }
     Write-Output ('Forget saved HTML check: assignmentRemoved=True; sameHost=True; animated=' + $afterForgetSequence + '; restoreEmpty=True; savedAgain=True')
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 112)) { throw 'Could not pause HTML wallpaper.' }
     Start-Sleep -Seconds 3
