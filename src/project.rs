@@ -1,5 +1,5 @@
 //! Small versioned local wallpaper project descriptors.
-use crate::library_import;
+use crate::{library_import, settings};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -18,6 +18,18 @@ struct Descriptor {
     version: u64,
     title: String,
     source: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_assets"
+    )]
+    assets: Option<Vec<String>>,
+}
+
+fn deserialize_assets<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    <Vec<String> as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
 pub fn is_project(path: &Path) -> bool {
@@ -157,37 +169,113 @@ fn read_descriptor(path: &Path) -> Result<Descriptor, String> {
     }
     let descriptor: Descriptor =
         serde_json::from_slice(&data).map_err(|e| format!("Invalid project JSON: {e}"))?;
-    if descriptor.version != 1 {
-        return Err("Unsupported project version.".into());
+    match (descriptor.version, descriptor.assets.is_some()) {
+        (1, false) | (2, true) => {}
+        (1, true) | (2, false) => return Err("Project fields do not match its version.".into()),
+        _ => return Err("Unsupported project version.".into()),
     }
-    if descriptor.title.contains('\0') || descriptor.source.contains('\0') {
-        return Err("Project editor fields cannot contain null characters.".into());
+    if descriptor.title.chars().any(char::is_control)
+        || descriptor.source.chars().any(char::is_control)
+        || descriptor.assets.as_ref().is_some_and(|items| {
+            items.len() > 511 || items.iter().any(|item| item.chars().any(char::is_control))
+        })
+    {
+        return Err(
+            "Project editor fields contain unsupported characters or too many assets.".into(),
+        );
     }
     Ok(descriptor)
 }
 
+pub fn relative_asset(value: &str) -> Result<PathBuf, String> {
+    if value.is_empty()
+        || value.len() > 4096
+        || value.contains(':')
+        || value.chars().any(char::is_control)
+    {
+        return Err("Asset paths must be relative file paths.".into());
+    }
+    let mut result = PathBuf::new();
+    for component in Path::new(value).components() {
+        match component {
+            Component::Normal(part) => result.push(part),
+            _ => return Err("Asset paths must stay inside the project folder.".into()),
+        }
+    }
+    if result.as_os_str().is_empty() {
+        return Err("Asset path is empty.".into());
+    }
+    Ok(result)
+}
+
 fn validate_descriptor(descriptor: &Descriptor) -> Result<(), String> {
-    if descriptor.version != 1 {
-        return Err("Unsupported project version.".into());
+    match (descriptor.version, descriptor.assets.is_some()) {
+        (1, false) | (2, true) => {}
+        (1, true) | (2, false) => return Err("Project fields do not match its version.".into()),
+        _ => return Err("Unsupported project version.".into()),
     }
     let title = &descriptor.title;
     if title.trim().is_empty() || title.chars().count() > 120 || title.chars().any(char::is_control)
     {
         return Err("Project title must contain 1–120 printable characters.".into());
     }
-    let source = &descriptor.source;
-    if source.is_empty() || source.len() > 4096 || source.contains(':') || source.contains('\0') {
-        return Err("Project source must be a relative media path.".into());
-    }
-    let relative = Path::new(source);
-    if !relative
-        .components()
-        .all(|part| matches!(part, Component::Normal(_)))
-        || !library_import::is_supported_media(relative)
-    {
+    let source = relative_asset(&descriptor.source)
+        .map_err(|_| "Project source must be a relative media path.")?;
+    if !library_import::is_supported_media(&source) {
         return Err("Project source must name a supported file inside the project folder.".into());
     }
+    let mut seen = vec![source];
+    for value in descriptor.assets.as_deref().unwrap_or_default() {
+        if seen.len() >= 512 {
+            return Err("A project may list at most 511 extra files.".into());
+        }
+        let asset = relative_asset(value)?;
+        if settings::same_library_entry(&asset, Path::new("project.rlwp")) {
+            return Err("An asset conflicts with the exported project file.".into());
+        }
+        if seen
+            .iter()
+            .any(|old| settings::same_library_entry(old, &asset))
+        {
+            return Err("Project asset paths must not be duplicated.".into());
+        }
+        seen.push(asset);
+    }
     Ok(())
+}
+
+fn descriptor_from_fields(title: &str, source: &str, assets: &str) -> Result<Descriptor, String> {
+    if assets.len() > 65536 {
+        return Err("Asset list is too large.".into());
+    }
+    let mut items = Vec::new();
+    let mut seen =
+        vec![relative_asset(source).map_err(|_| "Project source must be a relative media path.")?];
+    for line in assets.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let asset = relative_asset(line)?;
+        if seen
+            .iter()
+            .any(|old| settings::same_library_entry(old, &asset))
+        {
+            continue;
+        }
+        if seen.len() >= 512 {
+            return Err("A project may list at most 511 extra files.".into());
+        }
+        seen.push(asset);
+        items.push(line.to_string());
+    }
+    let descriptor = Descriptor {
+        version: 2,
+        title: title.to_string(),
+        source: source.to_string(),
+        assets: Some(items),
+    };
+    validate_descriptor(&descriptor)?;
+    Ok(descriptor)
 }
 
 fn resolve_source(path: &Path, descriptor: &Descriptor) -> Result<PathBuf, String> {
@@ -206,24 +294,28 @@ fn resolve_source(path: &Path, descriptor: &Descriptor) -> Result<PathBuf, Strin
 }
 
 /// Read editable fields even when the source is temporarily missing.
-pub fn read_for_edit(path: &Path) -> Result<(String, String), String> {
+pub fn read_for_edit(path: &Path) -> Result<(String, String, String), String> {
     let descriptor = read_descriptor(path)?;
-    Ok((descriptor.title, descriptor.source))
+    Ok((
+        descriptor.title,
+        descriptor.source,
+        descriptor.assets.unwrap_or_default().join("\r\n"),
+    ))
 }
 
 /// Save an edited copy next to the original; never replace an existing file.
-pub fn save_edited_copy(path: &Path, title: &str, source: &str) -> Result<PathBuf, String> {
+pub fn save_edited_copy(
+    path: &Path,
+    title: &str,
+    source: &str,
+    assets: &str,
+) -> Result<PathBuf, String> {
     if !is_project(path) || !path.is_absolute() {
         return Err("Choose a .rlwp project file first.".into());
     }
     let folder = path.parent().ok_or("Project folder is unavailable.")?;
     let stem = path.file_stem().ok_or("Project filename is unavailable.")?;
-    let descriptor = Descriptor {
-        version: 1,
-        title: title.to_string(),
-        source: source.to_string(),
-    };
-    validate_descriptor(&descriptor)?;
+    let descriptor = descriptor_from_fields(title, source, assets)?;
     resolve_source(path, &descriptor)?;
     let data = serde_json::to_vec_pretty(&descriptor)
         .map_err(|e| format!("Could not encode project: {e}"))?;
@@ -251,23 +343,23 @@ pub fn prepare_export(
     path: &Path,
     title: &str,
     source: &str,
-) -> Result<(PathBuf, Vec<u8>), String> {
+    assets: &str,
+) -> Result<(Vec<u8>, Vec<PathBuf>), String> {
     if !is_project(path) || !path.is_absolute() {
         return Err("Choose a .rlwp project file first.".into());
     }
-    let descriptor = Descriptor {
-        version: 1,
-        title: title.to_string(),
-        source: source.to_string(),
-    };
-    validate_descriptor(&descriptor)?;
-    let source_path = resolve_source(path, &descriptor)?;
+    let descriptor = descriptor_from_fields(title, source, assets)?;
+    resolve_source(path, &descriptor)?;
     let data = serde_json::to_vec_pretty(&descriptor)
         .map_err(|e| format!("Could not encode project: {e}"))?;
     if data.len() as u64 > MAX_BYTES {
         return Err("Project file would be too large.".into());
     }
-    Ok((source_path, data))
+    let mut paths = vec![relative_asset(&descriptor.source)?];
+    for asset in descriptor.assets.as_deref().unwrap_or_default() {
+        paths.push(relative_asset(asset)?);
+    }
+    Ok((data, paths))
 }
 
 /// Resolve a project to its existing media file. Other inputs pass through unchanged.
@@ -412,22 +504,72 @@ mod tests {
         fs::write(&original, original_bytes).unwrap();
         assert_eq!(
             read_for_edit(&original).unwrap(),
-            ("Old".into(), "../missing.gif".into())
+            ("Old".into(), "../missing.gif".into(), "".into())
         );
         assert!(resolve(&original).is_err());
-        assert!(save_edited_copy(&original, "New", "../missing.gif").is_err());
+        assert!(save_edited_copy(&original, "New", "../missing.gif", "").is_err());
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
-        let first = save_edited_copy(&original, "New", "repaired.gif").unwrap();
+        let first = save_edited_copy(&original, "New", "repaired.gif", "").unwrap();
         let first_data = fs::read(&first).unwrap();
-        let second = save_edited_copy(&original, "Newer", "repaired.gif").unwrap();
+        let second = save_edited_copy(&original, "Newer", "repaired.gif", "").unwrap();
         assert_ne!(first, second);
         assert_eq!(resolve(&first).unwrap(), media);
         assert_eq!(
             read_for_edit(&second).unwrap(),
-            ("Newer".into(), "repaired.gif".into())
+            ("Newer".into(), "repaired.gif".into(), "".into())
         );
         assert_eq!(fs::read(&first).unwrap(), first_data);
         assert_eq!(fs::read(&original).unwrap(), original_bytes);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn project_versions_migrate_assets_without_changing_the_original() {
+        let folder = std::env::temp_dir().join(format!(
+            "wallpaper-project-assets-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(folder.join("assets")).unwrap();
+        fs::write(folder.join("scene.html"), []).unwrap();
+        fs::write(folder.join("assets/style.css"), []).unwrap();
+        let original = folder.join("scene.rlwp");
+        let old = br#"{"version":1,"title":"Scene","source":"scene.html"}"#;
+        fs::write(&original, old).unwrap();
+        assert_eq!(
+            read_for_edit(&original).unwrap(),
+            ("Scene".into(), "scene.html".into(), "".into())
+        );
+        let edited = save_edited_copy(
+            &original,
+            "Scene",
+            "scene.html",
+            "assets/style.css\nASSETS\\STYLE.CSS",
+        )
+        .unwrap();
+        assert_eq!(
+            read_for_edit(&edited).unwrap(),
+            (
+                "Scene".into(),
+                "scene.html".into(),
+                "assets/style.css".into()
+            )
+        );
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&edited).unwrap()).unwrap();
+        assert_eq!(saved["version"], 2);
+        assert_eq!(saved["assets"].as_array().unwrap().len(), 1);
+        assert_eq!(fs::read(&original).unwrap(), old);
+        for invalid in [
+            r#"{"version":1,"title":"Scene","source":"scene.html","assets":[]}"#,
+            r#"{"version":1,"title":"Scene","source":"scene.html","assets":null}"#,
+            r#"{"version":2,"title":"Scene","source":"scene.html"}"#,
+            r#"{"version":2,"title":"Scene","source":"scene.html","assets":null}"#,
+            r#"{"version":2,"title":"Scene","source":"scene.html","assets":["assets/style.css","ASSETS\\STYLE.CSS"]}"#,
+            r#"{"version":2,"title":"Scene","source":"scene.html","assets":["ok.txt\nprivate.txt"]}"#,
+        ] {
+            fs::write(&original, invalid).unwrap();
+            assert!(resolve(&original).is_err(), "accepted {invalid}");
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 

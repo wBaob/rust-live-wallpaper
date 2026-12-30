@@ -24,27 +24,6 @@ struct Limits {
     bytes: u64,
 }
 
-fn relative_file(value: &str) -> Result<PathBuf, String> {
-    if value.is_empty()
-        || value.len() > 4096
-        || value.contains(':')
-        || value.chars().any(char::is_control)
-    {
-        return Err("Asset paths must be relative file paths.".into());
-    }
-    let mut result = PathBuf::new();
-    for component in Path::new(value).components() {
-        match component {
-            Component::Normal(part) => result.push(part),
-            _ => return Err("Asset paths must stay inside the project folder.".into()),
-        }
-    }
-    if result.as_os_str().is_empty() {
-        return Err("Asset path is empty.".into());
-    }
-    Ok(result)
-}
-
 /// Resolve the file represented by an open handle, rather than reopening a checked path.
 fn opened_file_path(file: &File) -> io::Result<PathBuf> {
     let mut buffer = vec![0u16; 32768];
@@ -175,7 +154,7 @@ fn export_bounded(
     if cancelled() {
         return Err("Export canceled.".into());
     }
-    let (_, descriptor) = project::prepare_export(base, title, source)?;
+    let (descriptor, paths) = project::prepare_export(base, title, source, assets)?;
     let project_folder = base.parent().ok_or("Project folder is unavailable.")?;
     let project_root = project_folder
         .canonicalize()
@@ -190,27 +169,8 @@ fn export_bounded(
         return Err("Choose an existing export folder.".into());
     }
     let output_parent = parent.to_path_buf();
-    if assets.len() > 65536 {
-        return Err("Asset list is too large.".into());
-    }
-    let mut paths = vec![relative_file(source)?];
     if paths.len() > limits.files {
         return Err(format!("Export is limited to {} files.", limits.files));
-    }
-    for line in assets.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        let path = relative_file(line)?;
-        if !paths
-            .iter()
-            .any(|old| settings::same_library_entry(old, &path))
-        {
-            paths.push(path);
-        }
-        if paths.len() > limits.files {
-            return Err(format!("Export is limited to {} files.", limits.files));
-        }
     }
     let mut inputs = Vec::with_capacity(paths.len());
     let mut expected = 0u64;
@@ -424,6 +384,67 @@ mod tests {
         assert_ne!(first, second);
         assert!(first.join("assets/style.css").exists());
         assert!(!second.join("assets/style.css").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn exported_asset_list_can_be_reloaded_and_exported_again() {
+        let (base, project, output) = fixture();
+        let first = export(
+            &project,
+            "Scene",
+            "scene.html",
+            "assets/style.css",
+            &output,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let exported_project = first.join("project.rlwp");
+        let (title, source, assets) = project::read_for_edit(&exported_project).unwrap();
+        assert_eq!(assets, "assets/style.css");
+        fs::remove_dir_all(project.parent().unwrap()).unwrap();
+        let second = export(
+            &exported_project,
+            &title,
+            &source,
+            &assets,
+            &output,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(second.join("assets/style.css")).unwrap(),
+            b"body { color: red }"
+        );
+        assert_eq!(
+            project::resolve(&second.join("project.rlwp")).unwrap(),
+            second.join("scene.html")
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn missing_extra_asset_allows_opening_but_blocks_export() {
+        let (base, project, output) = fixture();
+        let edited =
+            project::save_edited_copy(&project, "Scene", "scene.html", "assets/missing.css")
+                .unwrap();
+        assert_eq!(
+            project::resolve(&edited).unwrap(),
+            project.parent().unwrap().join("scene.html")
+        );
+        let (title, source, assets) = project::read_for_edit(&edited).unwrap();
+        let result = export(
+            &edited,
+            &title,
+            &source,
+            &assets,
+            &output,
+            &AtomicBool::new(false),
+        );
+        assert!(result.unwrap_err().contains("unavailable"));
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        assert!(edited.is_file());
         fs::remove_dir_all(base).unwrap();
     }
 

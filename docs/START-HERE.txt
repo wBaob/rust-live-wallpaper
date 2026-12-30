@@ -44,8 +44,9 @@ copy is selected if you have not changed the current selection in the meantime.
 An invalid source can be loaded for repair, but must be valid before saving.
 To export, list additional relative file paths one per line and choose Export
 project, then a destination folder. Only the source and listed files are copied
-into a new numbered folder. The list is not saved. Include every HTML asset
-explicitly; missing or network-only dependencies are not discovered. Export can
+into a new numbered folder. Asset lists are stored in version 2 edited copies
+and exports; version 1 projects have an empty list. Older builds may not read
+version 2. Include every HTML asset explicitly; missing or network-only dependencies are not discovered. Export can
 be canceled and is limited to 512 files and 8 GiB of file data. Failed cleanup
 or an abrupt exit may leave a .rlwp-export-*.tmp folder in the destination.
 

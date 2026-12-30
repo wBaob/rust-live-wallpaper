@@ -204,7 +204,7 @@ mod ui {
         },
         Loaded {
             path: PathBuf,
-            result: Result<(String, String), String>,
+            result: Result<(String, String, String), String>,
         },
         Saved {
             field_snapshot: OsString,
@@ -1977,16 +1977,19 @@ mod ui {
         };
         let title = unsafe { text(state.editor_title) };
         let source = unsafe { text(state.editor_source) };
-        let (Some(title), Some(source)) = (title.to_str(), source.to_str()) else {
-            return "Project title and source must be Unicode.".into();
+        let assets = unsafe { text(state.editor_assets) };
+        let (Some(title), Some(source), Some(assets)) =
+            (title.to_str(), source.to_str(), assets.to_str())
+        else {
+            return "Project title, source, and asset paths must be Unicode.".into();
         };
-        let (title, source) = (title.to_owned(), source.to_owned());
+        let (title, source, assets) = (title.to_owned(), source.to_owned(), assets.to_owned());
         let field_snapshot = unsafe { text(state.video) };
         let (sender, receiver) = mpsc::sync_channel(1);
         match std::thread::Builder::new()
             .name("wallpaper-project-save".into())
             .spawn(move || {
-                let result = project::save_edited_copy(&base, &title, &source);
+                let result = project::save_edited_copy(&base, &title, &source, &assets);
                 let _ = sender.send(EditorOutcome::Saved {
                     field_snapshot,
                     result,
@@ -2062,13 +2065,13 @@ mod ui {
         match result {
             Ok(EditorOutcome::Loaded {
                 path,
-                result: Ok((title, source)),
+                result: Ok((title, source, assets)),
             }) => unsafe {
                 if SetWindowTextW(state.editor_title, wide(&title).as_ptr()) != 0
                     && SetWindowTextW(state.editor_source, wide(&source).as_ptr()) != 0
+                    && SetWindowTextW(state.editor_assets, wide(&assets).as_ptr()) != 0
                 {
                     set_text(state.editor_origin, &format!("Editing: {}", path.display()));
-                    set_text(state.editor_assets, "");
                     state.editor_base = Some(path);
                     "Project loaded. Edit its title or source, then save a copy.".into()
                 } else {

@@ -1953,6 +1953,7 @@ try {
     if ((Test-Path -LiteralPath $editedProject) -or
         -not [WallpaperWindowProbe]::SetControlText($appWindow, 138, 'Edited') -or
         -not [WallpaperWindowProbe]::SetControlText($appWindow, 139, 'animation-second.gif') -or
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 142, 'export-extra.txt') -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 140)) { throw 'Could not request edited project copy.' }
     $changedWhileSaving = -not [WallpaperWindowProbe]::ControlEnabled($appWindow, 140)
     if ($changedWhileSaving -and -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture)) { throw 'Could not change selection while saving.' }
@@ -1965,10 +1966,20 @@ try {
     if (-not $copySaved -or -not $selectionKept -or
         (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash -ne $createdHash) { throw 'Editor did not save a separate project copy or preserve the current selection.' }
     $editedDescriptor = Get-Content -Raw -LiteralPath $editedProject | ConvertFrom-Json
-    if ($editedDescriptor.title -ne 'Edited' -or $editedDescriptor.source -ne 'animation-second.gif') { throw 'Edited project did not retain its fields.' }
-    Write-Output ('Project editor check: loaded=True; invalidRejected=True; separateCopy=True; selectionChangedDuringSave=' + $changedWhileSaving + '; selectionKept=' + $selectionKept)
-    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 142, 'export-extra.txt') -or
-        -not [WallpaperWindowProbe]::PostControlClick($appWindow, 141)) { throw 'Could not open project export.' }
+    if ($editedDescriptor.version -ne 2 -or $editedDescriptor.title -ne 'Edited' -or $editedDescriptor.source -ne 'animation-second.gif' -or
+        @($editedDescriptor.assets).Count -ne 1 -or $editedDescriptor.assets[0] -ne 'export-extra.txt') { throw 'Edited project did not retain its fields and assets.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $editedProject) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 137)) { throw 'Could not reload the edited project.' }
+    $assetsRestored = $false
+    for ($i = 0; $i -lt 40 -and -not $assetsRestored; $i++) {
+        Start-Sleep -Milliseconds 250
+        $assetsRestored = [WallpaperWindowProbe]::ControlEnabled($appWindow, 137) -and
+            [WallpaperWindowProbe]::ControlText($appWindow, 138) -eq 'Edited' -and
+            [WallpaperWindowProbe]::ControlText($appWindow, 142) -eq 'export-extra.txt'
+    }
+    if (-not $assetsRestored) { throw 'Edited project assets were not restored.' }
+    Write-Output ('Project editor check: loaded=True; invalidRejected=True; separateCopy=True; assetsRestored=True; selectionChangedDuringSave=' + $changedWhileSaving + '; selectionKept=' + $selectionKept)
+    if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 141)) { throw 'Could not open project export.' }
     $exportDialog = [IntPtr]::Zero
     for ($i = 0; $i -lt 40 -and $exportDialog -eq [IntPtr]::Zero; $i++) {
         Start-Sleep -Milliseconds 250
@@ -1976,7 +1987,7 @@ try {
     }
     try {
         if ($exportDialog -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::ChoosePickerPath($exportDialog, $exportParent)) { throw 'Could not select export folder.' }
-        $exportedFolder = Join-Path $exportParent 'animation.gif.export-1'
+        $exportedFolder = Join-Path $exportParent 'animation.gif.edited-1.export-1'
         $exportedProject = Join-Path $exportedFolder 'project.rlwp'
         $exportedMedia = Join-Path $exportedFolder 'animation-second.gif'
         $exported = $false
@@ -1989,7 +2000,7 @@ try {
             @(Get-ChildItem -LiteralPath $exportedFolder -File -Recurse).Count -ne 3 -or
             (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash -ne $createdHash) { throw 'Project export copied the wrong files or changed the original.' }
         $exportDescriptor = Get-Content -Raw -LiteralPath $exportedProject | ConvertFrom-Json
-        if ($exportDescriptor.title -ne 'Edited' -or $exportDescriptor.source -ne 'animation-second.gif') { throw 'Exported descriptor did not retain edited fields.' }
+        if ($exportDescriptor.version -ne 2 -or $exportDescriptor.title -ne 'Edited' -or $exportDescriptor.source -ne 'animation-second.gif' -or @($exportDescriptor.assets).Count -ne 1 -or $exportDescriptor.assets[0] -ne 'export-extra.txt') { throw 'Exported descriptor did not retain edited fields and assets.' }
     } finally {
         if ([WallpaperWindowProbe]::WindowExists($exportDialog)) { [void][WallpaperWindowProbe]::CloseDialog($exportDialog) }
     }

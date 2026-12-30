@@ -31,14 +31,16 @@ to overwrite an existing file. The descriptor is written to a temporary file
 before it is published; an abrupt process exit
 or failed cleanup may leave a `.rlwp-*.tmp` file beside the source. Projects can
 be previewed, added to the library, started, and restored like local media. The
-simple project editor can load a selected `.rlwp`, change its title and relative
-source path, and save a new numbered copy without changing the original. It can
-load a version 1 project with a missing or invalid source so that it can be
+simple project editor can load a selected `.rlwp`, change its title, relative
+source path and asset list, and save a numbered copy without changing the original.
+It can load a project with a missing or invalid source so that it can be
 repaired; the source must be valid when saving the copy. Loading and saving run
 in the background; the editor remains unavailable until the operation finishes.
 The project file is saved as the assignment; moving it requires updating that
-saved path. Version 1 requires exactly the `version`, `title`, and `source` fields;
-unknown or duplicate fields are rejected. The source must exist, use a supported
+saved path. Version 1 requires exactly the `version`, `title`, and `source`
+fields. Version 2 also requires an `assets` array. Unknown or duplicate fields
+are rejected. New projects start as version 1; edited copies and exports use
+version 2, which older experimental builds may not understand. The source must exist, use a supported
 extension, and resolve inside the project folder. Paths are checked when the
 project is opened, but this is not a sandbox against concurrent filesystem
 changes. HTML projects can run scripts and access the network; use trusted
@@ -49,8 +51,9 @@ To export a project, load it in the editor and list any additional files as
 relative paths, one per line. Choose **Export project...** and select a parent
 folder. The app creates a new numbered folder containing `project.rlwp`, the
 source, and only the additional files listed. It never replaces an existing
-export. The list is not stored in the project and is cleared when another
-project is loaded. For HTML, explicitly list every local stylesheet, script,
+export. The list is stored in version 2 edited copies and exported projects;
+version 1 projects load with an empty list. Additional assets are checked for
+existence during export. For HTML, explicitly list every local stylesheet, script,
 font, image, or other dependency; the app does not discover dependencies or
 include network resources. A missing dependency may prevent playback.
 
