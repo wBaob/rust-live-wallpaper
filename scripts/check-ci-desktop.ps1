@@ -1992,7 +1992,23 @@ try {
     # The running host still has its original pause policy, while the controls
     # now describe the next host. A maximized (not fullscreen) window must
     # defer rotation until the running host's pause condition ends.
-    if (-not [WallpaperWindowProbe]::SetControlText($pausePrefWindow, 123, '5') -or -not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 122) -or -not [WallpaperWindowProbe]::IsChecked($pausePrefWindow, 122)) { throw 'Could not enable auto-change for the active pause-policy check.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($pausePrefWindow, 123, '30') -or -not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 122) -or -not [WallpaperWindowProbe]::IsChecked($pausePrefWindow, 122)) { throw 'Could not enable auto-change for the active pause-policy check.' }
+    $beforeBlockedForget = [IO.File]::ReadAllBytes($settingsPath)
+    if (-not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 133)) { throw 'Could not request forgetting during auto-change.' }
+    $blockedForgetStatus = [WallpaperWindowProbe]::ControlStatus($pausePrefWindow)
+    $afterBlockedForget = [IO.File]::ReadAllBytes($settingsPath)
+    $blockedHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($pausePrefApp.Id) AND Name='video-experiment.exe'")
+    $sameSettings = [Convert]::ToBase64String($beforeBlockedForget) -eq [Convert]::ToBase64String($afterBlockedForget)
+    if ($blockedForgetStatus -notmatch '^Stop auto-change for this target' -or -not $sameSettings -or
+        -not [WallpaperWindowProbe]::IsChecked($pausePrefWindow, 122) -or
+        $blockedHosts.Count -ne 1 -or $blockedHosts[0].ProcessId -ne $policyHost.ProcessId) {
+        throw "Forgetting during auto-change changed settings or playback: $blockedForgetStatus"
+    }
+    Write-Output 'Forget saved during auto-change: blocked=True; settingsUnchanged=True; originalHost=True.'
+    if (-not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 122) -or
+        -not [WallpaperWindowProbe]::SetControlText($pausePrefWindow, 123, '5') -or
+        -not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 122) -or
+        -not [WallpaperWindowProbe]::IsChecked($pausePrefWindow, 122)) { throw 'Could not restore the five-second auto-change interval.' }
     if (-not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 110) -or -not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 118)) { throw 'Could not enable pause preferences during auto-change.' }
     $rotationPauseOn = (Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json)
     if (-not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 110) -or -not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 118)) { throw 'Could not disable pause preferences during auto-change.' }
@@ -2234,6 +2250,14 @@ try {
         [System.IO.File]::ReadAllText($latePath) -ceq $laterVersion
     Write-Output ('Later-version playback settings check: playerRunning=' + $latePlayback + '; warning=' + $lateWarning + '; originalKept=' + $lateKept + '; laterChangesBlocked=' + $lateChangesBlocked)
     if (-not $latePlayback -or -not $lateWarning -or -not $lateKept -or -not $lateChangesBlocked) { throw 'Playback replaced or failed to report the unreadable settings file.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($lateWindow, 133)) { throw 'Could not request forgetting with unreadable settings.' }
+    $afterUnreadableForget = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($lateApp.Id) AND Name='video-experiment.exe'")
+    if ([WallpaperWindowProbe]::ControlStatus($lateWindow) -notmatch '^Settings are unavailable; saved wallpaper was not changed' -or
+        [System.IO.File]::ReadAllText($latePath) -cne $laterVersion -or
+        $afterUnreadableForget.Count -ne 1 -or $afterUnreadableForget[0].ProcessId -ne $lateHosts[0].ProcessId) {
+        throw 'Forgetting changed unreadable settings or interrupted playback.'
+    }
+    Write-Output 'Forget saved with unreadable settings: blocked=True; originalKept=True; sameHost=True.'
 } finally {
     if (-not $lateApp.HasExited) { $lateApp.Kill(); $lateApp.WaitForExit() }
 }
