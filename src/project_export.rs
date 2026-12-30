@@ -5,6 +5,7 @@ use std::{
     io::{self, Read, Write},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
+        fs::MetadataExt,
         io::AsRawHandle,
     },
     path::{Component, Path, PathBuf},
@@ -210,14 +211,14 @@ fn export_bounded(
         if expected > limits.bytes {
             return Err(format!("Export exceeds the {} byte limit.", limits.bytes));
         }
-        inputs.push((relative, file));
+        inputs.push((relative, file, metadata.len(), metadata.last_write_time()));
     }
     let mut stage =
         Stage::create(&output_parent).map_err(|e| format!("Could not prepare export: {e}"))?;
     let outcome = (|| -> Result<PathBuf, String> {
         let mut total = 0u64;
         let mut buffer = [0u8; 65536];
-        for (relative, mut input) in inputs {
+        for (relative, mut input, expected_size, expected_write_time) in inputs {
             if cancelled() {
                 return Err("Export canceled.".into());
             }
@@ -230,6 +231,7 @@ fn export_bounded(
                 .open(&destination)
                 .map_err(|e| format!("Could not create exported file: {e}"))?;
             stage.files.push(destination);
+            let mut copied = 0u64;
             loop {
                 if cancelled() {
                     return Err("Export canceled.".into());
@@ -240,6 +242,9 @@ fn export_bounded(
                 if read == 0 {
                     break;
                 }
+                copied = copied
+                    .checked_add(read as u64)
+                    .ok_or("Export is too large.")?;
                 total = total
                     .checked_add(read as u64)
                     .ok_or("Export is too large.")?;
@@ -249,6 +254,18 @@ fn export_bounded(
                 output
                     .write_all(&buffer[..read])
                     .map_err(|e| format!("Could not write exported file: {e}"))?;
+            }
+            let after = input
+                .metadata()
+                .map_err(|e| format!("Could not recheck asset {}: {e}", relative.display()))?;
+            if copied != expected_size
+                || after.len() != expected_size
+                || after.last_write_time() != expected_write_time
+            {
+                return Err(format!(
+                    "Asset {} changed during export; try again.",
+                    relative.display()
+                ));
             }
             output
                 .sync_all()
@@ -659,6 +676,106 @@ mod tests {
             b"inside"
         );
         fs::remove_dir(link).unwrap();
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn changed_input_is_not_published_even_below_the_size_limit() {
+        let (base, project, output) = fixture();
+        let source = project.parent().unwrap().join("scene.html");
+        let checks = Cell::new(0);
+        let result = export_bounded(
+            &project,
+            "Scene",
+            "scene.html",
+            "",
+            &output,
+            Limits {
+                files: 10,
+                bytes: 1000,
+            },
+            || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 4 {
+                    fs::write(&source, b"changed content").unwrap();
+                }
+                false
+            },
+        );
+        assert!(result.unwrap_err().contains("changed during export"));
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn same_length_input_with_changed_timestamp_is_not_published() {
+        use std::time::{Duration, SystemTime};
+        let (base, project, output) = fixture();
+        let source = project.parent().unwrap().join("scene.html");
+        let size = fs::metadata(&source).unwrap().len() as usize;
+        let checks = Cell::new(0);
+        let result = export_bounded(
+            &project,
+            "Scene",
+            "scene.html",
+            "",
+            &output,
+            Limits {
+                files: 10,
+                bytes: 1000,
+            },
+            || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 4 {
+                    fs::write(&source, vec![b'x'; size]).unwrap();
+                    let file = OpenOptions::new().write(true).open(&source).unwrap();
+                    file.set_times(
+                        fs::FileTimes::new()
+                            .set_modified(SystemTime::now() + Duration::from_secs(60)),
+                    )
+                    .unwrap();
+                }
+                false
+            },
+        );
+        assert!(result.unwrap_err().contains("changed during export"));
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn modification_between_copy_blocks_does_not_publish_partial_export() {
+        use std::time::{Duration, SystemTime};
+        let (base, project, output) = fixture();
+        let source = project.parent().unwrap().join("scene.html");
+        fs::write(&source, vec![b'a'; 131072]).unwrap();
+        let checks = Cell::new(0);
+        let result = export_bounded(
+            &project,
+            "Scene",
+            "scene.html",
+            "",
+            &output,
+            Limits {
+                files: 10,
+                bytes: 1024 * 1024,
+            },
+            || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 5 {
+                    fs::write(&source, vec![b'b'; 131072]).unwrap();
+                    let file = OpenOptions::new().write(true).open(&source).unwrap();
+                    file.set_times(
+                        fs::FileTimes::new()
+                            .set_modified(SystemTime::now() + Duration::from_secs(60)),
+                    )
+                    .unwrap();
+                }
+                false
+            },
+        );
+        assert!(result.unwrap_err().contains("changed during export"));
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
         fs::remove_dir_all(base).unwrap();
     }
 
