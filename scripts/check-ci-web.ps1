@@ -893,10 +893,15 @@ try {
     if ($rotated -ne $secondPage) { throw 'HTML auto-change did not select the second page.' }
     $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
     if ($markers.Count -ne 3) { throw 'Distinct HTML pages and preview did not receive separate profiles.' }
-    $rotatedHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     $otherProfiles = @($markers | Where-Object { $_.DirectoryName -ne $previewProfile -and $_.DirectoryName -ne $assignmentProfile })
-    if ($rotatedHosts.Count -ne 1 -or $otherProfiles.Count -ne 1 -or
-        -not $rotatedHosts[0].CommandLine.Contains($otherProfiles[0].DirectoryName)) { throw 'Rotated HTML did not use its own assignment profile.' }
+    if ($otherProfiles.Count -ne 1) { throw 'The rotated HTML profile could not be identified.' }
+    $rotatedProfileReady = $false
+    for ($i = 0; $i -lt 80 -and -not $rotatedProfileReady; $i++) {
+        $rotatedHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+        $rotatedProfileReady = $rotatedHosts.Count -eq 1 -and $rotatedHosts[0].CommandLine.Contains($otherProfiles[0].DirectoryName)
+        if (-not $rotatedProfileReady) { Start-Sleep -Milliseconds 250 }
+    }
+    if (-not $rotatedProfileReady) { throw 'Rotated HTML did not use its own assignment profile.' }
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop rotated HTML wallpaper.' }
     $control.Kill()
     $control.WaitForExit()
