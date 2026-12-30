@@ -102,8 +102,10 @@ mod ui {
         path::PathBuf,
         process::{Child, Command, ExitStatus, Stdio},
         ptr,
-        rc::{Rc, Weak},
-        sync::mpsc::{self, Receiver, TryRecvError},
+        sync::{
+            mpsc::{self, Receiver, TryRecvError},
+            Arc, Weak,
+        },
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
@@ -173,7 +175,7 @@ mod ui {
     const TRAY_PAUSE: u32 = 204;
     struct Player {
         child: Child,
-        _job: Rc<Job>,
+        _job: Arc<Job>,
         web: bool,
         pause_policy: rotation::PausePolicy,
         errors: Option<diagnostics::Capture>,
@@ -183,13 +185,13 @@ mod ui {
     #[derive(Default)]
     struct WebJobs(HashMap<PathBuf, Weak<Job>>);
     impl WebJobs {
-        fn for_profile(&mut self, profile: &std::path::Path) -> Result<Rc<Job>, String> {
+        fn for_profile(&mut self, profile: &std::path::Path) -> Result<Arc<Job>, String> {
             self.0.retain(|_, job| job.strong_count() != 0);
             if let Some(job) = self.0.get(profile).and_then(Weak::upgrade) {
                 return Ok(job);
             }
-            let job = Rc::new(Job::new()?);
-            self.0.insert(profile.to_path_buf(), Rc::downgrade(&job));
+            let job = Arc::new(Job::new()?);
+            self.0.insert(profile.to_path_buf(), Arc::downgrade(&job));
             Ok(job)
         }
     }
@@ -262,6 +264,16 @@ mod ui {
     }
     impl Drop for Player {
         fn drop(&mut self) {
+            if self.web
+                && self
+                    .manual
+                    .as_ref()
+                    .is_some_and(|manual| manual.quit().is_ok())
+                && process_cleanup::terminate_after_grace(&self.child, Arc::clone(&self._job))
+                    .is_ok()
+            {
+                return;
+            }
             process_cleanup::terminate(&mut self.child);
         }
     }
@@ -1188,7 +1200,7 @@ mod ui {
                 web_command(&media, target.as_ref().unwrap_or(&Target::Desktop))?;
             (command, state.web_jobs.for_profile(&profile)?)
         } else {
-            (Command::new(mpv), Rc::new(Job::new()?))
+            (Command::new(mpv), Arc::new(Job::new()?))
         };
         if !web {
             command
@@ -1336,7 +1348,7 @@ mod ui {
                     "running"
                 },
             ]);
-            (command, Rc::new(Job::new()?))
+            (command, Arc::new(Job::new()?))
         };
         if battery {
             command.arg("--pause-on-battery");
@@ -3528,9 +3540,9 @@ mod ui {
             let other = jobs
                 .for_profile(std::path::Path::new(r"C:\profile-two"))
                 .unwrap();
-            assert!(Rc::ptr_eq(&first, &second));
-            assert!(!Rc::ptr_eq(&first, &other));
-            let retired = Rc::downgrade(&first);
+            assert!(Arc::ptr_eq(&first, &second));
+            assert!(!Arc::ptr_eq(&first, &other));
+            let retired = Arc::downgrade(&first);
             drop(first);
             assert!(retired.upgrade().is_some());
             drop(second);
@@ -3538,7 +3550,7 @@ mod ui {
             let replacement = jobs
                 .for_profile(std::path::Path::new(r"C:\profile-one"))
                 .unwrap();
-            assert!(!Rc::ptr_eq(&replacement, &other));
+            assert!(!Arc::ptr_eq(&replacement, &other));
             assert_eq!(jobs.0.len(), 2);
         }
 

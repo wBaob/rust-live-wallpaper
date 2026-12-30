@@ -31,6 +31,7 @@ mod monitors;
 #[path = "../power.rs"]
 mod power;
 #[cfg(windows)]
+#[allow(dead_code)]
 #[path = "../process_cleanup.rs"]
 mod process_cleanup;
 #[cfg(windows)]
