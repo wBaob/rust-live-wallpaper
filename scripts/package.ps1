@@ -43,10 +43,50 @@ try {
         throw 'Rust standard library notices are missing. Install the rust-docs component for this toolchain.'
     }
     $release = Join-Path $metadata.target_directory "$Target/release"
+    # Inspect resources without executing the program. Some MinGW distributions
+    # inject a default manifest even when the application supplies its own.
+    if (-not ('WallpaperPackage.ManifestCheck' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+namespace WallpaperPackage {
+    public static class ManifestCheck {
+        private delegate bool ResourceNameCallback(IntPtr module, IntPtr type, IntPtr name, IntPtr parameter);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool EnumResourceNamesW(IntPtr module, IntPtr type, ResourceNameCallback callback, IntPtr parameter);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool FreeLibrary(IntPtr module);
+        public static int CountApplicationManifests(string path) {
+            IntPtr module = LoadLibraryExW(path, IntPtr.Zero, 2); // LOAD_LIBRARY_AS_DATAFILE
+            if (module == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try {
+                int count = 0;
+                ResourceNameCallback callback = (handle, type, name, parameter) => {
+                    if (name == new IntPtr(1)) count++;
+                    return true;
+                };
+                if (!EnumResourceNamesW(module, new IntPtr(24), callback, IntPtr.Zero)) {
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
+                return count;
+            } finally { FreeLibrary(module); }
+        }
+    }
+}
+'@
+    }
+    $webExecutable = Join-Path $release 'web-experiment.exe'
+    $manifestCount = [WallpaperPackage.ManifestCheck]::CountApplicationManifests($webExecutable)
+    if ($manifestCount -ne 1) {
+        throw "Web host has $manifestCount application manifests; expected one. Check the linker and its default manifest."
+    }
     $entries = [ordered]@{
         'wallpaper-control.exe' = [IO.File]::ReadAllBytes((Join-Path $release 'wallpaper-control.exe'))
         'video-experiment.exe' = [IO.File]::ReadAllBytes((Join-Path $release 'video-experiment.exe'))
-        'web-experiment.exe' = [IO.File]::ReadAllBytes((Join-Path $release 'web-experiment.exe'))
+        'web-experiment.exe' = [IO.File]::ReadAllBytes($webExecutable)
         'START-HERE.txt' = [IO.File]::ReadAllBytes((Join-Path $repo 'docs/START-HERE.txt'))
         'licenses/Rust-standard-library.html' = [IO.File]::ReadAllBytes($rustNotices)
     }
