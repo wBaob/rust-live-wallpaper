@@ -1,4 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../pause_report.rs"]
+mod pause_report;
 // Early native control window for the experimental playback host.
 #[cfg(windows)]
 #[path = "../diagnostics.rs"]
@@ -162,6 +166,7 @@ mod ui {
     const LIBRARY_MOVE_UP: usize = 131;
     const LIBRARY_MOVE_DOWN: usize = 132;
     const FORGET_SAVED: usize = 133;
+    const PAUSE_REPORT: usize = 134;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -298,6 +303,8 @@ mod ui {
         manually_paused: bool,
         choices: Vec<monitor_choice::Choice>,
         status: HWND,
+        pause_report: HWND,
+        last_pause_report: String,
         players: Sessions<Player>,
         web_jobs: WebJobs,
         pending: Sessions<Pending>,
@@ -2520,6 +2527,17 @@ mod ui {
                     30,
                     FORGET_SAVED,
                 );
+                let pause_report = control(
+                    hwnd,
+                    "STATIC",
+                    "Last reports (may lag):\n0 paused, 0 active, 0 waiting",
+                    0,
+                    330,
+                    720,
+                    228,
+                    34,
+                    PAUSE_REPORT,
+                );
                 let status = control(
                     hwnd,
                     "EDIT",
@@ -2545,6 +2563,7 @@ mod ui {
                     || shuffle_rotation.is_null()
                     || restore_rotation.is_null()
                     || forget_saved_button.is_null()
+                    || pause_report.is_null()
                     || fit.is_null()
                     || preview_button.is_null()
                     || pause_button.is_null()
@@ -2779,6 +2798,9 @@ mod ui {
                         manually_paused: false,
                         choices,
                         status,
+                        pause_report,
+                        last_pause_report: "Last reports (may lag):\n0 paused, 0 active, 0 waiting"
+                            .into(),
                         players: Sessions::default(),
                         web_jobs: WebJobs::default(),
                         pending: Sessions::default(),
@@ -3316,6 +3338,22 @@ mod ui {
                                 true
                             }
                         });
+                        let mut paused_count = 0;
+                        let mut active_count = 0;
+                        let mut waiting_count = state.pending.len();
+                        state.players.retain_mut(|_, player| {
+                            match player.errors.as_ref().map(|capture| capture.pause_state()).unwrap_or(crate::pause_report::PauseState::Unknown) {
+                                crate::pause_report::PauseState::Paused => paused_count += 1,
+                                crate::pause_report::PauseState::Active => active_count += 1,
+                                crate::pause_report::PauseState::Unknown => waiting_count += 1,
+                            }
+                            true
+                        });
+                        let report = format!("Last reports (may lag):\n{paused_count} paused, {active_count} active, {waiting_count} waiting");
+                        if state.last_pause_report != report {
+                            set_text(state.pause_report, &report);
+                            state.last_pause_report = report;
+                        }
                         let mut warning = None;
                         if failure.is_none() {
                             state.players.retain_mut(|target, player| {

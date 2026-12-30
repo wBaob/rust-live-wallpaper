@@ -717,6 +717,8 @@ try {
         Start-Sleep -Milliseconds 250
         if ((Get-TestFrame (Get-TestPixel 200 125)) -ne $controlPaused) { throw 'Control pause did not stop HTML animation.' }
     }
+    $report = [WebPreviewProbe]::ControlText($controlWindow, 134)
+    if ($report -notmatch '1 paused, 0 active, 0 waiting') { throw "HTML pause report did not match the paused host: $report" }
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 112)) { throw 'Could not resume HTML wallpaper.' }
     $controlResumed = ''
     for ($i = 0; $i -lt 24 -and $controlResumed -notmatch 'MGM|GMG'; $i++) {
@@ -725,6 +727,12 @@ try {
         if ($frame -and ($controlResumed.Length -eq 0 -or $controlResumed[$controlResumed.Length - 1] -ne $frame[0])) { $controlResumed += $frame }
     }
     if ($controlResumed -notmatch 'MGM|GMG') { throw 'Control app did not resume HTML animation.' }
+    $report = ''
+    for ($i = 0; $i -lt 20 -and $report -notmatch '0 paused, 1 active, 0 waiting'; $i++) {
+        Start-Sleep -Milliseconds 250
+        $report = [WebPreviewProbe]::ControlText($controlWindow, 134)
+    }
+    if ($report -notmatch '0 paused, 1 active, 0 waiting') { throw "HTML resume report did not match the active host: $report" }
     $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     if ($hosts.Count -ne 1) { throw 'Expected one HTML host before Explorer restart.' }
     $webHostId = $hosts[0].ProcessId

@@ -3,6 +3,10 @@ use std::{
     collections::VecDeque,
     io::{self, Read},
     sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc,
+    },
     thread,
 };
 
@@ -11,12 +15,14 @@ const MAX_CHARS: usize = 220;
 
 const WARNING_PREFIX: &[u8] = b"WALLPAPER_WARNING: ";
 
-pub struct Capture(Receiver<String>, Receiver<String>);
+pub struct Capture(Receiver<String>, Receiver<String>, Arc<AtomicU8>);
 
 impl Capture {
     pub fn start(mut input: impl Read + Send + 'static) -> io::Result<Self> {
         let (sender, receiver) = mpsc::channel();
         let (warning_sender, warning_receiver) = mpsc::sync_channel(1);
+        let state = Arc::new(AtomicU8::new(0));
+        let writer_state = Arc::clone(&state);
         thread::Builder::new()
             .name("wallpaper-errors".into())
             .spawn(move || {
@@ -29,24 +35,42 @@ impl Capture {
                         Ok(0) => break,
                         Ok(n) => {
                             for &byte in &buffer[..n] {
-                                if tail.len() == MAX_BYTES {
-                                    tail.pop_front();
-                                }
-                                tail.push_back(byte);
                                 if byte == b'\n' {
-                                    if !line_truncated {
-                                        if let Some(message) = line.strip_prefix(WARNING_PREFIX) {
-                                            let message = last_message(message);
-                                            if !message.is_empty() {
-                                                let _ = warning_sender.try_send(message);
+                                    let protocol = !line_truncated
+                                        && line.starts_with(crate::pause_report::PREFIX.as_bytes());
+                                    if protocol {
+                                        if let Some(value) = line
+                                            .strip_prefix(crate::pause_report::PREFIX.as_bytes())
+                                            .and_then(crate::pause_report::PauseState::parse)
+                                        {
+                                            writer_state.store(value.number(), Ordering::Relaxed);
+                                        }
+                                    } else {
+                                        if !line_truncated {
+                                            if let Some(message) = line.strip_prefix(WARNING_PREFIX)
+                                            {
+                                                let message = last_message(message);
+                                                if !message.is_empty() {
+                                                    let _ = warning_sender.try_send(message);
+                                                }
+                                            }
+                                            for &item in &line {
+                                                push_tail(&mut tail, item);
                                             }
                                         }
+                                        push_tail(&mut tail, b'\n');
                                     }
                                     line.clear();
                                     line_truncated = false;
+                                } else if line_truncated {
+                                    push_tail(&mut tail, byte);
                                 } else if line.len() < MAX_BYTES {
                                     line.push(byte);
                                 } else {
+                                    for item in line.drain(..) {
+                                        push_tail(&mut tail, item);
+                                    }
+                                    push_tail(&mut tail, byte);
                                     line_truncated = true;
                                 }
                             }
@@ -55,10 +79,17 @@ impl Capture {
                         Err(_) => break,
                     }
                 }
+                for byte in line {
+                    push_tail(&mut tail, byte);
+                }
                 let bytes: Vec<u8> = tail.into_iter().collect();
                 let _ = sender.send(last_message(&bytes));
             })?;
-        Ok(Self(receiver, warning_receiver))
+        Ok(Self(receiver, warning_receiver, state))
+    }
+
+    pub fn pause_state(&self) -> crate::pause_report::PauseState {
+        crate::pause_report::PauseState::from_number(self.2.load(Ordering::Relaxed))
     }
 
     pub fn try_finish(&self) -> Result<String, TryRecvError> {
@@ -70,9 +101,19 @@ impl Capture {
     }
 }
 
+fn push_tail(tail: &mut VecDeque<u8>, byte: u8) {
+    if tail.len() == MAX_BYTES {
+        tail.pop_front();
+    }
+    tail.push_back(byte);
+}
+
 fn last_message(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
-    let mut lines = text.lines().rev().filter(|line| !line.trim().is_empty());
+    let mut lines = text
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with(crate::pause_report::PREFIX));
     let last = lines.next().unwrap_or("");
     let combined = if last.starts_with("Video experiment failed: mpv exited early:") {
         match lines.next() {
@@ -95,6 +136,24 @@ fn last_message(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::{io::Cursor, time::Duration};
+
+    #[test]
+    fn pause_reports_do_not_evict_errors_and_reject_invalid_values() {
+        let mut data = b"decoder failed\nWALLPAPER_PAUSE_STATE: paused\n".to_vec();
+        for _ in 0..1000 {
+            data.extend_from_slice(b"WALLPAPER_PAUSE_STATE: active\n");
+        }
+        data.extend_from_slice(b"WALLPAPER_PAUSE_STATE: corrupted\n");
+        let capture = Capture::start(Cursor::new(data)).unwrap();
+        assert_eq!(
+            capture.0.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "decoder failed"
+        );
+        assert_eq!(
+            capture.pause_state(),
+            crate::pause_report::PauseState::Active
+        );
+    }
 
     #[test]
     fn captures_the_last_message_and_sanitizes_control_characters() {

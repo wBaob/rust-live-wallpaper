@@ -1193,6 +1193,8 @@ try {
         Start-Sleep -Milliseconds 350
     }
     $pausedEnd = Get-PlaybackSample $app.Id
+    $report = [WallpaperWindowProbe]::ControlText($appWindow, 134)
+    if ($report -notmatch '1 paused, 0 active, 0 waiting') { throw "Video pause report did not match the paused host: $report" }
     Write-PlaybackSample 'running' $runningStart $runningEnd
     Write-PlaybackSample 'paused' $pausedStart $pausedEnd
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 112)) { throw 'Resume button is unavailable.' }
@@ -1205,6 +1207,8 @@ try {
             else { '' }
         if ($frame -and ($resumedSequence.Length -eq 0 -or $resumedSequence[$resumedSequence.Length - 1] -ne $frame[0])) { $resumedSequence += $frame }
     }
+    $report = [WallpaperWindowProbe]::ControlText($appWindow, 134)
+    if ($report -notmatch '0 paused, 1 active, 0 waiting') { throw "Video resume report did not match the active host: $report" }
     Write-Output ('Control window pause check: paused=' + $pausedFrames + '; resumed=' + $resumedSequence)
     # A nearly transparent full-screen foreground window lets the test sample
     # the wallpaper beneath it while exercising real foreground detection.

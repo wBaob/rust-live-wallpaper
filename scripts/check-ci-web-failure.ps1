@@ -163,6 +163,8 @@ try {
     if ($Fault -ne 'corrupt' -and $status -notmatch 'timed out') { throw "Expected a capture timeout: $status" }
     $after = Wait-Animation
     if ($after -notmatch 'MGM|GMG') { throw "HTML wallpaper did not continue animating after the failed pause; frames=$after; status=$([WebFailureProbe]::Text($window,130))" }
+    $report = [WebFailureProbe]::Text($window,134)
+    if ($report -notmatch '0 paused, 1 active, 0 waiting') { throw "Failed pause was not reported as active: $report" }
     $remaining = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     if ($remaining.Count -ne 1 -or $remaining[0].ProcessId -ne $hostId) { throw 'HTML host was replaced or stopped after the failed pause.' }
     if ($Fault -eq 'late') {

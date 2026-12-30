@@ -28,6 +28,10 @@ mod manual;
 #[path = "../monitors.rs"]
 mod monitors;
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../pause_report.rs"]
+mod pause_report;
+#[cfg(windows)]
 #[path = "../power.rs"]
 mod power;
 #[cfg(windows)]
@@ -494,6 +498,7 @@ mod experiment {
             }
             let mut msg: MSG = std::mem::zeroed();
             let mut previous_tick = Instant::now();
+            let mut pause_reporter = crate::pause_report::Reporter::default();
             while deadline.is_none_or(|end| Instant::now() < end)
                 && IsWindow(hwnd) != 0
                 && IsWindow(progman) != 0
@@ -617,6 +622,14 @@ mod experiment {
                             });
                         }
                         return Err(format!("Player pause control failed: {error}"));
+                    }
+                    if options.notify_ready {
+                        let state = match controller.confirmed() {
+                            Some(true) => crate::pause_report::PauseState::Paused,
+                            Some(false) => crate::pause_report::PauseState::Active,
+                            None => crate::pause_report::PauseState::Unknown,
+                        };
+                        pause_reporter.report(state, Instant::now());
                     }
                     if options.notify_ready
                         && !*notified

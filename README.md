@@ -277,7 +277,7 @@ This diagnostic excludes desktop rendering, GPU use, the wallpaper host, and the
 
 ## Manual pause
 
-The control window and tray menu offer Pause all and Resume all. The setting applies to existing and pending players and to players started during the current application session. A manual resume still respects automatic pause rules for a full-screen window, session lock, or battery. The control reports that the request was queued; it does not show player acknowledgement or prove that frames are visibly paused. The window and tray actions have not yet been tested interactively.
+The control window and tray menu offer Pause all and Resume all. The setting applies to existing and pending players and to players started during the current application session. A manual resume still respects automatic pause rules for a full-screen window, session lock, or battery. The control reports when a request is queued and separately shows the last state reported by the playback hosts. These reports can lag, do not acknowledge a particular request, and do not prove that frames are visibly paused. The window and tray actions have not yet been tested interactively.
 
 ## One control window per session
 

@@ -14,6 +14,10 @@ mod fullscreen;
 #[path = "../monitors.rs"]
 mod monitors;
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../pause_report.rs"]
+mod pause_report;
+#[cfg(windows)]
 #[path = "../power.rs"]
 mod power;
 #[cfg(windows)]
@@ -660,6 +664,7 @@ mod preview {
         let session_started = Instant::now();
         let mut ready_at: Option<Duration> = None;
         let mut last_bounds = None;
+        let mut pause_reporter = crate::pause_report::Reporter::default();
         let applied_pause = Rc::new(Cell::new(false));
         let pause_in_flight = Rc::new(Cell::new(false));
         let mut pause_requested_at: Option<Instant> = None;
@@ -1133,6 +1138,20 @@ mod preview {
                         )
                         .map_err(error)?;
                 }
+            }
+            if notify_ready {
+                let state = if !ready.get()
+                    || pause_in_flight.get()
+                    || defer_initial_show
+                    || (controller_hidden && !applied_pause.get())
+                {
+                    crate::pause_report::PauseState::Unknown
+                } else if applied_pause.get() {
+                    crate::pause_report::PauseState::Paused
+                } else {
+                    crate::pause_report::PauseState::Active
+                };
+                pause_reporter.report(state, Instant::now());
             }
             if ready.get() && !*announced {
                 if notify_ready {
