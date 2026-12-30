@@ -865,7 +865,20 @@ try {
         throw 'Saved HTML wallpaper did not restore.'
     }
     $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
-    if ($markers.Count -ne 1) { throw 'Preview, playback and restore did not reuse the assignment profile.' }
+    $previewProfile = $null
+    $assignmentProfile = $null
+    foreach ($marker in $markers) {
+        $identity = Get-Content -Raw -LiteralPath $marker.FullName | ConvertFrom-Json
+        if ($identity.preview -eq $true) { $previewProfile = $marker.DirectoryName } else { $assignmentProfile = $marker.DirectoryName }
+    }
+    $restoreHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+    if ($markers.Count -ne 2 -or $null -eq $previewProfile -or $null -eq $assignmentProfile -or
+        $restoreHosts.Count -ne 1 -or -not $previewChild.CommandLine.Contains($previewProfile) -or
+        -not $beforeForget[0].CommandLine.Contains($assignmentProfile) -or
+        -not $newHost.CommandLine.Contains($assignmentProfile) -or
+        -not $restoreHosts[0].CommandLine.Contains($assignmentProfile)) {
+        throw 'Preview isolation or assignment profile reuse failed.'
+    }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $secondPage) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 116) -or
         -not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
@@ -879,7 +892,11 @@ try {
     }
     if ($rotated -ne $secondPage) { throw 'HTML auto-change did not select the second page.' }
     $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
-    if ($markers.Count -ne 2) { throw 'Distinct HTML pages did not receive separate profiles.' }
+    if ($markers.Count -ne 3) { throw 'Distinct HTML pages and preview did not receive separate profiles.' }
+    $rotatedHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+    $otherProfiles = @($markers | Where-Object { $_.DirectoryName -ne $previewProfile -and $_.DirectoryName -ne $assignmentProfile })
+    if ($rotatedHosts.Count -ne 1 -or $otherProfiles.Count -ne 1 -or
+        -not $rotatedHosts[0].CommandLine.Contains($otherProfiles[0].DirectoryName)) { throw 'Rotated HTML did not use its own assignment profile.' }
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 108)) { throw 'Could not stop rotated HTML wallpaper.' }
     $control.Kill()
     $control.WaitForExit()
