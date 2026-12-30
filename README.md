@@ -59,8 +59,9 @@ including the source and up to 8 GiB of file data; `project.rlwp` is reserved
 for the generated descriptor. Cancellation waits for the current filesystem
 operation, and an export already published may still complete. Failed cleanup
 or an abrupt exit can leave a `.rlwp-export-*.tmp` directory in the chosen
-folder. Paths are checked when exporting, but concurrent changes to the source
-or destination folder are not isolated.
+folder. Export checks each opened input file before copying it. It does not
+prevent another program from changing file contents or the destination folder
+while the operation is running.
 
 ## Temporary desktop experiment
 

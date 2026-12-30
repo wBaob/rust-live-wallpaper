@@ -3,11 +3,16 @@ use crate::{project, settings};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::windows::ffi::OsStrExt,
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        io::AsRawHandle,
+    },
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFinalPathNameByHandleW, MoveFileExW, MOVEFILE_WRITE_THROUGH,
+};
 
 const MAX_FILES: usize = 512;
 const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
@@ -38,6 +43,31 @@ fn relative_file(value: &str) -> Result<PathBuf, String> {
         return Err("Asset path is empty.".into());
     }
     Ok(result)
+}
+
+/// Resolve the file represented by an open handle, rather than reopening a checked path.
+fn opened_file_path(file: &File) -> io::Result<PathBuf> {
+    let mut buffer = vec![0u16; 32768];
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle().cast(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            0,
+        )
+    };
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length as usize >= buffer.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "asset path is too long",
+        ));
+    }
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(
+        &buffer[..length as usize],
+    )))
 }
 
 struct Stage {
@@ -195,37 +225,45 @@ fn export_bounded(
         let canonical = input
             .canonicalize()
             .map_err(|e| format!("Asset {} is unavailable: {e}", relative.display()))?;
-        if !canonical.starts_with(&project_root) || !canonical.is_file() {
+        if !canonical.starts_with(&project_root) {
+            return Err(format!(
+                "Asset {} must be a file inside the project folder.",
+                relative.display()
+            ));
+        }
+        let file = File::open(&input)
+            .map_err(|e| format!("Could not open asset {}: {e}", relative.display()))?;
+        let opened = opened_file_path(&file)
+            .map_err(|e| format!("Could not verify asset {}: {e}", relative.display()))?;
+        let metadata = file
+            .metadata()
+            .map_err(|e| format!("Could not inspect asset {}: {e}", relative.display()))?;
+        if !opened.starts_with(&project_root) || !metadata.is_file() {
             return Err(format!(
                 "Asset {} must be a file inside the project folder.",
                 relative.display()
             ));
         }
         expected = expected
-            .checked_add(
-                fs::metadata(&canonical)
-                    .map_err(|e| format!("Could not inspect asset: {e}"))?
-                    .len(),
-            )
+            .checked_add(metadata.len())
             .ok_or("Export is too large.")?;
         if expected > limits.bytes {
             return Err(format!("Export exceeds the {} byte limit.", limits.bytes));
         }
-        inputs.push((relative, input));
+        inputs.push((relative, file));
     }
     let mut stage =
         Stage::create(&output_parent).map_err(|e| format!("Could not prepare export: {e}"))?;
     let outcome = (|| -> Result<PathBuf, String> {
         let mut total = 0u64;
         let mut buffer = [0u8; 65536];
-        for (relative, input) in inputs {
+        for (relative, mut input) in inputs {
             if cancelled() {
                 return Err("Export canceled.".into());
             }
             let destination = stage
                 .destination(&relative)
                 .map_err(|e| format!("Could not create export folder: {e}"))?;
-            let mut input = File::open(input).map_err(|e| format!("Could not open asset: {e}"))?;
             let mut output = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -462,6 +500,35 @@ mod tests {
     }
 
     #[test]
+    fn exports_at_the_file_count_limit() {
+        let (base, project, output) = fixture();
+        let folder = project.parent().unwrap();
+        let mut assets = String::new();
+        for index in 0..(MAX_FILES - 1) {
+            let name = format!("asset-{index:03}.txt");
+            fs::write(folder.join(&name), b"x").unwrap();
+            assets.push_str(&name);
+            assets.push('\n');
+        }
+        let started = std::time::Instant::now();
+        let result = export(
+            &project,
+            "Scene",
+            "scene.html",
+            &assets,
+            &output,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(fs::read_dir(&result).unwrap().count(), MAX_FILES + 1);
+        println!(
+            "Synthetic export of {MAX_FILES} small files completed in {:?}",
+            started.elapsed()
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn simultaneous_exports_do_not_replace_each_other() {
         use std::sync::{Arc, Barrier};
         let (base, project, output) = fixture();
@@ -520,6 +587,57 @@ mod tests {
         );
         assert!(result.unwrap_err().contains("limit"));
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn changing_a_junction_after_validation_does_not_change_the_open_file() {
+        use std::{os::windows::process::CommandExt, process::Command};
+        let (base, project, output) = fixture();
+        let inside = project.parent().unwrap().join("inside");
+        let outside = base.join("outside");
+        fs::create_dir(&inside).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(inside.join("asset.txt"), b"inside").unwrap();
+        fs::write(outside.join("asset.txt"), b"private outside").unwrap();
+        let link = project.parent().unwrap().join("linked");
+        let make_link = |target: &Path| {
+            Command::new("cmd.exe")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(target)
+                .creation_flags(0x08000000)
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(make_link(&inside));
+        let checks = Cell::new(0);
+        let exported = export_bounded(
+            &project,
+            "Scene",
+            "scene.html",
+            "linked/asset.txt",
+            &output,
+            Limits {
+                files: 10,
+                bytes: 1000,
+            },
+            || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 4 {
+                    fs::remove_dir(&link).unwrap();
+                    assert!(make_link(&outside));
+                }
+                false
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(exported.join("linked/asset.txt")).unwrap(),
+            b"inside"
+        );
+        fs::remove_dir(link).unwrap();
         fs::remove_dir_all(base).unwrap();
     }
 
