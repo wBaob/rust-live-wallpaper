@@ -26,18 +26,24 @@ trusted HTML file in the same folder or a subfolder. For example:
 Save this as `rain.rlwp` beside the `assets` folder, then select it in the
 control window. To create a single-source project without editing JSON, select a
 media file and choose **Create project**. The app creates a descriptor beside the
-source, selects it, and refuses to overwrite an existing file. The descriptor
-is written to a temporary file before it is published; an abrupt process exit
+source in the background, selects it if the field has not changed, and refuses
+to overwrite an existing file. The descriptor is written to a temporary file
+before it is published; an abrupt process exit
 or failed cleanup may leave a `.rlwp-*.tmp` file beside the source. Projects can
 be previewed, added to the library, started, and restored like local media. The
-project file is saved as the assignment; moving it requires updating that saved
-path. Version 1 requires exactly the `version`, `title`, and `source` fields;
+simple project editor can load a selected `.rlwp`, change its title and relative
+source path, and save a new numbered copy without changing the original. It can
+load a version 1 project with a missing or invalid source so that it can be
+repaired; the source must be valid when saving the copy. Loading and saving run
+in the background; the editor remains unavailable until the operation finishes.
+The project file is saved as the assignment; moving it requires updating that
+saved path. Version 1 requires exactly the `version`, `title`, and `source` fields;
 unknown or duplicate fields are rejected. The source must exist, use a supported
 extension, and resolve inside the project folder. Paths are checked when the
 project is opened, but this is not a sandbox against concurrent filesystem
 changes. HTML projects can run scripts and access the network; use trusted
-content only. Projects currently contain one source; a scene editor, packaging,
-and layers are not implemented. This format is experimental and may change.
+content only. Projects currently contain one source; packaging and a
+layer-based scene editor are not implemented. This format is experimental and may change.
 
 ## Temporary desktop experiment
 

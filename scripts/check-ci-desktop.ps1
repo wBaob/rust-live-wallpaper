@@ -382,7 +382,7 @@ public static class WallpaperWindowProbe {
             for (int i=0; i<3; i++) {
                 SendMessageW(hwnd, 0x0115, new UIntPtr(7), IntPtr.Zero);
                 SendMessageW(hwnd, 0x0114, new UIntPtr(7), IntPtr.Zero);
-                bottom = IsControlInside(hwnd, 120) && bottom;
+                bottom = IsControlInside(hwnd, 139) && bottom;
                 if (i == 0) afterBottom = ControlGeometry(hwnd, 101);
                 SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);
                 SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
@@ -1904,22 +1904,71 @@ try {
     }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 136)) { throw 'Could not create video project.' }
-    if (-not (Test-Path -LiteralPath $videoProject) -or [WallpaperWindowProbe]::ControlText($appWindow, 102) -ne $videoProject) { throw 'Created project was not selected.' }
+    $created = $false
+    for ($i = 0; $i -lt 40 -and -not $created; $i++) {
+        Start-Sleep -Milliseconds 250
+        $created = [WallpaperWindowProbe]::ControlEnabled($appWindow, 136) -and
+            (Test-Path -LiteralPath $videoProject) -and [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $videoProject
+    }
+    if (-not $created) { throw 'Created project was not selected.' }
     $createdProject = Get-Content -Raw -LiteralPath $videoProject | ConvertFrom-Json
     if ($createdProject.version -ne 1 -or $createdProject.source -ne 'animation.gif') { throw 'Created project descriptor has the wrong source.' }
     $createdHash = (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture) -or
-        -not [WallpaperWindowProbe]::ClickControl($appWindow, 136) -or
-        [WallpaperWindowProbe]::ControlStatus($appWindow) -notmatch '^A project with that name already exists' -or
-        (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash -ne $createdHash -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 136)) { throw 'Could not request duplicate project creation.' }
+    $duplicateRejected = $false
+    for ($i = 0; $i -lt 40 -and -not $duplicateRejected; $i++) {
+        Start-Sleep -Milliseconds 250
+        $duplicateRejected = [WallpaperWindowProbe]::ControlEnabled($appWindow, 136) -and
+            [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^A project with that name already exists'
+    }
+    if (-not $duplicateRejected -or (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash -ne $createdHash -or
         @(Get-ChildItem -LiteralPath $work -Filter '.rlwp-*.tmp' -Force).Count -ne 0) { throw 'Creating a duplicate project changed an existing file or left a temporary file.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoProject) -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 137)) { throw 'Could not load project in the editor.' }
+    $editorLoaded = $false
+    for ($i = 0; $i -lt 40 -and -not $editorLoaded; $i++) {
+        Start-Sleep -Milliseconds 250
+        $editorLoaded = [WallpaperWindowProbe]::ControlEnabled($appWindow, 137) -and
+            [WallpaperWindowProbe]::ControlText($appWindow, 138) -eq 'animation' -and
+            [WallpaperWindowProbe]::ControlText($appWindow, 139) -eq 'animation.gif'
+    }
+    if (-not $editorLoaded) { throw 'Project fields did not load in the editor.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 139, '../escape.gif') -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 140)) { throw 'Could not test an invalid project source.' }
+    $invalidRejected = $false
+    for ($i = 0; $i -lt 40 -and -not $invalidRejected; $i++) {
+        Start-Sleep -Milliseconds 250
+        $invalidRejected = [WallpaperWindowProbe]::ControlEnabled($appWindow, 140) -and
+            [WallpaperWindowProbe]::ControlStatus($appWindow) -match 'Project source'
+    }
+    if (-not $invalidRejected) { throw 'Editor accepted an invalid source.' }
+    $editedProject = Join-Path $work 'animation.gif.edited-1.rlwp'
+    if ((Test-Path -LiteralPath $editedProject) -or
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 138, 'Edited') -or
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 139, 'animation-second.gif') -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 140)) { throw 'Could not request edited project copy.' }
+    $changedWhileSaving = -not [WallpaperWindowProbe]::ControlEnabled($appWindow, 140)
+    if ($changedWhileSaving -and -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture)) { throw 'Could not change selection while saving.' }
+    $copySaved = $false
+    for ($i = 0; $i -lt 40 -and -not $copySaved; $i++) {
+        Start-Sleep -Milliseconds 250
+        $copySaved = [WallpaperWindowProbe]::ControlEnabled($appWindow, 140) -and (Test-Path -LiteralPath $editedProject)
+    }
+    $selectionKept = -not $changedWhileSaving -or [WallpaperWindowProbe]::ControlText($appWindow, 102) -eq $fixture
+    if (-not $copySaved -or -not $selectionKept -or
+        (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash -ne $createdHash) { throw 'Editor did not save a separate project copy or preserve the current selection.' }
+    $editedDescriptor = Get-Content -Raw -LiteralPath $editedProject | ConvertFrom-Json
+    if ($editedDescriptor.title -ne 'Edited' -or $editedDescriptor.source -ne 'animation-second.gif') { throw 'Edited project did not retain its fields.' }
+    Write-Output ('Project editor check: loaded=True; invalidRejected=True; separateCopy=True; selectionChangedDuringSave=' + $changedWhileSaving + '; selectionKept=' + $selectionKept)
+    $videoProject = $editedProject
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoProject) -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not preview video project.' }
     $projectPreview = $false
     for ($i = 0; $i -lt 80 -and -not $projectPreview; $i++) {
         Start-Sleep -Milliseconds 250
         $previewChildren = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'")
-        $projectPreview = $previewChildren.Count -eq 1 -and $previewChildren[0].CommandLine.Contains($fixture)
+        $projectPreview = $previewChildren.Count -eq 1 -and $previewChildren[0].CommandLine.Contains($secondFixture)
     }
     if (-not $projectPreview -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 128) -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Could not start video project after preview.' }
@@ -1929,7 +1978,7 @@ try {
         $projectHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
         $projectSaved = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
         $projectMedia = [string]::new([char[]]$projectSaved.media)
-        $projectReady = $projectHosts.Count -eq 1 -and $projectHosts[0].CommandLine.Contains($fixture) -and $projectMedia -eq $videoProject
+        $projectReady = $projectHosts.Count -eq 1 -and $projectHosts[0].CommandLine.Contains($secondFixture) -and $projectMedia -eq $videoProject
     }
     if (-not $projectReady) { throw 'Video project did not start and save its descriptor.' }
     $projectHash = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
@@ -1939,6 +1988,28 @@ try {
     if ($afterBadProject.Count -ne 1 -or $afterBadProject[0].ProcessId -ne $projectHosts[0].ProcessId -or
         (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -ne $projectHash -or
         [WallpaperWindowProbe]::ControlStatus($appWindow) -notmatch 'Project source') { throw 'Invalid video project changed playback or settings.' }
+    $brokenHash = (Get-FileHash -LiteralPath $badProject -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 137)) { throw 'Could not load broken project for repair.' }
+    $brokenLoaded = $false
+    for ($i = 0; $i -lt 40 -and -not $brokenLoaded; $i++) {
+        Start-Sleep -Milliseconds 250
+        $brokenLoaded = [WallpaperWindowProbe]::ControlEnabled($appWindow, 137) -and
+            [WallpaperWindowProbe]::ControlText($appWindow, 139) -eq 'missing.gif'
+    }
+    if (-not $brokenLoaded -or -not [WallpaperWindowProbe]::SetControlText($appWindow, 138, 'Repaired') -or
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 139, 'animation.gif') -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 140)) { throw 'Could not repair missing project source.' }
+    $repairedProject = Join-Path $work 'bad-project.edited-1.rlwp'
+    $repairSaved = $false
+    for ($i = 0; $i -lt 40 -and -not $repairSaved; $i++) {
+        Start-Sleep -Milliseconds 250
+        $repairSaved = [WallpaperWindowProbe]::ControlEnabled($appWindow, 140) -and (Test-Path -LiteralPath $repairedProject)
+    }
+    $repairHost = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    if (-not $repairSaved -or (Get-FileHash -LiteralPath $badProject -Algorithm SHA256).Hash -ne $brokenHash -or
+        (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -ne $projectHash -or
+        $repairHost.Count -ne 1 -or $repairHost[0].ProcessId -ne $projectHosts[0].ProcessId) { throw 'Repair changed the original project or active wallpaper.' }
+    Write-Output 'Project repair check: loadedMissingSource=True; savedCopy=True; originalAndPlaybackKept=True'
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoFixture) -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Could not restore ordinary video after project check.' }
     $videoRestored = $false
@@ -1948,7 +2019,7 @@ try {
         $videoRestored = [string]::new([char[]]$restored.media) -eq $videoFixture
     }
     if (-not $videoRestored) { throw 'Ordinary video assignment did not return after project check.' }
-    Write-Output 'Video project check: created=True; duplicatePreserved=True; preview=True; started=True; saved=True; invalidPreserved=True'
+    Write-Output 'Video project check: created=True; duplicatePreserved=True; editedCopy=True; preview=True; started=True; saved=True; invalidPreserved=True'
     if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 108)) { throw 'Stop all button is unavailable.' }
     if (-not [WallpaperWindowProbe]::IsChecked($appWindow, 113) -and -not [WallpaperWindowProbe]::ClickControl($appWindow, 113)) { throw 'Restore on launch checkbox is unavailable.' }
     $savedForRestore = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json

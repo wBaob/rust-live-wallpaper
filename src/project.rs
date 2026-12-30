@@ -12,7 +12,7 @@ use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUG
 const MAX_BYTES: u64 = 32768;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Descriptor {
     version: u64,
@@ -142,11 +142,9 @@ fn write_new(
     Ok(())
 }
 
-/// Resolve a project to its existing media file. Other inputs pass through unchanged.
-/// This validates the current filesystem state, not future changes to it.
-pub fn resolve(path: &Path) -> Result<PathBuf, String> {
+fn read_descriptor(path: &Path) -> Result<Descriptor, String> {
     if !is_project(path) {
-        return Ok(path.to_path_buf());
+        return Err("Choose a .rlwp project file first.".into());
     }
     let mut data = Vec::new();
     File::open(path)
@@ -159,6 +157,16 @@ pub fn resolve(path: &Path) -> Result<PathBuf, String> {
     }
     let descriptor: Descriptor =
         serde_json::from_slice(&data).map_err(|e| format!("Invalid project JSON: {e}"))?;
+    if descriptor.version != 1 {
+        return Err("Unsupported project version.".into());
+    }
+    if descriptor.title.contains('\0') || descriptor.source.contains('\0') {
+        return Err("Project editor fields cannot contain null characters.".into());
+    }
+    Ok(descriptor)
+}
+
+fn validate_descriptor(descriptor: &Descriptor) -> Result<(), String> {
     if descriptor.version != 1 {
         return Err("Unsupported project version.".into());
     }
@@ -179,11 +187,15 @@ pub fn resolve(path: &Path) -> Result<PathBuf, String> {
     {
         return Err("Project source must name a supported file inside the project folder.".into());
     }
+    Ok(())
+}
+
+fn resolve_source(path: &Path, descriptor: &Descriptor) -> Result<PathBuf, String> {
     let folder = path.parent().ok_or("Project folder is unavailable.")?;
     let root = folder
         .canonicalize()
         .map_err(|e| format!("Could not open project folder: {e}"))?;
-    let candidate = folder.join(relative);
+    let candidate = folder.join(&descriptor.source);
     let media = candidate
         .canonicalize()
         .map_err(|e| format!("Project source is unavailable: {e}"))?;
@@ -191,6 +203,58 @@ pub fn resolve(path: &Path) -> Result<PathBuf, String> {
         return Err("Project source must be a file inside the project folder.".into());
     }
     Ok(candidate)
+}
+
+/// Read editable fields even when the source is temporarily missing.
+pub fn read_for_edit(path: &Path) -> Result<(String, String), String> {
+    let descriptor = read_descriptor(path)?;
+    Ok((descriptor.title, descriptor.source))
+}
+
+/// Save an edited copy next to the original; never replace an existing file.
+pub fn save_edited_copy(path: &Path, title: &str, source: &str) -> Result<PathBuf, String> {
+    if !is_project(path) || !path.is_absolute() {
+        return Err("Choose a .rlwp project file first.".into());
+    }
+    let folder = path.parent().ok_or("Project folder is unavailable.")?;
+    let stem = path.file_stem().ok_or("Project filename is unavailable.")?;
+    let descriptor = Descriptor {
+        version: 1,
+        title: title.to_string(),
+        source: source.to_string(),
+    };
+    validate_descriptor(&descriptor)?;
+    resolve_source(path, &descriptor)?;
+    let data = serde_json::to_vec_pretty(&descriptor)
+        .map_err(|e| format!("Could not encode project: {e}"))?;
+    if data.len() as u64 > MAX_BYTES {
+        return Err("Project file would be too large.".into());
+    }
+    for number in 1..=256 {
+        let mut name = stem.to_os_string();
+        name.push(format!(".edited-{number}.rlwp"));
+        let destination = folder.join(name);
+        if destination.exists() {
+            continue;
+        }
+        match write_new(&destination, |output| output.write_all(&data)) {
+            Ok(()) => return Ok(destination),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Could not save project copy: {error}")),
+        }
+    }
+    Err("Could not find a free project copy name.".into())
+}
+
+/// Resolve a project to its existing media file. Other inputs pass through unchanged.
+/// This validates the current filesystem state, not future changes to it.
+pub fn resolve(path: &Path) -> Result<PathBuf, String> {
+    if !is_project(path) {
+        return Ok(path.to_path_buf());
+    }
+    let descriptor = read_descriptor(path)?;
+    validate_descriptor(&descriptor)?;
+    resolve_source(path, &descriptor)
 }
 
 #[cfg(test)]
@@ -306,6 +370,40 @@ mod tests {
         assert_eq!(fs::read(&media).unwrap(), b"original");
         assert!(create_next_to(&project).is_err());
         assert!(create_next_to(&folder.join("missing.mp4")).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn editor_repairs_source_and_saves_distinct_copies() {
+        let folder = std::env::temp_dir().join(format!(
+            "wallpaper-edit-copy-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&folder).unwrap();
+        let media = folder.join("repaired.gif");
+        fs::write(&media, b"fixture").unwrap();
+        let original = folder.join("broken.rlwp");
+        let original_bytes = br#"{"version":1,"title":"Old","source":"../missing.gif"}"#;
+        fs::write(&original, original_bytes).unwrap();
+        assert_eq!(
+            read_for_edit(&original).unwrap(),
+            ("Old".into(), "../missing.gif".into())
+        );
+        assert!(resolve(&original).is_err());
+        assert!(save_edited_copy(&original, "New", "../missing.gif").is_err());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        let first = save_edited_copy(&original, "New", "repaired.gif").unwrap();
+        let first_data = fs::read(&first).unwrap();
+        let second = save_edited_copy(&original, "Newer", "repaired.gif").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(resolve(&first).unwrap(), media);
+        assert_eq!(
+            read_for_edit(&second).unwrap(),
+            ("Newer".into(), "repaired.gif".into())
+        );
+        assert_eq!(fs::read(&first).unwrap(), first_data);
+        assert_eq!(fs::read(&original).unwrap(), original_bytes);
         fs::remove_dir_all(folder).unwrap();
     }
 

@@ -37,7 +37,11 @@ project to preview, start, save, or restore it. Select a media file and choose
 Create project to create and select a descriptor next to the source without
 overwriting an existing file. An interrupted write or failed cleanup may leave a
 .rlwp-*.tmp file beside the source. HTML still requires trust and WebView2.
-This single-source format has no layer editor or packaging yet.
+This single-source format has no layer editor or packaging yet. To change a
+project, choose Load selected project in the editor, edit the title or source,
+and choose Save edited copy. The original remains unchanged. The new numbered
+copy is selected if you have not changed the current selection in the meantime.
+An invalid source can be loaded for repair, but must be valid before saving.
 
 Use Add file to keep the current wallpaper path in the library. Entries show
 the filename followed by its folder. Choose an entry

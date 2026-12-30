@@ -176,6 +176,10 @@ mod ui {
     const PAUSE_REPORT: usize = 134;
     const IMPORT_SUBFOLDERS: usize = 135;
     const CREATE_PROJECT: usize = 136;
+    const EDITOR_LOAD: usize = 137;
+    const EDITOR_TITLE: usize = 138;
+    const EDITOR_SOURCE: usize = 139;
+    const EDITOR_SAVE: usize = 140;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -185,6 +189,23 @@ mod ui {
     const TRAY_STOP: u32 = 202;
     const TRAY_EXIT: u32 = 203;
     const TRAY_PAUSE: u32 = 204;
+    enum EditorOutcome {
+        Created {
+            field_snapshot: OsString,
+            result: Result<PathBuf, String>,
+        },
+        Loaded {
+            path: PathBuf,
+            result: Result<(String, String), String>,
+        },
+        Saved {
+            field_snapshot: OsString,
+            result: Result<PathBuf, String>,
+        },
+    }
+    struct EditorTask {
+        receiver: Receiver<EditorOutcome>,
+    }
     struct FolderScan {
         receiver: Receiver<Result<Vec<PathBuf>, String>>,
         cancelled: Arc<AtomicBool>,
@@ -319,6 +340,14 @@ mod ui {
         status: HWND,
         pause_report: HWND,
         last_pause_report: String,
+        editor_title: HWND,
+        editor_source: HWND,
+        editor_origin: HWND,
+        editor_load: HWND,
+        editor_save: HWND,
+        editor_create: HWND,
+        editor_base: Option<PathBuf>,
+        editor_task: Option<EditorTask>,
         players: Sessions<Player>,
         web_jobs: WebJobs,
         pending: Sessions<Pending>,
@@ -1857,6 +1886,173 @@ mod ui {
         }
         Ok(())
     }
+    fn set_editor_busy(state: &State, busy: bool) {
+        unsafe {
+            for control in [
+                state.editor_title,
+                state.editor_source,
+                state.editor_load,
+                state.editor_save,
+                state.editor_create,
+            ] {
+                EnableWindow(control, if busy { 0 } else { 1 });
+            }
+        }
+    }
+    fn start_editor_create(state: &mut State) -> String {
+        if state.editor_task.is_some() {
+            return "A project operation is already running.".into();
+        }
+        let field_snapshot = unsafe { text(state.video) };
+        let path = match paths::absolute_input(&PathBuf::from(&field_snapshot)) {
+            Ok(path) => path,
+            Err(error) => return format!("Could not resolve media path: {error}"),
+        };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("wallpaper-project-create".into())
+            .spawn(move || {
+                let result = project::create_next_to(&path);
+                let _ = sender.send(EditorOutcome::Created {
+                    field_snapshot,
+                    result,
+                });
+            }) {
+            Ok(_) => {
+                state.editor_task = Some(EditorTask { receiver });
+                set_editor_busy(state, true);
+                "Creating project...".into()
+            }
+            Err(error) => format!("Could not start project creation: {error}"),
+        }
+    }
+    fn start_editor_load(state: &mut State) -> String {
+        if state.editor_task.is_some() {
+            return "A project operation is already running.".into();
+        }
+        let path = match paths::absolute_input(&PathBuf::from(unsafe { text(state.video) })) {
+            Ok(path) => path,
+            Err(error) => return format!("Could not resolve project path: {error}"),
+        };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("wallpaper-project-load".into())
+            .spawn(move || {
+                let result = project::read_for_edit(&path);
+                let _ = sender.send(EditorOutcome::Loaded { path, result });
+            }) {
+            Ok(_) => {
+                state.editor_task = Some(EditorTask { receiver });
+                set_editor_busy(state, true);
+                "Loading project...".into()
+            }
+            Err(error) => format!("Could not start project load: {error}"),
+        }
+    }
+    fn start_editor_save(state: &mut State) -> String {
+        if state.editor_task.is_some() {
+            return "A project operation is already running.".into();
+        }
+        let Some(base) = state.editor_base.clone() else {
+            return "Load a project before saving a copy.".into();
+        };
+        let title = unsafe { text(state.editor_title) };
+        let source = unsafe { text(state.editor_source) };
+        let (Some(title), Some(source)) = (title.to_str(), source.to_str()) else {
+            return "Project title and source must be Unicode.".into();
+        };
+        let (title, source) = (title.to_owned(), source.to_owned());
+        let field_snapshot = unsafe { text(state.video) };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("wallpaper-project-save".into())
+            .spawn(move || {
+                let result = project::save_edited_copy(&base, &title, &source);
+                let _ = sender.send(EditorOutcome::Saved {
+                    field_snapshot,
+                    result,
+                });
+            }) {
+            Ok(_) => {
+                state.editor_task = Some(EditorTask { receiver });
+                set_editor_busy(state, true);
+                "Saving project copy...".into()
+            }
+            Err(error) => format!("Could not start project save: {error}"),
+        }
+    }
+    fn finish_editor_task(
+        state: &mut State,
+        result: Result<EditorOutcome, TryRecvError>,
+    ) -> String {
+        state.editor_task = None;
+        set_editor_busy(state, false);
+        match result {
+            Ok(EditorOutcome::Loaded {
+                path,
+                result: Ok((title, source)),
+            }) => unsafe {
+                if SetWindowTextW(state.editor_title, wide(&title).as_ptr()) != 0
+                    && SetWindowTextW(state.editor_source, wide(&source).as_ptr()) != 0
+                {
+                    set_text(state.editor_origin, &format!("Editing: {}", path.display()));
+                    state.editor_base = Some(path);
+                    "Project loaded. Edit its title or source, then save a copy.".into()
+                } else {
+                    state.editor_base = None;
+                    set_text(state.editor_origin, "No project loaded");
+                    "Could not fill the project editor.".into()
+                }
+            },
+            Ok(EditorOutcome::Loaded {
+                result: Err(error), ..
+            }) if state.editor_base.is_some() => {
+                format!("{error} Previous project remains loaded in the editor.")
+            }
+            Ok(EditorOutcome::Loaded {
+                result: Err(error), ..
+            })
+            | Ok(EditorOutcome::Saved {
+                result: Err(error), ..
+            })
+            | Ok(EditorOutcome::Created {
+                result: Err(error), ..
+            }) => error,
+            Ok(EditorOutcome::Saved {
+                field_snapshot,
+                result: Ok(path),
+            }) => select_project_result(state, field_snapshot, &path, "Saved project copy"),
+            Ok(EditorOutcome::Created {
+                field_snapshot,
+                result: Ok(path),
+            }) => select_project_result(state, field_snapshot, &path, "Created project"),
+            Err(_) => {
+                "Project operation stopped unexpectedly; check whether a copy was created.".into()
+            }
+        }
+    }
+    fn select_project_result(
+        state: &State,
+        field_snapshot: OsString,
+        path: &std::path::Path,
+        action: &str,
+    ) -> String {
+        unsafe {
+            if text(state.video) != field_snapshot {
+                format!("{action} {}; current selection was kept.", path.display())
+            } else {
+                let value: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                if SetWindowTextW(state.video, value.as_ptr()) != 0 {
+                    format!(
+                        "{action} {}; selected for preview or playback.",
+                        path.display()
+                    )
+                } else {
+                    format!("{action} {}, but could not select it.", path.display())
+                }
+            }
+        }
+    }
     fn start_folder_scan(state: &mut State, folder: PathBuf) -> String {
         if !state.settings_readable {
             return "Settings are unavailable; library was not changed.".into();
@@ -2619,6 +2815,65 @@ mod ui {
                     50,
                     STATUS,
                 );
+                control(
+                    hwnd,
+                    "STATIC",
+                    "Project editor (saves a new copy)",
+                    0,
+                    18,
+                    820,
+                    420,
+                    20,
+                    0,
+                );
+                let editor_load = control(
+                    hwnd,
+                    "BUTTON",
+                    "Load selected project",
+                    WS_TABSTOP,
+                    18,
+                    842,
+                    180,
+                    30,
+                    EDITOR_LOAD,
+                );
+                let editor_origin =
+                    control(hwnd, "STATIC", "No project loaded", 0, 210, 848, 345, 20, 0);
+                control(hwnd, "STATIC", "Title", 0, 18, 883, 85, 20, 0);
+                let editor_title = control(
+                    hwnd,
+                    "EDIT",
+                    "",
+                    WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+                    110,
+                    879,
+                    445,
+                    26,
+                    EDITOR_TITLE,
+                );
+                control(hwnd, "STATIC", "Source path", 0, 18, 919, 85, 20, 0);
+                let editor_source = control(
+                    hwnd,
+                    "EDIT",
+                    "",
+                    WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+                    110,
+                    915,
+                    445,
+                    26,
+                    EDITOR_SOURCE,
+                );
+                let editor_save = control(
+                    hwnd,
+                    "BUTTON",
+                    "Save edited copy",
+                    WS_TABSTOP,
+                    18,
+                    951,
+                    180,
+                    30,
+                    EDITOR_SAVE,
+                );
                 if monitor.is_null()
                     || battery.is_null()
                     || maximized.is_null()
@@ -2645,6 +2900,11 @@ mod ui {
                     || import_button.is_null()
                     || import_subfolders.is_null()
                     || create_project_button.is_null()
+                    || editor_load.is_null()
+                    || editor_origin.is_null()
+                    || editor_title.is_null()
+                    || editor_source.is_null()
+                    || editor_save.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -2871,6 +3131,14 @@ mod ui {
                         pause_report,
                         last_pause_report: "Last reports (may lag):\n0 paused, 0 active, 0 waiting"
                             .into(),
+                        editor_title,
+                        editor_source,
+                        editor_origin,
+                        editor_load,
+                        editor_save,
+                        editor_create: create_project_button,
+                        editor_base: None,
+                        editor_task: None,
                         players: Sessions::default(),
                         web_jobs: WebJobs::default(),
                         pending: Sessions::default(),
@@ -2963,23 +3231,22 @@ mod ui {
                     return 0;
                 }
                 match id {
+                    EDITOR_LOAD | EDITOR_SAVE if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow_mut().as_mut() {
+                                let message = if id == EDITOR_LOAD {
+                                    start_editor_load(state)
+                                } else {
+                                    start_editor_save(state)
+                                };
+                                set_text(state.status, &message);
+                            }
+                        });
+                    }
                     CREATE_PROJECT if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
                         STATE.with(|slot| {
-                            if let Some(state) = slot.borrow().as_ref() {
-                                let result = paths::absolute_input(&PathBuf::from(text(state.video)))
-                                    .map_err(|error| format!("Could not resolve media path: {error}"))
-                                    .and_then(|media| project::create_next_to(&media));
-                                let message = match result {
-                                    Ok(path) => {
-                                        let value: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-                                        if SetWindowTextW(state.video, value.as_ptr()) != 0 {
-                                            format!("Created project {}; selected for preview or playback.", path.display())
-                                        } else {
-                                            format!("Created project {}, but could not select it.", path.display())
-                                        }
-                                    }
-                                    Err(error) => error,
-                                };
+                            if let Some(state) = slot.borrow_mut().as_mut() {
+                                let message = start_editor_create(state);
                                 set_text(state.status, &message);
                             }
                         });
@@ -3326,6 +3593,13 @@ mod ui {
                                 set_text(state.status, &message);
                             }
                             _ => {}
+                        }
+                        let editor_result = state.editor_task.as_ref().map(|task| task.receiver.try_recv());
+                        if let Some(result) = editor_result {
+                            if !matches!(result, Err(TryRecvError::Empty)) {
+                                let message = finish_editor_task(state, result);
+                                set_text(state.status, &message);
+                            }
                         }
                         let interrupted = timing::interrupted(state.last_timer, now);
                         if interrupted {
