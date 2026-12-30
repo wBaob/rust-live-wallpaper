@@ -246,6 +246,30 @@ pub fn save_edited_copy(path: &Path, title: &str, source: &str) -> Result<PathBu
     Err("Could not find a free project copy name.".into())
 }
 
+/// Validate an edited descriptor and return its source and serialized form for export.
+pub fn prepare_export(
+    path: &Path,
+    title: &str,
+    source: &str,
+) -> Result<(PathBuf, Vec<u8>), String> {
+    if !is_project(path) || !path.is_absolute() {
+        return Err("Choose a .rlwp project file first.".into());
+    }
+    let descriptor = Descriptor {
+        version: 1,
+        title: title.to_string(),
+        source: source.to_string(),
+    };
+    validate_descriptor(&descriptor)?;
+    let source_path = resolve_source(path, &descriptor)?;
+    let data = serde_json::to_vec_pretty(&descriptor)
+        .map_err(|e| format!("Could not encode project: {e}"))?;
+    if data.len() as u64 > MAX_BYTES {
+        return Err("Project file would be too large.".into());
+    }
+    Ok((source_path, data))
+}
+
 /// Resolve a project to its existing media file. Other inputs pass through unchanged.
 /// This validates the current filesystem state, not future changes to it.
 pub fn resolve(path: &Path) -> Result<PathBuf, String> {

@@ -46,6 +46,9 @@ mod process_cleanup;
 #[path = "../project.rs"]
 mod project;
 #[cfg(windows)]
+#[path = "../project_export.rs"]
+mod project_export;
+#[cfg(windows)]
 #[path = "../ready.rs"]
 mod ready;
 #[cfg(windows)]
@@ -94,7 +97,7 @@ mod ui {
         fullscreen,
         job::Job,
         library_import, manual, monitor_choice, monitors, paths, power, process_cleanup, project,
-        ready, restore, rotation, scroll, session_lock,
+        project_export, ready, restore, rotation, scroll, session_lock,
         sessions::{Sessions, Target},
         settings, single_instance, startup, timing, volume, web_profiles,
     };
@@ -180,6 +183,8 @@ mod ui {
     const EDITOR_TITLE: usize = 138;
     const EDITOR_SOURCE: usize = 139;
     const EDITOR_SAVE: usize = 140;
+    const EDITOR_EXPORT: usize = 141;
+    const EDITOR_ASSETS: usize = 142;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -190,6 +195,9 @@ mod ui {
     const TRAY_EXIT: u32 = 203;
     const TRAY_PAUSE: u32 = 204;
     enum EditorOutcome {
+        Exported {
+            result: Result<PathBuf, String>,
+        },
         Created {
             field_snapshot: OsString,
             result: Result<PathBuf, String>,
@@ -205,6 +213,7 @@ mod ui {
     }
     struct EditorTask {
         receiver: Receiver<EditorOutcome>,
+        cancel_export: Option<Arc<AtomicBool>>,
     }
     struct FolderScan {
         receiver: Receiver<Result<Vec<PathBuf>, String>>,
@@ -346,6 +355,8 @@ mod ui {
         editor_load: HWND,
         editor_save: HWND,
         editor_create: HWND,
+        editor_export: HWND,
+        editor_assets: HWND,
         editor_base: Option<PathBuf>,
         editor_task: Option<EditorTask>,
         players: Sessions<Player>,
@@ -1894,6 +1905,8 @@ mod ui {
                 state.editor_load,
                 state.editor_save,
                 state.editor_create,
+                state.editor_export,
+                state.editor_assets,
             ] {
                 EnableWindow(control, if busy { 0 } else { 1 });
             }
@@ -1919,7 +1932,10 @@ mod ui {
                 });
             }) {
             Ok(_) => {
-                state.editor_task = Some(EditorTask { receiver });
+                state.editor_task = Some(EditorTask {
+                    receiver,
+                    cancel_export: None,
+                });
                 set_editor_busy(state, true);
                 "Creating project...".into()
             }
@@ -1942,7 +1958,10 @@ mod ui {
                 let _ = sender.send(EditorOutcome::Loaded { path, result });
             }) {
             Ok(_) => {
-                state.editor_task = Some(EditorTask { receiver });
+                state.editor_task = Some(EditorTask {
+                    receiver,
+                    cancel_export: None,
+                });
                 set_editor_busy(state, true);
                 "Loading project...".into()
             }
@@ -1974,11 +1993,61 @@ mod ui {
                 });
             }) {
             Ok(_) => {
-                state.editor_task = Some(EditorTask { receiver });
+                state.editor_task = Some(EditorTask {
+                    receiver,
+                    cancel_export: None,
+                });
                 set_editor_busy(state, true);
                 "Saving project copy...".into()
             }
             Err(error) => format!("Could not start project save: {error}"),
+        }
+    }
+    fn start_editor_export(state: &mut State, parent: PathBuf) -> String {
+        if state.editor_task.is_some() {
+            return "A project operation is already running.".into();
+        }
+        let Some(base) = state.editor_base.clone() else {
+            return "Load a project before exporting.".into();
+        };
+        let title = unsafe { text(state.editor_title) };
+        let source = unsafe { text(state.editor_source) };
+        let assets = unsafe { text(state.editor_assets) };
+        let (Some(title), Some(source), Some(assets)) =
+            (title.to_str(), source.to_str(), assets.to_str())
+        else {
+            return "Project title, source, and asset paths must be Unicode.".into();
+        };
+        let (title, source, assets) = (title.to_owned(), source.to_owned(), assets.to_owned());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("wallpaper-project-export".into())
+            .spawn(move || {
+                let result = project_export::export(
+                    &base,
+                    &title,
+                    &source,
+                    &assets,
+                    &parent,
+                    &worker_cancelled,
+                );
+                let _ = sender.send(EditorOutcome::Exported { result });
+            }) {
+            Ok(_) => {
+                state.editor_task = Some(EditorTask {
+                    receiver,
+                    cancel_export: Some(cancelled),
+                });
+                set_editor_busy(state, true);
+                unsafe {
+                    set_text(state.editor_export, "Cancel export");
+                    EnableWindow(state.editor_export, 1);
+                }
+                "Exporting project and listed assets...".into()
+            }
+            Err(error) => format!("Could not start project export: {error}"),
         }
     }
     fn finish_editor_task(
@@ -1986,6 +2055,9 @@ mod ui {
         result: Result<EditorOutcome, TryRecvError>,
     ) -> String {
         state.editor_task = None;
+        unsafe {
+            set_text(state.editor_export, "Export project...");
+        }
         set_editor_busy(state, false);
         match result {
             Ok(EditorOutcome::Loaded {
@@ -1996,6 +2068,7 @@ mod ui {
                     && SetWindowTextW(state.editor_source, wide(&source).as_ptr()) != 0
                 {
                     set_text(state.editor_origin, &format!("Editing: {}", path.display()));
+                    set_text(state.editor_assets, "");
                     state.editor_base = Some(path);
                     "Project loaded. Edit its title or source, then save a copy.".into()
                 } else {
@@ -2018,6 +2091,10 @@ mod ui {
             | Ok(EditorOutcome::Created {
                 result: Err(error), ..
             }) => error,
+            Ok(EditorOutcome::Exported { result: Ok(path) }) => {
+                format!("Exported project to {}.", path.display())
+            }
+            Ok(EditorOutcome::Exported { result: Err(error) }) => error,
             Ok(EditorOutcome::Saved {
                 field_snapshot,
                 result: Ok(path),
@@ -2027,7 +2104,8 @@ mod ui {
                 result: Ok(path),
             }) => select_project_result(state, field_snapshot, &path, "Created project"),
             Err(_) => {
-                "Project operation stopped unexpectedly; check whether a copy was created.".into()
+                "Project operation stopped unexpectedly; check for created or temporary files."
+                    .into()
             }
         }
     }
@@ -2863,16 +2941,52 @@ mod ui {
                     26,
                     EDITOR_SOURCE,
                 );
+                control(
+                    hwnd,
+                    "STATIC",
+                    "Source plus these extra files only (relative paths, one per line)",
+                    0,
+                    18,
+                    950,
+                    540,
+                    20,
+                    0,
+                );
+                let editor_assets = control(
+                    hwnd,
+                    "EDIT",
+                    "",
+                    WS_BORDER
+                        | WS_TABSTOP
+                        | WS_VSCROLL
+                        | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
+                    18,
+                    973,
+                    540,
+                    72,
+                    EDITOR_ASSETS,
+                );
                 let editor_save = control(
                     hwnd,
                     "BUTTON",
                     "Save edited copy",
                     WS_TABSTOP,
                     18,
-                    951,
+                    1054,
                     180,
                     30,
                     EDITOR_SAVE,
+                );
+                let editor_export = control(
+                    hwnd,
+                    "BUTTON",
+                    "Export project...",
+                    WS_TABSTOP,
+                    210,
+                    1054,
+                    180,
+                    30,
+                    EDITOR_EXPORT,
                 );
                 if monitor.is_null()
                     || battery.is_null()
@@ -2905,6 +3019,8 @@ mod ui {
                     || editor_title.is_null()
                     || editor_source.is_null()
                     || editor_save.is_null()
+                    || editor_export.is_null()
+                    || editor_assets.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -3137,6 +3253,8 @@ mod ui {
                         editor_load,
                         editor_save,
                         editor_create: create_project_button,
+                        editor_export,
+                        editor_assets,
                         editor_base: None,
                         editor_task: None,
                         players: Sessions::default(),
@@ -3242,6 +3360,54 @@ mod ui {
                                 set_text(state.status, &message);
                             }
                         });
+                    }
+                    EDITOR_EXPORT if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        let (cancelled, busy, loaded) = STATE.with(|slot| {
+                            let state = slot.borrow();
+                            let Some(state) = state.as_ref() else { return (false, false, false); };
+                            if let Some(task) = state.editor_task.as_ref() {
+                                if let Some(cancel) = task.cancel_export.as_ref() {
+                                    cancel.store(true, Ordering::Relaxed);
+                                    EnableWindow(state.editor_export, 0);
+                                    set_text(state.status, "Canceling export; waiting for filesystem access to finish.");
+                                    return (true, true, true);
+                                }
+                                return (false, true, state.editor_base.is_some());
+                            }
+                            (false, false, state.editor_base.is_some())
+                        });
+                        if cancelled {
+                            return 0;
+                        }
+                        if busy || !loaded {
+                            STATE.with(|slot| {
+                                if let Some(state) = slot.borrow().as_ref() {
+                                    set_text(
+                                        state.status,
+                                        if busy {
+                                            "A project operation is already running."
+                                        } else {
+                                            "Load a project before exporting."
+                                        },
+                                    );
+                                }
+                            });
+                            return 0;
+                        }
+                        match choose_folder(hwnd) {
+                            Ok(Some(parent)) => STATE.with(|slot| {
+                                if let Some(state) = slot.borrow_mut().as_mut() {
+                                    let message = start_editor_export(state, parent);
+                                    set_text(state.status, &message);
+                                }
+                            }),
+                            Ok(None) => {}
+                            Err(error) => STATE.with(|slot| {
+                                if let Some(state) = slot.borrow().as_ref() {
+                                    set_text(state.status, &error);
+                                }
+                            }),
+                        }
                     }
                     CREATE_PROJECT if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
                         STATE.with(|slot| {

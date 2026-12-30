@@ -42,8 +42,25 @@ unknown or duplicate fields are rejected. The source must exist, use a supported
 extension, and resolve inside the project folder. Paths are checked when the
 project is opened, but this is not a sandbox against concurrent filesystem
 changes. HTML projects can run scripts and access the network; use trusted
-content only. Projects currently contain one source; packaging and a
-layer-based scene editor are not implemented. This format is experimental and may change.
+content only. Projects currently contain one source; a layer-based scene editor
+is not implemented. This format is experimental and may change.
+
+To export a project, load it in the editor and list any additional files as
+relative paths, one per line. Choose **Export project...** and select a parent
+folder. The app creates a new numbered folder containing `project.rlwp`, the
+source, and only the additional files listed. It never replaces an existing
+export. The list is not stored in the project and is cleared when another
+project is loaded. For HTML, explicitly list every local stylesheet, script,
+font, image, or other dependency; the app does not discover dependencies or
+include network resources. A missing dependency may prevent playback.
+
+Export runs in the background and can be canceled. It accepts up to 512 files
+including the source and up to 8 GiB of file data; `project.rlwp` is reserved
+for the generated descriptor. Cancellation waits for the current filesystem
+operation, and an export already published may still complete. Failed cleanup
+or an abrupt exit can leave a `.rlwp-export-*.tmp` directory in the chosen
+folder. Paths are checked when exporting, but concurrent changes to the source
+or destination folder are not isolated.
 
 ## Temporary desktop experiment
 

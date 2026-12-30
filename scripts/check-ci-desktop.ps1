@@ -15,6 +15,12 @@ $scalingFixture = Join-Path $work 'scaling.png'
 $secondFixture = Join-Path $work 'animation-second.gif'
 $videoProject = Join-Path $work 'animation.gif.rlwp'
 $badProject = Join-Path $work 'bad-project.rlwp'
+$exportParent = Join-Path $work 'project-exports'
+$exportExtra = Join-Path $work 'export-extra.txt'
+$exportSecret = Join-Path $work 'export-secret.txt'
+[IO.Directory]::CreateDirectory($exportParent) | Out-Null
+[IO.File]::WriteAllText($exportExtra, 'explicit extra')
+[IO.File]::WriteAllText($exportSecret, 'unselected private fixture')
 [IO.File]::WriteAllText($badProject, '{"version":1,"title":"Broken","source":"missing.gif"}')
 $unicodeFixture = Join-Path $work 'ДОЖДЬ.gif'
 $unicodeCaseVariant = Join-Path $work 'дождь.gif'
@@ -1961,14 +1967,41 @@ try {
     $editedDescriptor = Get-Content -Raw -LiteralPath $editedProject | ConvertFrom-Json
     if ($editedDescriptor.title -ne 'Edited' -or $editedDescriptor.source -ne 'animation-second.gif') { throw 'Edited project did not retain its fields.' }
     Write-Output ('Project editor check: loaded=True; invalidRejected=True; separateCopy=True; selectionChangedDuringSave=' + $changedWhileSaving + '; selectionKept=' + $selectionKept)
-    $videoProject = $editedProject
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 142, 'export-extra.txt') -or
+        -not [WallpaperWindowProbe]::PostControlClick($appWindow, 141)) { throw 'Could not open project export.' }
+    $exportDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $exportDialog -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $exportDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow)
+    }
+    try {
+        if ($exportDialog -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::ChoosePickerPath($exportDialog, $exportParent)) { throw 'Could not select export folder.' }
+        $exportedFolder = Join-Path $exportParent 'animation.gif.export-1'
+        $exportedProject = Join-Path $exportedFolder 'project.rlwp'
+        $exportedMedia = Join-Path $exportedFolder 'animation-second.gif'
+        $exported = $false
+        for ($i = 0; $i -lt 80 -and -not $exported; $i++) {
+            Start-Sleep -Milliseconds 250
+            $exported = [WallpaperWindowProbe]::ControlEnabled($appWindow, 141) -and (Test-Path -LiteralPath $exportedProject) -and (Test-Path -LiteralPath $exportedMedia)
+        }
+        if (-not $exported -or -not (Test-Path -LiteralPath (Join-Path $exportedFolder 'export-extra.txt')) -or
+            (Test-Path -LiteralPath (Join-Path $exportedFolder 'export-secret.txt')) -or
+            @(Get-ChildItem -LiteralPath $exportedFolder -File -Recurse).Count -ne 3 -or
+            (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash -ne $createdHash) { throw 'Project export copied the wrong files or changed the original.' }
+        $exportDescriptor = Get-Content -Raw -LiteralPath $exportedProject | ConvertFrom-Json
+        if ($exportDescriptor.title -ne 'Edited' -or $exportDescriptor.source -ne 'animation-second.gif') { throw 'Exported descriptor did not retain edited fields.' }
+    } finally {
+        if ([WallpaperWindowProbe]::WindowExists($exportDialog)) { [void][WallpaperWindowProbe]::CloseDialog($exportDialog) }
+    }
+    Write-Output 'Project export check: sourceAndListedAsset=True; unrelatedFileExcluded=True; originalKept=True'
+    $videoProject = $exportedProject
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoProject) -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not preview video project.' }
     $projectPreview = $false
     for ($i = 0; $i -lt 80 -and -not $projectPreview; $i++) {
         Start-Sleep -Milliseconds 250
         $previewChildren = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'")
-        $projectPreview = $previewChildren.Count -eq 1 -and $previewChildren[0].CommandLine.Contains($secondFixture)
+        $projectPreview = $previewChildren.Count -eq 1 -and $previewChildren[0].CommandLine.Contains($exportedMedia)
     }
     if (-not $projectPreview -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 128) -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 105)) { throw 'Could not start video project after preview.' }
@@ -1978,7 +2011,7 @@ try {
         $projectHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
         $projectSaved = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
         $projectMedia = [string]::new([char[]]$projectSaved.media)
-        $projectReady = $projectHosts.Count -eq 1 -and $projectHosts[0].CommandLine.Contains($secondFixture) -and $projectMedia -eq $videoProject
+        $projectReady = $projectHosts.Count -eq 1 -and $projectHosts[0].CommandLine.Contains($exportedMedia) -and $projectMedia -eq $videoProject
     }
     if (-not $projectReady) { throw 'Video project did not start and save its descriptor.' }
     $projectHash = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash

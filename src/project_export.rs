@@ -1,0 +1,555 @@
+//! Export an explicit set of local project files into a new directory.
+use crate::{project, settings};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    os::windows::ffi::OsStrExt,
+    path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+};
+use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+
+const MAX_FILES: usize = 512;
+const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy)]
+struct Limits {
+    files: usize,
+    bytes: u64,
+}
+
+fn relative_file(value: &str) -> Result<PathBuf, String> {
+    if value.is_empty()
+        || value.len() > 4096
+        || value.contains(':')
+        || value.chars().any(char::is_control)
+    {
+        return Err("Asset paths must be relative file paths.".into());
+    }
+    let mut result = PathBuf::new();
+    for component in Path::new(value).components() {
+        match component {
+            Component::Normal(part) => result.push(part),
+            _ => return Err("Asset paths must stay inside the project folder.".into()),
+        }
+    }
+    if result.as_os_str().is_empty() {
+        return Err("Asset path is empty.".into());
+    }
+    Ok(result)
+}
+
+struct Stage {
+    root: PathBuf,
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+    published: bool,
+}
+impl Stage {
+    fn create(parent: &Path) -> io::Result<Self> {
+        for _ in 0..32 {
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let root = parent.join(format!(".rlwp-export-{}-{n}.tmp", std::process::id()));
+            match fs::create_dir(&root) {
+                Ok(()) => {
+                    return Ok(Self {
+                        root,
+                        files: Vec::new(),
+                        dirs: Vec::new(),
+                        published: false,
+                    })
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::other(
+            "could not reserve a temporary export folder",
+        ))
+    }
+    fn destination(&mut self, relative: &Path) -> io::Result<PathBuf> {
+        let mut directory = self.root.clone();
+        if let Some(parent) = relative.parent() {
+            for component in parent.components() {
+                let Component::Normal(part) = component else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "invalid export path",
+                    ));
+                };
+                directory.push(part);
+                match fs::create_dir(&directory) {
+                    Ok(()) => self.dirs.push(directory.clone()),
+                    Err(error)
+                        if error.kind() == io::ErrorKind::AlreadyExists
+                            && fs::symlink_metadata(&directory)?.file_type().is_dir() => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(self.root.join(relative))
+    }
+    fn cleanup(&mut self) -> bool {
+        if self.published {
+            return true;
+        }
+        for path in self.files.iter().rev() {
+            let _ = fs::remove_file(path);
+        }
+        for path in self.dirs.iter().rev() {
+            let _ = fs::remove_dir(path);
+        }
+        let _ = fs::remove_dir(&self.root);
+        !self.root.exists()
+    }
+}
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = self.cleanup();
+    }
+}
+
+/// Export the source and only the explicitly listed additional files.
+pub fn export(
+    base: &Path,
+    title: &str,
+    source: &str,
+    assets: &str,
+    parent: &Path,
+    cancelled: &AtomicBool,
+) -> Result<PathBuf, String> {
+    export_bounded(
+        base,
+        title,
+        source,
+        assets,
+        parent,
+        Limits {
+            files: MAX_FILES,
+            bytes: MAX_BYTES,
+        },
+        || cancelled.load(Ordering::Relaxed),
+    )
+}
+
+fn export_bounded(
+    base: &Path,
+    title: &str,
+    source: &str,
+    assets: &str,
+    parent: &Path,
+    limits: Limits,
+    cancelled: impl Fn() -> bool,
+) -> Result<PathBuf, String> {
+    if cancelled() {
+        return Err("Export canceled.".into());
+    }
+    let (_, descriptor) = project::prepare_export(base, title, source)?;
+    let project_folder = base.parent().ok_or("Project folder is unavailable.")?;
+    let project_root = project_folder
+        .canonicalize()
+        .map_err(|e| format!("Could not open project folder: {e}"))?;
+    if !parent.is_absolute() {
+        return Err("Choose an absolute export folder.".into());
+    }
+    let resolved_parent = parent
+        .canonicalize()
+        .map_err(|e| format!("Could not open export folder: {e}"))?;
+    if !resolved_parent.is_dir() {
+        return Err("Choose an existing export folder.".into());
+    }
+    let output_parent = parent.to_path_buf();
+    if assets.len() > 65536 {
+        return Err("Asset list is too large.".into());
+    }
+    let mut paths = vec![relative_file(source)?];
+    if paths.len() > limits.files {
+        return Err(format!("Export is limited to {} files.", limits.files));
+    }
+    for line in assets.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let path = relative_file(line)?;
+        if !paths
+            .iter()
+            .any(|old| settings::same_library_entry(old, &path))
+        {
+            paths.push(path);
+        }
+        if paths.len() > limits.files {
+            return Err(format!("Export is limited to {} files.", limits.files));
+        }
+    }
+    let mut inputs = Vec::with_capacity(paths.len());
+    let mut expected = 0u64;
+    for relative in paths {
+        if cancelled() {
+            return Err("Export canceled.".into());
+        }
+        if settings::same_library_entry(&relative, Path::new("project.rlwp")) {
+            return Err("An asset conflicts with the exported project file.".into());
+        }
+        let input = project_folder.join(&relative);
+        let canonical = input
+            .canonicalize()
+            .map_err(|e| format!("Asset {} is unavailable: {e}", relative.display()))?;
+        if !canonical.starts_with(&project_root) || !canonical.is_file() {
+            return Err(format!(
+                "Asset {} must be a file inside the project folder.",
+                relative.display()
+            ));
+        }
+        expected = expected
+            .checked_add(
+                fs::metadata(&canonical)
+                    .map_err(|e| format!("Could not inspect asset: {e}"))?
+                    .len(),
+            )
+            .ok_or("Export is too large.")?;
+        if expected > limits.bytes {
+            return Err(format!("Export exceeds the {} byte limit.", limits.bytes));
+        }
+        inputs.push((relative, input));
+    }
+    let mut stage =
+        Stage::create(&output_parent).map_err(|e| format!("Could not prepare export: {e}"))?;
+    let outcome = (|| -> Result<PathBuf, String> {
+        let mut total = 0u64;
+        let mut buffer = [0u8; 65536];
+        for (relative, input) in inputs {
+            if cancelled() {
+                return Err("Export canceled.".into());
+            }
+            let destination = stage
+                .destination(&relative)
+                .map_err(|e| format!("Could not create export folder: {e}"))?;
+            let mut input = File::open(input).map_err(|e| format!("Could not open asset: {e}"))?;
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&destination)
+                .map_err(|e| format!("Could not create exported file: {e}"))?;
+            stage.files.push(destination);
+            loop {
+                if cancelled() {
+                    return Err("Export canceled.".into());
+                }
+                let read = input
+                    .read(&mut buffer)
+                    .map_err(|e| format!("Could not read asset: {e}"))?;
+                if read == 0 {
+                    break;
+                }
+                total = total
+                    .checked_add(read as u64)
+                    .ok_or("Export is too large.")?;
+                if total > limits.bytes {
+                    return Err(format!("Export exceeds the {} byte limit.", limits.bytes));
+                }
+                output
+                    .write_all(&buffer[..read])
+                    .map_err(|e| format!("Could not write exported file: {e}"))?;
+            }
+            output
+                .sync_all()
+                .map_err(|e| format!("Could not finish exported file: {e}"))?;
+        }
+        if cancelled() {
+            return Err("Export canceled.".into());
+        }
+        let manifest = stage.root.join("project.rlwp");
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&manifest)
+            .map_err(|e| format!("Could not create exported project: {e}"))?;
+        stage.files.push(manifest);
+        output
+            .write_all(&descriptor)
+            .and_then(|_| output.sync_all())
+            .map_err(|e| format!("Could not finish exported project: {e}"))?;
+        drop(output);
+        if cancelled() {
+            return Err("Export canceled.".into());
+        }
+        let stem = base.file_stem().ok_or("Project filename is unavailable.")?;
+        for number in 1..=256 {
+            let mut name = stem.to_os_string();
+            name.push(format!(".export-{number}"));
+            let destination = output_parent.join(name);
+            if destination.exists() {
+                continue;
+            }
+            let from: Vec<u16> = stage
+                .root
+                .as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
+            let to: Vec<u16> = destination
+                .as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
+            if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+                stage.published = true;
+                return Ok(destination);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::AlreadyExists && !destination.exists() {
+                return Err(format!("Could not publish export: {error}"));
+            }
+        }
+        Err("Could not find a free export folder name.".into())
+    })();
+    match outcome {
+        Ok(path) => Ok(path),
+        Err(error) => {
+            let cleaned = stage.cleanup();
+            if cleaned {
+                Err(error)
+            } else {
+                Err(format!(
+                    "{error} Temporary files may remain in {}.",
+                    stage.root.display()
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn fixture() -> (PathBuf, PathBuf, PathBuf) {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let base =
+            std::env::temp_dir().join(format!("wallpaper-export-test-{}-{n}", std::process::id()));
+        let project_dir = base.join("original");
+        let output = base.join("output");
+        fs::create_dir_all(project_dir.join("assets")).unwrap();
+        fs::create_dir(&output).unwrap();
+        fs::write(
+            project_dir.join("scene.html"),
+            b"<link rel=stylesheet href=assets/style.css>",
+        )
+        .unwrap();
+        fs::write(project_dir.join("assets/style.css"), b"body { color: red }").unwrap();
+        fs::write(project_dir.join("secret.txt"), b"do not copy").unwrap();
+        let project = project_dir.join("scene.rlwp");
+        fs::write(
+            &project,
+            br#"{"version":1,"title":"Scene","source":"scene.html"}"#,
+        )
+        .unwrap();
+        (base, project, output)
+    }
+
+    #[test]
+    fn exports_only_explicit_files_and_keeps_existing_exports() {
+        let (base, project, output) = fixture();
+        let first = export(
+            &project,
+            "Scene",
+            "scene.html",
+            "assets/style.css\nASSETS\\STYLE.CSS",
+            &output,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(first.join("scene.html")).unwrap(),
+            b"<link rel=stylesheet href=assets/style.css>"
+        );
+        assert_eq!(
+            fs::read(first.join("assets/style.css")).unwrap(),
+            b"body { color: red }"
+        );
+        assert!(!first.join("secret.txt").exists());
+        assert_eq!(
+            project::resolve(&first.join("project.rlwp")).unwrap(),
+            first.join("scene.html")
+        );
+        let second = export(
+            &project,
+            "Other",
+            "scene.html",
+            "",
+            &output,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_ne!(first, second);
+        assert!(first.join("assets/style.css").exists());
+        assert!(!second.join("assets/style.css").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_paths_limits_and_reserved_name_without_creating_output() {
+        let (base, project, output) = fixture();
+        let small = Limits {
+            files: 2,
+            bytes: 10,
+        };
+        for assets in [
+            "../secret.txt",
+            "C:/secret.txt",
+            "project.rlwp",
+            "assets/missing.css",
+        ] {
+            assert!(export(
+                &project,
+                "Scene",
+                "scene.html",
+                assets,
+                &output,
+                &AtomicBool::new(false)
+            )
+            .is_err());
+        }
+        assert!(
+            export_bounded(&project, "Scene", "scene.html", "", &output, small, || {
+                false
+            })
+            .is_err()
+        );
+        assert!(export_bounded(
+            &project,
+            "Scene",
+            "scene.html",
+            "assets/style.css",
+            &output,
+            Limits {
+                files: 1,
+                bytes: 1000
+            },
+            || false
+        )
+        .is_err());
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn cancellation_after_copy_begins_leaves_no_export_or_partial_folder() {
+        let (base, project, output) = fixture();
+        let checks = Cell::new(0);
+        let error = export_bounded(
+            &project,
+            "Scene",
+            "scene.html",
+            "assets/style.css",
+            &output,
+            Limits {
+                files: 10,
+                bytes: 1000,
+            },
+            || {
+                checks.set(checks.get() + 1);
+                checks.get() >= 7
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("canceled"));
+        assert!(checks.get() >= 7);
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn simultaneous_exports_do_not_replace_each_other() {
+        use std::sync::{Arc, Barrier};
+        let (base, project, output) = fixture();
+        let barrier = Arc::new(Barrier::new(3));
+        let workers: Vec<_> = (0..2)
+            .map(|_| {
+                let barrier = Arc::clone(&barrier);
+                let project = project.clone();
+                let output = output.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    export(
+                        &project,
+                        "Scene",
+                        "scene.html",
+                        "",
+                        &output,
+                        &AtomicBool::new(false),
+                    )
+                })
+            })
+            .collect();
+        barrier.wait();
+        let paths: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap().unwrap())
+            .collect();
+        assert_ne!(paths[0], paths[1]);
+        assert!(paths.iter().all(|path| path.join("project.rlwp").is_file()));
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 2);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn streaming_limit_still_applies_if_an_input_grows_after_inspection() {
+        let (base, project, output) = fixture();
+        let source = project.parent().unwrap().join("scene.html");
+        let checks = Cell::new(0);
+        let result = export_bounded(
+            &project,
+            "Scene",
+            "scene.html",
+            "",
+            &output,
+            Limits {
+                files: 10,
+                bytes: 50,
+            },
+            || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 4 {
+                    fs::write(&source, vec![b'x'; 100]).unwrap();
+                }
+                false
+            },
+        );
+        assert!(result.unwrap_err().contains("limit"));
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn rejects_junction_to_file_outside_project() {
+        use std::{os::windows::process::CommandExt, process::Command};
+        let (base, project, output) = fixture();
+        let outside = base.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("private.css"), b"private").unwrap();
+        let link = project.parent().unwrap().join("linked");
+        let status = Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .creation_flags(0x08000000)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(export(
+            &project,
+            "Scene",
+            "scene.html",
+            "linked/private.css",
+            &output,
+            &AtomicBool::new(false)
+        )
+        .is_err());
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        fs::remove_dir(link).unwrap();
+        fs::remove_dir_all(base).unwrap();
+    }
+}

@@ -37,11 +37,17 @@ project to preview, start, save, or restore it. Select a media file and choose
 Create project to create and select a descriptor next to the source without
 overwriting an existing file. An interrupted write or failed cleanup may leave a
 .rlwp-*.tmp file beside the source. HTML still requires trust and WebView2.
-This single-source format has no layer editor or packaging yet. To change a
+This single-source format has no layer editor yet. To change a
 project, choose Load selected project in the editor, edit the title or source,
 and choose Save edited copy. The original remains unchanged. The new numbered
 copy is selected if you have not changed the current selection in the meantime.
 An invalid source can be loaded for repair, but must be valid before saving.
+To export, list additional relative file paths one per line and choose Export
+project, then a destination folder. Only the source and listed files are copied
+into a new numbered folder. The list is not saved. Include every HTML asset
+explicitly; missing or network-only dependencies are not discovered. Export can
+be canceled and is limited to 512 files and 8 GiB of file data. Failed cleanup
+or an abrupt exit may leave a .rlwp-export-*.tmp folder in the destination.
 
 Use Add file to keep the current wallpaper path in the library. Entries show
 the filename followed by its folder. Choose an entry
