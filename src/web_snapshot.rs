@@ -257,4 +257,103 @@ mod tests {
             "Web snapshot dimensions are too large."
         );
     }
+
+    #[test]
+    fn creates_8k_snapshot_bitmap_on_isolated_runner() {
+        if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+            || std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+            || std::env::var("WALLPAPER_CI_SNAPSHOT_TESTS").as_deref() != Ok("1")
+        {
+            eprintln!("Skipping desktop bitmap test outside the isolated CI runner.");
+            return;
+        }
+        use windows_sys::Win32::Graphics::Gdi::{GetObjectW, DIBSECTION};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetParent, WS_OVERLAPPED};
+
+        struct Parent(HWND);
+        impl Drop for Parent {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+        let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                ptr::null(),
+                WS_OVERLAPPED,
+                0,
+                0,
+                320,
+                240,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        };
+        assert!(!parent.is_null(), "Could not create hidden test parent");
+        let parent = Parent(parent);
+        let width = 7680u32;
+        let height = 4320u32;
+        let len = width as usize * height as usize * 4;
+        let markers: [(usize, [u8; 4]); 3] = [
+            (0, [11, 22, 33, 0]),
+            (((1234 * width as usize) + 5678) * 4, [44, 55, 66, 0]),
+            (len - 4, [77, 88, 99, 0]),
+        ];
+        for layered in [false, true] {
+            let mut pixels = vec![0u8; len];
+            for (offset, marker) in markers {
+                pixels[offset..offset + 4].copy_from_slice(&marker);
+            }
+            let snapshot = Snapshot::create(
+                Placement {
+                    parent: parent.0,
+                    insert_after: ptr::null_mut(),
+                    x: 0,
+                    y: 0,
+                    width: 320,
+                    height: 240,
+                    layered,
+                },
+                (width, height, pixels),
+            )
+            .expect("Could not create 8K snapshot bitmap");
+            assert_eq!(unsafe { GetParent(snapshot.window()) }, parent.0);
+            let mut info = DIBSECTION::default();
+            let size = std::mem::size_of::<DIBSECTION>() as i32;
+            let received = unsafe {
+                GetObjectW(
+                    snapshot.bitmap.cast(),
+                    size,
+                    (&mut info as *mut DIBSECTION).cast(),
+                )
+            };
+            assert_eq!(received, size);
+            assert_eq!(
+                (
+                    info.dsBm.bmWidth,
+                    info.dsBm.bmHeight,
+                    info.dsBm.bmWidthBytes,
+                    info.dsBm.bmBitsPixel
+                ),
+                (7680, 4320, 7680 * 4, 32)
+            );
+            assert_eq!(info.dsBmih.biHeight, -4320);
+            assert!(!info.dsBm.bmBits.is_null());
+            let bitmap = unsafe { std::slice::from_raw_parts(info.dsBm.bmBits.cast::<u8>(), len) };
+            for (offset, marker) in markers {
+                assert_eq!(&bitmap[offset..offset + 4], &marker);
+            }
+            let window = snapshot.window();
+            drop(snapshot);
+            assert_eq!(
+                unsafe { IsWindow(window) },
+                0,
+                "Snapshot window was not destroyed"
+            );
+        }
+    }
 }

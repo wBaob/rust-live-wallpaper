@@ -26,8 +26,11 @@ if ($env:WALLPAPER_PACKAGE_DIR) {
     } finally { $archive.Dispose() }
 }
 $env:PATH = (Split-Path $exe) + [IO.Path]::PathSeparator + $env:PATH
-& cargo test --locked --features web-experiment --bin web-experiment
-if ($LASTEXITCODE -ne 0) { throw 'Web preview unit tests failed.' }
+$env:WALLPAPER_CI_SNAPSHOT_TESTS = '1'
+try {
+    & cargo test --locked --features web-experiment --bin web-experiment
+    if ($LASTEXITCODE -ne 0) { throw 'Web preview unit tests failed.' }
+} finally { Remove-Item Env:WALLPAPER_CI_SNAPSHOT_TESTS -ErrorAction SilentlyContinue }
 $page = Join-Path $work 'scene #1.html'
 $secondPage = Join-Path $work 'scene #2.html'
 $slowPage = Join-Path $work 'slow-start.html'
