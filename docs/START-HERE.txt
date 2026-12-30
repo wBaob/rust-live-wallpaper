@@ -54,6 +54,9 @@ be canceled and is limited to 512 files and 8 GiB of file data. Detected changes
 to an input file stop publication; this check cannot detect every possible
 concurrent change. Failed cleanup or an abrupt exit may leave a
 .rlwp-export-*.tmp folder in the destination.
+To add an exported folder to the library, choose Import project folder and
+select its folder containing project.rlwp. Files remain in place and playback
+does not start. A missing source prevents import; missing extras are reported.
 
 Use Add file to keep the current wallpaper path in the library. Entries show
 the filename followed by its folder. Choose an entry

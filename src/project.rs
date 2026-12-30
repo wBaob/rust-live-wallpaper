@@ -397,6 +397,9 @@ pub struct FileInspection {
     problems: Vec<(PathBuf, &'static str)>,
 }
 impl FileInspection {
+    pub fn has_problems(&self) -> bool {
+        !self.problems.is_empty()
+    }
     pub fn summary(&self) -> String {
         if self.problems.is_empty() {
             return format!(
@@ -489,6 +492,59 @@ fn inspect_files_with(
     Ok(FileInspection {
         total: paths.len(),
         problems,
+    })
+}
+
+pub struct ImportCandidate {
+    pub project: PathBuf,
+    pub inspection: FileInspection,
+    pub html: bool,
+}
+
+/// Inspect an exported folder without changing it or the library.
+pub fn prepare_import(
+    folder: &Path,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<ImportCandidate, String> {
+    if !folder.is_absolute() {
+        return Err("Choose an absolute project folder.".into());
+    }
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("Project import canceled.".into());
+    }
+    let project = folder.join("project.rlwp");
+    let descriptor = read_descriptor(&project)?;
+    validate_descriptor(&descriptor)?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("Project import canceled.".into());
+    }
+    let media = resolve_source(&project, &descriptor)?;
+    let assets = descriptor
+        .assets
+        .as_deref()
+        .unwrap_or_default()
+        .join("\r\n");
+    let inspection = inspect_files(
+        &project,
+        &descriptor.title,
+        &descriptor.source,
+        &assets,
+        cancelled,
+    )
+    .map_err(|error| {
+        if cancelled.load(Ordering::Relaxed) {
+            "Project import canceled.".to_string()
+        } else {
+            error
+        }
+    })?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("Project import canceled.".into());
+    }
+    Ok(ImportCandidate {
+        project,
+        inspection,
+        html: library_import::is_html(&media),
     })
 }
 
@@ -734,6 +790,34 @@ mod tests {
         assert!(matches!(result, Err(ref error) if error == "File check canceled."));
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
         assert_eq!(fs::read(&manifest).unwrap(), b"not read by this check");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn prepares_import_and_reports_missing_assets_without_modifying_files() {
+        let folder = std::env::temp_dir().join(format!(
+            "wallpaper-import-project-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&folder).unwrap();
+        let source = folder.join("scene.html");
+        let manifest = folder.join("project.rlwp");
+        fs::write(&source, b"source").unwrap();
+        let data =
+            br#"{"version":2,"title":"Scene","source":"scene.html","assets":["missing.css"]}"#;
+        fs::write(&manifest, data).unwrap();
+        let prepared = prepare_import(&folder, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        assert_eq!(prepared.project, manifest);
+        assert!(prepared.html);
+        assert!(prepared.inspection.has_problems());
+        assert!(prepared.inspection.summary().contains("missing.css"));
+        assert_eq!(fs::read(&manifest).unwrap(), data);
+        assert_eq!(fs::read(&source).unwrap(), b"source");
+        assert!(prepare_import(&folder, &std::sync::atomic::AtomicBool::new(true)).is_err());
+        fs::remove_file(&source).unwrap();
+        assert!(prepare_import(&folder, &std::sync::atomic::AtomicBool::new(false)).is_err());
+        assert_eq!(fs::read(&manifest).unwrap(), data);
         fs::remove_dir_all(folder).unwrap();
     }
 

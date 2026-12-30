@@ -71,6 +71,13 @@ size and last-write time afterward; detected changes stop publication. This is
 a best-effort check, not a guarantee that content remained unchanged. Other
 programs can still change file contents or the destination while it runs.
 
+To add an exported folder to the library, choose **Import project folder...**
+and select the folder containing `project.rlwp`. The files remain in place and
+only the project path is added; playback does not start. A missing source
+prevents import, while missing additional files are reported as a warning.
+The check runs in the background and can be canceled, although it must wait for
+any current filesystem operation. Trust HTML projects before playing them.
+
 ## Temporary desktop experiment
 
 `cargo run --release --bin desktop-experiment` creates a disabled 400 × 250 black test window beneath the desktop icon view for five seconds, then destroys it. It does not alter the saved wallpaper. This experimental command supports only the layout where the icon view is a direct child of Progman and reports an error on other layouts. It checks window ordering through Win32; visual appearance, icon input, Explorer recovery, DPI and multi-monitor behavior are not established by that check.

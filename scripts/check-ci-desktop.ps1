@@ -18,6 +18,14 @@ $badProject = Join-Path $work 'bad-project.rlwp'
 $exportParent = Join-Path $work 'project-exports'
 $exportExtra = Join-Path $work 'export-extra.txt'
 $exportSecret = Join-Path $work 'export-secret.txt'
+$warningProjectFolder = Join-Path $work 'warning-project'
+$warningProject = Join-Path $warningProjectFolder 'project.rlwp'
+$cancelProjectFolder = Join-Path $work 'cancel-project'
+$cancelProject = Join-Path $cancelProjectFolder 'project.rlwp'
+[IO.Directory]::CreateDirectory($cancelProjectFolder) | Out-Null
+[IO.File]::WriteAllText($cancelProject, '{"version":1,"title":"Cancel","source":"scene.gif"}')
+[IO.Directory]::CreateDirectory($warningProjectFolder) | Out-Null
+[IO.File]::WriteAllText($warningProject, '{"version":2,"title":"Warning","source":"scene.gif","assets":["missing.css"]}')
 [IO.Directory]::CreateDirectory($exportParent) | Out-Null
 [IO.File]::WriteAllText($exportExtra, 'explicit extra')
 [IO.File]::WriteAllText($exportSecret, 'unselected private fixture')
@@ -61,6 +69,8 @@ $mpv = $players[0].FullName
 # Two solid synthetic frames, 500 ms each; there is no audio.
 $gif = 'R0lGODlhQABAAIEAAPAQwAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwAAAAAQABAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAAh+QQBMgABACwAAAAAQABAAIEQ4FAAAAAAAAAAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAA7'
 [System.IO.File]::WriteAllBytes($fixture, [Convert]::FromBase64String($gif))
+[System.IO.File]::Copy($fixture, (Join-Path $warningProjectFolder 'scene.gif'))
+[System.IO.File]::Copy($fixture, (Join-Path $cancelProjectFolder 'scene.gif'))
 [System.IO.File]::Copy($fixture, $secondFixture)
 [System.IO.File]::Copy($fixture, $unicodeFixture)
 [System.IO.File]::Copy($fixture, $missingFixture)
@@ -2022,6 +2032,118 @@ try {
         if ([WallpaperWindowProbe]::WindowExists($exportDialog)) { [void][WallpaperWindowProbe]::CloseDialog($exportDialog) }
     }
     Write-Output 'Project export check: sourceAndListedAsset=True; unrelatedFileExcluded=True; originalKept=True'
+    $libraryBeforeProjectImport = @((Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).library | ForEach-Object { [string]::new([char[]]$_) })
+    $projectBeforeImportHash = (Get-FileHash -LiteralPath $exportedProject -Algorithm SHA256).Hash
+    $hostsBeforeImport = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 144)) { throw 'Could not open project import.' }
+    $projectDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $projectDialog -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $projectDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow)
+    }
+    try {
+        if ($projectDialog -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::ChoosePickerPath($projectDialog, $exportedFolder)) { throw 'Could not select project import folder.' }
+        $projectImported = $false
+        for ($i = 0; $i -lt 80 -and -not $projectImported; $i++) {
+            Start-Sleep -Milliseconds 250
+            $savedImport = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+            $importLibrary = @($savedImport.library | ForEach-Object { [string]::new([char[]]$_) })
+            $projectImported = [WallpaperWindowProbe]::ControlEnabled($appWindow, 144) -and $importLibrary -contains $exportedProject
+        }
+        $hostsAfterImport = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+        $priorEntriesKept = @($libraryBeforeProjectImport | Where-Object { $_ -notin $importLibrary }).Count -eq 0
+        if (-not $projectImported -or -not $priorEntriesKept -or $importLibrary.Count -ne ($libraryBeforeProjectImport.Count + 1) -or
+            $importLibrary -contains $exportedMedia -or $hostsBeforeImport.Count -ne 1 -or $hostsAfterImport.Count -ne 1 -or
+            $hostsBeforeImport[0].ProcessId -ne $hostsAfterImport[0].ProcessId -or
+            (Get-FileHash -LiteralPath $exportedProject -Algorithm SHA256).Hash -ne $projectBeforeImportHash) { throw 'Project import changed files, playback, or unrelated library entries.' }
+    } finally {
+        if ([WallpaperWindowProbe]::WindowExists($projectDialog)) { [void][WallpaperWindowProbe]::CloseDialog($projectDialog) }
+    }
+    $afterFirstProjectHash = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 144)) { throw 'Could not reopen the same project folder.' }
+    $duplicateProjectDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $duplicateProjectDialog -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $duplicateProjectDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow)
+    }
+    try {
+        if ($duplicateProjectDialog -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::ChoosePickerPath($duplicateProjectDialog, $exportedFolder)) { throw 'Could not select the same project folder.' }
+        $duplicateProjectReported = $false
+        for ($i = 0; $i -lt 80 -and -not $duplicateProjectReported; $i++) {
+            Start-Sleep -Milliseconds 250
+            $duplicateProjectReported = [WallpaperWindowProbe]::ControlEnabled($appWindow, 144) -and
+                [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Project already in library'
+        }
+        if (-not $duplicateProjectReported -or (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -ne $afterFirstProjectHash) { throw 'Repeated project import changed saved settings.' }
+    } finally {
+        if ([WallpaperWindowProbe]::WindowExists($duplicateProjectDialog)) { [void][WallpaperWindowProbe]::CloseDialog($duplicateProjectDialog) }
+    }
+    if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 144)) { throw 'Could not reopen project import.' }
+    $warningDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $warningDialog -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $warningDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow)
+    }
+    try {
+        if ($warningDialog -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::ChoosePickerPath($warningDialog, $warningProjectFolder)) { throw 'Could not select project with missing asset.' }
+        $warningImported = $false
+        for ($i = 0; $i -lt 80 -and -not $warningImported; $i++) {
+            Start-Sleep -Milliseconds 250
+            $warningSaved = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+            $warningLibrary = @($warningSaved.library | ForEach-Object { [string]::new([char[]]$_) })
+            $warningImported = [WallpaperWindowProbe]::ControlEnabled($appWindow, 144) -and $warningLibrary -contains $warningProject -and
+                [WallpaperWindowProbe]::ControlStatus($appWindow) -match 'missing\.css'
+        }
+        if (-not $warningImported) { throw 'Import did not retain project with a missing-asset warning.' }
+    } finally {
+        if ([WallpaperWindowProbe]::WindowExists($warningDialog)) { [void][WallpaperWindowProbe]::CloseDialog($warningDialog) }
+    }
+    Write-Output 'Project import check: descriptorOnly=True; priorEntriesAndPlaybackKept=True; duplicateKept=True; missingAssetWarned=True'
+    $beforeCancelProjectHash = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 144)) { throw 'Could not open cancelable project import.' }
+    $cancelProjectDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $cancelProjectDialog -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $cancelProjectDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow)
+    }
+    try {
+        if ($cancelProjectDialog -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::ChoosePickerPath($cancelProjectDialog, $cancelProjectFolder)) { throw 'Could not select cancelable project folder.' }
+        for ($i = 0; $i -lt 40 -and [WallpaperWindowProbe]::WindowExists($cancelProjectDialog); $i++) { Start-Sleep -Milliseconds 25 }
+        $cancelButtonSeen = $false
+        for ($i = 0; $i -lt 40 -and -not $cancelButtonSeen; $i++) {
+            Start-Sleep -Milliseconds 25
+            $cancelButtonSeen = [WallpaperWindowProbe]::ControlText($appWindow, 144) -eq 'Cancel project import'
+        }
+        if ($cancelButtonSeen) {
+            if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 144)) { throw 'Could not request project import cancellation.' }
+            $projectCancelDone = $false
+            $cancelTooLate = $false
+            for ($i = 0; $i -lt 40 -and -not $projectCancelDone -and -not $cancelTooLate; $i++) {
+                Start-Sleep -Milliseconds 250
+                $projectCancelDone = [WallpaperWindowProbe]::ControlEnabled($appWindow, 144) -and
+                    [WallpaperWindowProbe]::ControlStatus($appWindow) -eq 'Project import canceled; library was not changed.'
+                $afterCancelLibrary = @((Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).library | ForEach-Object { [string]::new([char[]]$_) })
+                $unexpectedDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow)
+                if ($unexpectedDialog -ne [IntPtr]::Zero) {
+                    [void][WallpaperWindowProbe]::CloseDialog($unexpectedDialog)
+                    for ($j = 0; $j -lt 40 -and [WallpaperWindowProbe]::WindowExists($unexpectedDialog); $j++) { Start-Sleep -Milliseconds 25 }
+                    $cancelTooLate = $true
+                }
+                $cancelTooLate = $cancelTooLate -or $afterCancelLibrary -contains $cancelProject
+            }
+            if ($projectCancelDone) {
+                if ($afterCancelLibrary -contains $cancelProject -or
+                    (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -ne $beforeCancelProjectHash) { throw 'Canceled project import changed the library.' }
+                Write-Output 'Project import cancellation: canceled=True; libraryUnchanged=True'
+            } elseif ($cancelTooLate) {
+                Write-Output 'INCONCLUSIVE: project import completed before cancellation was processed.'
+            } else { throw 'Project import did not finish after cancellation.' }
+        } else {
+            Write-Output 'INCONCLUSIVE: project import completed before cancellation could be requested.'
+        }
+    } finally {
+        if ([WallpaperWindowProbe]::WindowExists($cancelProjectDialog)) { [void][WallpaperWindowProbe]::CloseDialog($cancelProjectDialog) }
+    }
     $videoProject = $exportedProject
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoProject) -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not preview video project.' }

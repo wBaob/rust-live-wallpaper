@@ -358,6 +358,10 @@ mod tests {
             project::resolve(&first.join("project.rlwp")).unwrap(),
             first.join("scene.html")
         );
+        let imported = project::prepare_import(&first, &AtomicBool::new(false)).unwrap();
+        assert_eq!(imported.project, first.join("project.rlwp"));
+        assert!(imported.html);
+        assert!(!imported.inspection.has_problems());
         let second = export(
             &project,
             "Other",

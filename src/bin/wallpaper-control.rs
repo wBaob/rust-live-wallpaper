@@ -186,6 +186,7 @@ mod ui {
     const EDITOR_EXPORT: usize = 141;
     const EDITOR_ASSETS: usize = 142;
     const EDITOR_CHECK: usize = 143;
+    const EDITOR_IMPORT: usize = 144;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -196,6 +197,11 @@ mod ui {
     const TRAY_EXIT: u32 = 203;
     const TRAY_PAUSE: u32 = 204;
     enum EditorOutcome {
+        Imported {
+            field_snapshot: OsString,
+            cancelled: Arc<AtomicBool>,
+            result: Result<project::ImportCandidate, String>,
+        },
         Checked {
             result: Result<project::FileInspection, String>,
         },
@@ -219,6 +225,7 @@ mod ui {
         receiver: Receiver<EditorOutcome>,
         cancel_export: Option<Arc<AtomicBool>>,
         cancel_check: Option<Arc<AtomicBool>>,
+        cancel_import: Option<Arc<AtomicBool>>,
     }
     struct FolderScan {
         receiver: Receiver<Result<Vec<PathBuf>, String>>,
@@ -363,6 +370,7 @@ mod ui {
         editor_export: HWND,
         editor_assets: HWND,
         editor_check: HWND,
+        editor_import: HWND,
         editor_base: Option<PathBuf>,
         editor_task: Option<EditorTask>,
         players: Sessions<Player>,
@@ -1914,6 +1922,7 @@ mod ui {
                 state.editor_export,
                 state.editor_assets,
                 state.editor_check,
+                state.editor_import,
             ] {
                 EnableWindow(control, if busy { 0 } else { 1 });
             }
@@ -1943,6 +1952,7 @@ mod ui {
                     receiver,
                     cancel_export: None,
                     cancel_check: None,
+                    cancel_import: None,
                 });
                 set_editor_busy(state, true);
                 "Creating project...".into()
@@ -1970,6 +1980,7 @@ mod ui {
                     receiver,
                     cancel_export: None,
                     cancel_check: None,
+                    cancel_import: None,
                 });
                 set_editor_busy(state, true);
                 "Loading project...".into()
@@ -2009,6 +2020,7 @@ mod ui {
                     receiver,
                     cancel_export: None,
                     cancel_check: None,
+                    cancel_import: None,
                 });
                 set_editor_busy(state, true);
                 "Saving project copy...".into()
@@ -2053,6 +2065,7 @@ mod ui {
                     receiver,
                     cancel_export: Some(cancelled),
                     cancel_check: None,
+                    cancel_import: None,
                 });
                 set_editor_busy(state, true);
                 unsafe {
@@ -2095,6 +2108,7 @@ mod ui {
                     receiver,
                     cancel_export: None,
                     cancel_check: Some(cancelled),
+                    cancel_import: None,
                 });
                 set_editor_busy(state, true);
                 unsafe {
@@ -2106,6 +2120,91 @@ mod ui {
             Err(error) => format!("Could not start file check: {error}"),
         }
     }
+    fn start_editor_import(state: &mut State, folder: PathBuf) -> String {
+        if state.editor_task.is_some() {
+            return "A project operation is already running.".into();
+        }
+        if !state.settings_readable {
+            return "Settings are unavailable; library was not changed.".into();
+        }
+        let field_snapshot = unsafe { text(state.video) };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        let result_cancelled = Arc::clone(&cancelled);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("wallpaper-project-import".into())
+            .spawn(move || {
+                let result = project::prepare_import(&folder, &worker_cancelled);
+                let _ = sender.send(EditorOutcome::Imported {
+                    field_snapshot,
+                    cancelled: result_cancelled,
+                    result,
+                });
+            }) {
+            Ok(_) => {
+                state.editor_task = Some(EditorTask {
+                    receiver,
+                    cancel_export: None,
+                    cancel_check: None,
+                    cancel_import: Some(cancelled),
+                });
+                set_editor_busy(state, true);
+                unsafe {
+                    set_text(state.editor_import, "Cancel project import");
+                    EnableWindow(state.editor_import, 1);
+                }
+                "Checking project folder before adding it to the library...".into()
+            }
+            Err(error) => format!("Could not start project import: {error}"),
+        }
+    }
+    fn finish_project_import(
+        state: &mut State,
+        candidate: project::ImportCandidate,
+        field_snapshot: OsString,
+    ) -> String {
+        if !state.settings_readable {
+            return "Settings are unavailable; library was not changed.".into();
+        }
+        let mut next = state.library.clone();
+        let added = match settings::add_to_library(&mut next, candidate.project.clone()) {
+            Ok(added) => added,
+            Err(error) => return format!("Could not add project to the library: {error}"),
+        };
+        if added {
+            let result = settings::location()
+                .map_err(settings::PreferenceError::Read)
+                .and_then(|path| settings::set_library(&path, next.clone()));
+            if let Err(error) = result {
+                if matches!(error, settings::PreferenceError::Read(_)) {
+                    state.settings_readable = false;
+                }
+                return format!("Could not save library: {error}");
+            }
+            state.library = next;
+            if let Err(error) = unsafe { refresh_library(state, None) } {
+                return error;
+            }
+        }
+        let action = if added {
+            "Added project to library"
+        } else {
+            "Project already in library"
+        };
+        let selected = select_project_result(state, field_snapshot, &candidate.project, action);
+        let details = if candidate.inspection.has_problems() {
+            candidate.inspection.summary()
+        } else {
+            "Project files opened; contents and playback were not checked.".into()
+        };
+        let trust = if candidate.html {
+            " Use only trusted HTML."
+        } else {
+            ""
+        };
+        format!("{selected} {details}{trust}")
+    }
     fn finish_editor_task(
         state: &mut State,
         result: Result<EditorOutcome, TryRecvError>,
@@ -2114,6 +2213,7 @@ mod ui {
         unsafe {
             set_text(state.editor_export, "Export project...");
             set_text(state.editor_check, "Check files");
+            set_text(state.editor_import, "Import project folder...");
         }
         set_editor_busy(state, false);
         match result {
@@ -2146,6 +2246,17 @@ mod ui {
                 result: Err(error), ..
             })
             | Ok(EditorOutcome::Created {
+                result: Err(error), ..
+            }) => error,
+            Ok(EditorOutcome::Imported { cancelled, .. }) if cancelled.load(Ordering::Relaxed) => {
+                "Project import canceled; library was not changed.".into()
+            }
+            Ok(EditorOutcome::Imported {
+                field_snapshot,
+                result: Ok(candidate),
+                ..
+            }) => finish_project_import(state, candidate, field_snapshot),
+            Ok(EditorOutcome::Imported {
                 result: Err(error), ..
             }) => error,
             Ok(EditorOutcome::Checked { result: Ok(report) }) => report.summary(),
@@ -3058,6 +3169,17 @@ mod ui {
                     30,
                     EDITOR_CHECK,
                 );
+                let editor_import = control(
+                    hwnd,
+                    "BUTTON",
+                    "Import project folder...",
+                    WS_TABSTOP,
+                    18,
+                    1095,
+                    220,
+                    30,
+                    EDITOR_IMPORT,
+                );
                 if monitor.is_null()
                     || battery.is_null()
                     || maximized.is_null()
@@ -3092,6 +3214,7 @@ mod ui {
                     || editor_export.is_null()
                     || editor_assets.is_null()
                     || editor_check.is_null()
+                    || editor_import.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -3327,6 +3450,7 @@ mod ui {
                         editor_export,
                         editor_assets,
                         editor_check,
+                        editor_import,
                         editor_base: None,
                         editor_task: None,
                         players: Sessions::default(),
@@ -3432,6 +3556,54 @@ mod ui {
                                 set_text(state.status, &message);
                             }
                         });
+                    }
+                    EDITOR_IMPORT if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        let (cancelled, busy, readable) = STATE.with(|slot| {
+                            let state = slot.borrow();
+                            let Some(state) = state.as_ref() else { return (false, false, false); };
+                            if let Some(task) = state.editor_task.as_ref() {
+                                if let Some(cancel) = task.cancel_import.as_ref() {
+                                    cancel.store(true, Ordering::Relaxed);
+                                    EnableWindow(state.editor_import, 0);
+                                    set_text(state.status, "Canceling project import; waiting for filesystem access to finish.");
+                                    return (true, true, state.settings_readable);
+                                }
+                                return (false, true, state.settings_readable);
+                            }
+                            (false, false, state.settings_readable)
+                        });
+                        if cancelled {
+                            return 0;
+                        }
+                        if busy || !readable {
+                            STATE.with(|slot| {
+                                if let Some(state) = slot.borrow().as_ref() {
+                                    set_text(
+                                        state.status,
+                                        if busy {
+                                            "A project operation is already running."
+                                        } else {
+                                            "Settings are unavailable; library was not changed."
+                                        },
+                                    );
+                                }
+                            });
+                            return 0;
+                        }
+                        match choose_folder(hwnd) {
+                            Ok(Some(folder)) => STATE.with(|slot| {
+                                if let Some(state) = slot.borrow_mut().as_mut() {
+                                    let message = start_editor_import(state, folder);
+                                    set_text(state.status, &message);
+                                }
+                            }),
+                            Ok(None) => {}
+                            Err(error) => STATE.with(|slot| {
+                                if let Some(state) = slot.borrow().as_ref() {
+                                    set_text(state.status, &error);
+                                }
+                            }),
+                        }
                     }
                     EDITOR_CHECK if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
                         STATE.with(|slot| {
