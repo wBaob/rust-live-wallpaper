@@ -38,8 +38,10 @@ repaired; the source must be valid when saving the copy. Loading and saving run
 in the background; the editor remains unavailable until the operation finishes.
 **Preview edits** checks the unsaved source in the background and opens a muted
 preview without saving the project or replacing the running wallpaper. Close an
-existing preview first. Stop all cancels a pending preview request, although the
-editor waits for the current filesystem check to return. The preview uses the
+existing preview first. While the source is being checked, **Cancel preview**
+discards that request without stopping the wallpaper. The editor waits for the
+current filesystem operation to return. Stop all also cancels a pending request.
+The preview uses the
 current display and scaling controls; HTML must be trusted and uses separate
 preview browser data. The asset list controls export and is not used to discover
 or validate resources during preview.

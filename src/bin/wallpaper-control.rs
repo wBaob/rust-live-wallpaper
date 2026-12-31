@@ -389,6 +389,7 @@ mod ui {
         editor_preview: HWND,
         editor_base: Option<PathBuf>,
         editor_task: Option<EditorTask>,
+        editor_preview_pending: bool,
         players: Sessions<Player>,
         web_jobs: WebJobs,
         pending: Sessions<Pending>,
@@ -2216,7 +2217,12 @@ mod ui {
                     cancel_check: None,
                     cancel_import: None,
                 });
+                state.editor_preview_pending = true;
                 set_editor_busy(state, true);
+                unsafe {
+                    set_text(state.editor_preview, "Cancel preview");
+                    EnableWindow(state.editor_preview, 1);
+                }
                 "Checking unsaved project source...".into()
             }
             Err(error) => format!("Could not check project source: {error}"),
@@ -2352,10 +2358,12 @@ mod ui {
         result: Result<EditorOutcome, TryRecvError>,
     ) -> String {
         state.editor_task = None;
+        state.editor_preview_pending = false;
         unsafe {
             set_text(state.editor_export, "Export project...");
             set_text(state.editor_check, "Check files");
             set_text(state.editor_import, "Import project folder...");
+            set_text(state.editor_preview, "Preview edits");
         }
         set_editor_busy(state, false);
         match result {
@@ -3671,6 +3679,7 @@ mod ui {
                         editor_preview,
                         editor_base: None,
                         editor_task: None,
+                        editor_preview_pending: false,
                         players: Sessions::default(),
                         web_jobs: WebJobs::default(),
                         pending: Sessions::default(),
@@ -3779,7 +3788,15 @@ mod ui {
                     EDITOR_PREVIEW if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
                         STATE.with(|slot| {
                             if let Some(state) = slot.borrow_mut().as_mut() {
-                                let message = start_editor_preview(state);
+                                let message = if state.editor_preview_pending {
+                                    state.preview_generation =
+                                        state.preview_generation.wrapping_add(1);
+                                    EnableWindow(state.editor_preview, 0);
+                                    "Canceling preview; waiting for filesystem access to finish."
+                                        .into()
+                                } else {
+                                    start_editor_preview(state)
+                                };
                                 set_text(state.status, &message);
                             }
                         });

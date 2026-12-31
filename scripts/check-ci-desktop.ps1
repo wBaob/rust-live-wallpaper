@@ -292,6 +292,15 @@ public static class WallpaperWindowProbe {
         SendMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero);
         return true;
     }
+    public static bool StartAndCancelProjectPreview(IntPtr hwnd) {
+        IntPtr item = GetDlgItem(hwnd, 146); if (item == IntPtr.Zero) return false;
+        SendMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero);
+        var text = new StringBuilder(128);
+        ReadText(item, 0x000d, new UIntPtr((uint)text.Capacity), text);
+        if (text.ToString() != "Cancel preview") return false;
+        SendMessageW(item, 0x00f5, UIntPtr.Zero, IntPtr.Zero);
+        return true;
+    }
     public static bool ControlEnabled(IntPtr hwnd, int id) {
         IntPtr item = GetDlgItem(hwnd, id); return item != IntPtr.Zero && IsWindowEnabled(item);
     }
@@ -2009,8 +2018,35 @@ try {
     Write-Output 'Project asset picker: added=True; duplicateSkipped=True; outsideRejected=True; canceled=True; listAndSettingsKept=True'
     $beforeEditPreviewSettings = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
     $beforeEditPreviewHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
-    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 139, 'animation-second.gif') -or
-        -not [WallpaperWindowProbe]::ClickControl($appWindow, 146)) { throw 'Could not request preview of unsaved project edits.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 139, 'animation-second.gif')) { throw 'Could not set an unsaved preview source.' }
+    $cancelPreviewRequested = [WallpaperWindowProbe]::StartAndCancelProjectPreview($appWindow)
+    $previewCanceled = $false
+    $previewTooFast = $false
+    for ($i = 0; $i -lt 80 -and -not $previewCanceled -and -not $previewTooFast; $i++) {
+        Start-Sleep -Milliseconds 250
+        $previewCanceled = [WallpaperWindowProbe]::ControlEnabled($appWindow, 146) -and
+            [WallpaperWindowProbe]::ControlStatus($appWindow) -eq 'Preview request canceled.'
+        $previewTooFast = [WallpaperWindowProbe]::ControlText($appWindow, 128) -eq 'Close preview'
+    }
+    if ($previewCanceled -and $cancelPreviewRequested) {
+        if (@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'").Count -ne 0) { throw 'Canceled project preview started a player.' }
+        Write-Output 'Project edit preview cancellation: canceled=True; noPreview=True'
+    } elseif ($previewTooFast) {
+        if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not close the completed preview.' }
+        for ($i = 0; $i -lt 80 -and @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'").Count -ne 0; $i++) { Start-Sleep -Milliseconds 250 }
+        if (@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'").Count -ne 0) { throw 'Completed project preview did not close.' }
+        Write-Output 'INCONCLUSIVE: project preview completed before cancellation was processed.'
+    } else {
+        throw ('Project preview cancellation did not finish; status=' + [WallpaperWindowProbe]::ControlStatus($appWindow))
+    }
+    $afterCancelPreviewHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    if ($beforeEditPreviewHosts.Count -ne 1 -or $afterCancelPreviewHosts.Count -ne 1 -or
+        $beforeEditPreviewHosts[0].ProcessId -ne $afterCancelPreviewHosts[0].ProcessId -or
+        (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -ne $beforeEditPreviewSettings -or
+        (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash -ne $createdHash) {
+        throw 'Project preview cancellation changed the wallpaper, settings, or project.'
+    }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 146)) { throw 'Could not request preview of unsaved project edits.' }
     $editPreviewStarted = $false
     for ($i = 0; $i -lt 80 -and -not $editPreviewStarted; $i++) {
         Start-Sleep -Milliseconds 250
