@@ -1269,10 +1269,35 @@ mod preview {
         #[test]
         fn executable_declares_compatibility_for_layered_children() {
             use windows_sys::Win32::System::LibraryLoader::{
-                FindResourceW, LoadResource, LockResource, SizeofResource,
+                EnumResourceNamesW, FindResourceW, LoadResource, LockResource, SizeofResource,
             };
+            unsafe extern "system" fn count_manifest(
+                _: windows_sys::Win32::Foundation::HMODULE,
+                _: *const u16,
+                name: *const u16,
+                parameter: isize,
+            ) -> i32 {
+                if name as usize == 1 {
+                    *(parameter as *mut usize) += 1;
+                }
+                1
+            }
             let module = unsafe { GetModuleHandleW(ptr::null()) };
             assert!(!module.is_null());
+            let mut count = 0usize;
+            assert_ne!(
+                unsafe {
+                    EnumResourceNamesW(
+                        module,
+                        ptr::with_exposed_provenance(24),
+                        Some(count_manifest),
+                        (&mut count as *mut usize) as isize,
+                    )
+                },
+                0,
+                "could not enumerate manifest resources"
+            );
+            assert_eq!(count, 1, "expected exactly one application manifest");
             let resource = unsafe {
                 FindResourceW(
                     module,
@@ -1301,6 +1326,8 @@ mod preview {
             assert!(text
                 .to_ascii_lowercase()
                 .contains("4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38"));
+            assert!(text.contains("longPathAware"));
+            assert!(text.contains("asInvoker"));
         }
         #[test]
         fn page_name_is_encoded_as_one_url_segment() {
