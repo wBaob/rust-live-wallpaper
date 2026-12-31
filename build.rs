@@ -1,3 +1,6 @@
+#[path = "build_support/gnu_specs.rs"]
+mod gnu_specs;
+
 fn main() {
     println!("cargo:rerun-if-changed=web-experiment.manifest");
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some()
@@ -42,20 +45,11 @@ fn configure_gnu_manifest() -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
     let specs = String::from_utf8(output.stdout)?;
-    let endfile = specs
-        .lines()
-        .skip_while(|line| line.trim() != "*endfile:")
-        .nth(1)
-        .ok_or_else(|| io::Error::other("GCC endfile spec is unavailable"))?;
-    let rule = "%{!shared:%:if-exists(default-manifest.o%s)}";
-    if endfile.contains(rule) {
-        let modified = endfile.replace(rule, "");
+    if let Some(modified) = gnu_specs::without_default_manifest(&specs)? {
         let path = PathBuf::from(env::var_os("OUT_DIR").ok_or("OUT_DIR is missing")?)
             .join("no-default-manifest.specs");
-        fs::write(&path, format!("*endfile:\n{modified}\n"))?;
+        fs::write(&path, modified)?;
         println!("cargo:rustc-link-arg-bins=-specs={}", path.display());
-    } else if endfile.contains("default-manifest.o") {
-        return Err(io::Error::other("unrecognized GCC default-manifest rule").into());
     }
     Ok(())
 }
