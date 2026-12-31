@@ -53,8 +53,37 @@ version 2, which older experimental builds may not understand. The source must e
 extension, and resolve inside the project folder. Paths are checked when the
 project is opened, but this is not a sandbox against concurrent filesystem
 changes. HTML projects can run scripts and access the network; use trusted
-content only. Projects currently contain one source; a layer-based scene editor
+content only. Projects currently contain one source; a graphical layer-based scene editor
 is not implemented. This format is experimental and may change.
+
+### Two-image layered scenes
+
+The experimental `layered-scene.exe` command creates a project with a base
+image and an overlay. In PowerShell, run it from the extracted application
+folder, replacing the example paths:
+
+```powershell
+.\layered-scene.exe "C:\Wallpapers\My scene" "C:\Pictures\base.jpg" "C:\Pictures\overlay.png" 50
+```
+
+The first argument names a **new** folder; its parent must already exist. The
+last argument sets overlay opacity from 0 to 100. The command copies both
+images into that folder and creates `project.rlwp` and `scene.html`. Select the
+project in the control window to preview or start it, or import the folder into
+the library. The source images are not changed. Both layers fill the display
+with `cover` scaling, which can crop their edges. Supported filename extensions
+are PNG, JPEG, GIF, WebP and BMP, with a 256 MiB limit per image. The command
+does not verify that the image contents decode correctly. Animated images can
+animate if supported by WebView2; no other animation controls are provided.
+
+The resulting project uses the existing version 2 format and lists both images
+for export. It requires WebView2, like other HTML projects. Its generated HTML
+contains no scripts or external resources, but treat later changes to that HTML
+as trusted content. The overlay opacity is fixed in the generated HTML; there
+is no graphical layer editor yet. Files are prepared in a temporary sibling
+folder and published without replacing an existing destination. A failed
+cleanup or interruption can leave a `.rlwp-scene-*.tmp` folder. Source-change
+detection is best effort and cannot detect every concurrent modification.
 
 To export a project, load it in the editor and list any additional files as
 relative paths, one per line. **Add file...** selects one existing file inside

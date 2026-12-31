@@ -358,6 +358,58 @@ try {
     $process.Dispose()
 }
 
+# Build and render a real two-layer project on this disposable runner.
+$sceneBuilder = Join-Path $binaryDirectory 'layered-scene.exe'
+if (-not [IO.File]::Exists($sceneBuilder)) { throw 'Layered scene builder is missing from the build.' }
+$baseImage = Join-Path $work 'layer-base.png'
+$overlayImage = Join-Path $work 'layer-overlay.png'
+foreach ($spec in @(@($baseImage, [Drawing.Color]::Red), @($overlayImage, [Drawing.Color]::Blue))) {
+    $image = [Drawing.Bitmap]::new(4, 4)
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    try { $graphics.Clear($spec[1]); $image.Save($spec[0], [Drawing.Imaging.ImageFormat]::Png) }
+    finally { $graphics.Dispose(); $image.Dispose() }
+}
+$layerFolder = Join-Path $work 'layered project'
+& $sceneBuilder $layerFolder $baseImage $overlayImage 50
+if ($LASTEXITCODE -ne 0) { throw 'Could not create layered scene fixture.' }
+$layerDescriptor = Get-Content -Raw -LiteralPath (Join-Path $layerFolder 'project.rlwp') | ConvertFrom-Json
+if ($layerDescriptor.version -ne 2 -or $layerDescriptor.source -ne 'scene.html' -or @($layerDescriptor.assets).Count -ne 2) { throw 'Layered project descriptor is invalid.' }
+$layerStart = [System.Diagnostics.ProcessStartInfo]::new()
+$layerStart.FileName = $exe
+$layerStart.UseShellExecute = $false
+$layerStart.CreateNoWindow = $true
+$layerStart.RedirectStandardOutput = $true
+$layerStart.RedirectStandardError = $true
+foreach ($argument in @((Join-Path $layerFolder 'scene.html'), (Join-Path $work 'layer-profile'), '12')) { [void]$layerStart.ArgumentList.Add($argument) }
+$layerProcess = [System.Diagnostics.Process]::Start($layerStart)
+$layerReady = $layerProcess.StandardOutput.ReadLineAsync()
+$layerErrors = $layerProcess.StandardError.ReadToEndAsync()
+try {
+    $layerWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 120 -and $layerWindow -eq [IntPtr]::Zero; $i++) {
+        if ($layerProcess.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+        $layerWindow = [WebPreviewProbe]::Find([uint32]$layerProcess.Id)
+    }
+    if ($layerWindow -eq [IntPtr]::Zero -or -not $layerReady.Wait(30000) -or $layerReady.GetAwaiter().GetResult() -ne 'HTML navigation completed; preview running.') { throw 'Layered scene preview did not become ready.' }
+    if (-not [WebPreviewProbe]::Activate($layerWindow)) { throw 'Could not foreground layered scene preview.' }
+    $mixed = $false
+    $pixel = $null
+    for ($i = 0; $i -lt 30 -and -not $mixed; $i++) {
+        Start-Sleep -Milliseconds 200
+        $point = [WebPreviewProbe]::Center($layerWindow)
+        if ($null -eq $point) { continue }
+        $pixel = Get-TestPixel $point[0] $point[1]
+        $mixed = $pixel.R -ge 90 -and $pixel.R -le 170 -and $pixel.G -lt 40 -and $pixel.B -ge 90 -and $pixel.B -le 170
+    }
+    Write-Output ('Layered scene preview: mixed=' + $mixed + '; pixel=' + $(if ($null -eq $pixel) { 'unavailable' } else { $pixel.ToString() }))
+    if (-not $mixed) { throw 'Layered scene did not render both images at the requested opacity.' }
+} finally {
+    if (-not $layerProcess.HasExited) { $layerProcess.Kill(); $layerProcess.WaitForExit() }
+    if ($layerErrors.Wait(5000)) { $diagnostic = $layerErrors.GetAwaiter().GetResult(); if ($diagnostic) { Write-Output ('Layered scene stderr: ' + $diagnostic) } }
+    $layerProcess.Dispose()
+}
+
 # The desktop test runs only on this disposable runner and restores its terminal.
 $terminal = [WebPreviewProbe]::HideTerminalAt(200, 125)
 $desktopProfile = Join-Path $work 'desktop-profile'
@@ -625,6 +677,33 @@ try {
     if ($controlWindow -eq [IntPtr]::Zero) { throw 'Control app window unavailable.' }
     for ($i = 0; $i -lt 80 -and -not [WebPreviewProbe]::HasControl($controlWindow, 130); $i++) { Start-Sleep -Milliseconds 250 }
     if (-not [WebPreviewProbe]::HasControl($controlWindow, 130) -or -not [WebPreviewProbe]::Responsive($controlWindow)) { throw 'Control app did not finish creating controls.' }
+    $layerProject = Join-Path $layerFolder 'project.rlwp'
+    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $layerProject) -or -not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not request layered project preview.' }
+    $layerChild = $null
+    for ($i = 0; $i -lt 100 -and $null -eq $layerChild; $i++) {
+        Start-Sleep -Milliseconds 250
+        $layerChild = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'") | Select-Object -First 1
+    }
+    if ($null -eq $layerChild) { throw 'Control app did not start layered project preview.' }
+    $layerWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 100 -and $layerWindow -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $layerWindow = [WebPreviewProbe]::Find([uint32]$layerChild.ProcessId)
+    }
+    if ($layerWindow -eq [IntPtr]::Zero -or -not [WebPreviewProbe]::Activate($layerWindow)) { throw 'Could not foreground layered project preview.' }
+    $layerMixed = $false
+    for ($i = 0; $i -lt 40 -and -not $layerMixed; $i++) {
+        Start-Sleep -Milliseconds 250
+        $point = [WebPreviewProbe]::Center($layerWindow)
+        if ($null -eq $point) { continue }
+        $pixel = Get-TestPixel $point[0] $point[1]
+        $layerMixed = $pixel.R -ge 90 -and $pixel.R -le 170 -and $pixel.G -lt 40 -and $pixel.B -ge 90 -and $pixel.B -le 170
+    }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not close layered project preview.' }
+    for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($layerWindow); $i++) { Start-Sleep -Milliseconds 250 }
+    $layerClosed = -not [WebPreviewProbe]::Exists($layerWindow)
+    Write-Output ('Layered project control preview: mixed=' + $layerMixed + '; closed=' + $layerClosed)
+    if (-not $layerMixed -or -not $layerClosed) { throw 'Layered project preview did not render or close.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 116)) { throw 'Could not add HTML page to the library.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $webProject)) { throw 'Could not select HTML project.' }

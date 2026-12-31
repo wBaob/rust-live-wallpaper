@@ -31,7 +31,7 @@ try {
     if ($previousEncoded) { $flags += $previousEncoded }
     foreach ($path in $paths) { $flags += "--remap-path-prefix=$path=/build" }
     [Environment]::SetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', ($flags -join [char]31), 'Process')
-    & cargo build --locked --release --target $Target --bin wallpaper-control --bin video-experiment
+    & cargo build --locked --release --target $Target --bin wallpaper-control --bin video-experiment --bin layered-scene
     if ($LASTEXITCODE -ne 0) { throw "Cargo build failed ($LASTEXITCODE)." }
     & cargo build --locked --release --target $Target --features web-experiment --bin web-experiment
     if ($LASTEXITCODE -ne 0) { throw "Web host build failed ($LASTEXITCODE)." }
@@ -123,6 +123,7 @@ namespace WallpaperPackage {
     $entries = [ordered]@{
         'wallpaper-control.exe' = [IO.File]::ReadAllBytes((Join-Path $release 'wallpaper-control.exe'))
         'video-experiment.exe' = [IO.File]::ReadAllBytes((Join-Path $release 'video-experiment.exe'))
+        'layered-scene.exe' = [IO.File]::ReadAllBytes((Join-Path $release 'layered-scene.exe'))
         'web-experiment.exe' = [IO.File]::ReadAllBytes($webExecutable)
         'START-HERE.txt' = [IO.File]::ReadAllBytes((Join-Path $repo 'docs/START-HERE.txt'))
         'licenses/Rust-standard-library.html' = [IO.File]::ReadAllBytes($rustNotices)
@@ -160,7 +161,7 @@ namespace WallpaperPackage {
     } finally {
         if ($temporarySdk -and [IO.File]::Exists($temporarySdk)) { [IO.File]::Delete($temporarySdk) }
     }
-    foreach ($name in @('wallpaper-control.exe', 'video-experiment.exe', 'web-experiment.exe')) {
+    foreach ($name in @('wallpaper-control.exe', 'video-experiment.exe', 'web-experiment.exe', 'layered-scene.exe')) {
         $binary = [Text.Encoding]::Latin1.GetString($entries[$name]).ToLowerInvariant()
         foreach ($path in $paths) {
             foreach ($variant in @($path, $path.Replace('\', '/'))) {
