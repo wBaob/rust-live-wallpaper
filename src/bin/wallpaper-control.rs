@@ -4174,7 +4174,7 @@ mod ui {
                                 };
                                 let enabled = SendMessageW(control, BM_GETCHECK, 0, 0)
                                     == BST_CHECKED as isize;
-                                let message = set_pause_preference(state, preference, enabled);
+                                let mut message = set_pause_preference(state, preference, enabled);
                                 let retained = match preference {
                                     settings::PausePreference::Battery => state.battery_enabled,
                                     settings::PausePreference::Maximized => state.maximized_enabled,
@@ -4185,6 +4185,17 @@ mod ui {
                                     if retained { BST_CHECKED as usize } else { 0 },
                                     0,
                                 );
+                                if state.players.len() > 0 {
+                                    let settings_warning = state
+                                        .settings_warning
+                                        .as_deref()
+                                        .filter(|warning| *warning != message);
+                                    let running = state
+                                        .playback_status
+                                        .running(state.players.len(), settings_warning);
+                                    message.push(' ');
+                                    message.push_str(&running);
+                                }
                                 set_text(state.status, &message);
                             }
                         });

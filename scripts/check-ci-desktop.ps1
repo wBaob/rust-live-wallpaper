@@ -2520,6 +2520,14 @@ try {
     $pauseDisabledSaved = $pausePrefs.pause_on_battery -eq $false -and $pausePrefs.pause_on_maximized -eq $false
     Write-Output ('Pause preferences after restart: enabledSaved=' + $pauseBeforeRestart + '; restored=' + $pauseRestored + '; noPlayerBeforeStart=' + ($pauseRestartHosts.Count -eq 0) + '; flagsApplied=' + $policyFlagsApplied + '; samePlayerReady=' + $policyReady + '; disabledSaved=' + $pauseDisabledSaved)
     if (-not $pauseRestored -or $pauseRestartHosts.Count -ne 0 -or -not $policyFlagsApplied -or -not $policyReady -or -not $pauseDisabledSaved) { throw 'Pause preferences were not restored, applied, or preserved during startup.' }
+    if (-not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 110)) { throw 'Could not change pause preference after the player became ready.' }
+    $runningAfterEnable = [WallpaperWindowProbe]::ControlStatus($pausePrefWindow) -match 'player\(s\) running' -and [WallpaperWindowProbe]::IsChecked($pausePrefWindow, 110)
+    if (-not [WallpaperWindowProbe]::ClickControl($pausePrefWindow, 110)) { throw 'Could not reset pause preference after the player became ready.' }
+    $runningAfterDisable = [WallpaperWindowProbe]::ControlStatus($pausePrefWindow) -match 'player\(s\) running' -and -not [WallpaperWindowProbe]::IsChecked($pausePrefWindow, 110)
+    $unchangedHost = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($pausePrefApp.Id) AND Name='video-experiment.exe'")
+    $sameHostAfterPreference = $unchangedHost.Count -eq 1 -and $unchangedHost[0].ProcessId -eq $policyHost.ProcessId
+    Write-Output ('Pause preference status after readiness: runningAfterEnable=' + $runningAfterEnable + '; runningAfterDisable=' + $runningAfterDisable + '; sameHost=' + $sameHostAfterPreference)
+    if (-not $runningAfterEnable -or -not $runningAfterDisable -or -not $sameHostAfterPreference) { throw 'Changing the pause preference hid the running player status or replaced the host.' }
     # The running host still has its original pause policy, while the controls
     # now describe the next host. A maximized (not fullscreen) window must
     # defer rotation until the running host's pause condition ends.
