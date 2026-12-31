@@ -658,6 +658,7 @@ try {
     $env:RUST_WALLPAPER_CI_DROP_TEST = '1'
     & cargo test --locked --bin wallpaper-control ui::drop_tests::drop_message_selects_one_path_without_changing_library -- --exact --nocapture 2>&1 | Tee-Object -Variable dropOutput
     if ($LASTEXITCODE -ne 0 -or -not ($dropOutput -match 'Drop message check: unicodePath=true; multipleRejected=true; folderPath=true; libraryUnchanged=true; noPlayerStarted=true')) { throw 'In-process drop message check did not complete successfully.' }
+    if (-not ($dropOutput -match 'Queued preview cancellation check: commandHandled=true; resultIgnored=true; noPlayerStarted=true')) { throw 'Queued preview cancellation check did not complete successfully.' }
 } finally {
     $env:LOCALAPPDATA = $dropLocalAppData
     $env:RUST_WALLPAPER_CI_DROP_TEST = $dropFlag

@@ -4783,6 +4783,47 @@ mod ui {
                     assert!(state.library.is_empty());
                     assert_eq!(state.players.len(), 0);
                 });
+                // Model a completed worker result still waiting for the UI timer.
+                // Cancel through the real command handler before delivering it.
+                STATE.with(|slot| {
+                    let mut state = slot.borrow_mut();
+                    let state = state.as_mut().unwrap();
+                    let base = PathBuf::from(r"C:\fixture\project.json");
+                    let source_snapshot = OsString::from("scene.mp4");
+                    set_text(state.editor_source, "scene.mp4");
+                    state.editor_base = Some(base.clone());
+                    let (sender, receiver) = mpsc::sync_channel(1);
+                    sender
+                        .send(EditorOutcome::PreviewSource {
+                            base,
+                            source_snapshot,
+                            preview_generation: state.preview_generation,
+                            result: Ok(PathBuf::from(r"C:\fixture\scene.mp4")),
+                        })
+                        .unwrap();
+                    state.editor_task = Some(EditorTask {
+                        receiver,
+                        cancel_export: None,
+                        cancel_check: None,
+                        cancel_import: None,
+                    });
+                    state.editor_preview_pending = true;
+                    set_text(state.editor_preview, "Cancel preview");
+                });
+                SendMessageW(hwnd, WM_COMMAND, EDITOR_PREVIEW, 0);
+                STATE.with(|slot| {
+                    let mut state = slot.borrow_mut();
+                    let state = state.as_mut().unwrap();
+                    let result = state.editor_task.as_ref().unwrap().receiver.try_recv();
+                    assert_eq!(
+                        finish_editor_task(state, result),
+                        "Preview request canceled."
+                    );
+                    assert!(state.preview.is_none());
+                    assert_eq!(state.players.len(), 0);
+                    assert_eq!(text(state.editor_preview), OsString::from("Preview edits"));
+                });
+                println!("Queued preview cancellation check: commandHandled=true; resultIgnored=true; noPlayerStarted=true");
                 assert_ne!(DestroyWindow(hwnd), 0);
                 assert_ne!(UnregisterClassW(class_name.as_ptr(), instance), 0);
                 println!("Drop message check: unicodePath=true; multipleRejected=true; folderPath=true; libraryUnchanged=true; noPlayerStarted=true");
