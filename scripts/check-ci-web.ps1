@@ -680,6 +680,59 @@ try {
     if ($savedPage -ne $webProject -or -not $emptyMpv) { throw 'HTML project assignment or empty mpv path was not saved.' }
     $projectHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
     $projectHash = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    $descriptorHash = (Get-FileHash -LiteralPath $webProject -Algorithm SHA256).Hash
+    if ($projectHosts.Count -ne 1 -or -not [WebPreviewProbe]::ClickControl($controlWindow, 137)) { throw 'Could not load the active HTML project in the editor.' }
+    $editorLoaded = $false
+    for ($i = 0; $i -lt 80 -and -not $editorLoaded; $i++) {
+        Start-Sleep -Milliseconds 250
+        $editorLoaded = [WebPreviewProbe]::ControlText($controlWindow, 139) -eq 'scene #1.html'
+    }
+    if (-not $editorLoaded -or -not [WebPreviewProbe]::SetControlText($controlWindow, 139, 'scene #2.html') -or
+        -not [WebPreviewProbe]::ClickControl($controlWindow, 146)) { throw 'Could not request an unsaved HTML project preview.' }
+    $editedWebPreview = $null
+    for ($i = 0; $i -lt 120 -and $null -eq $editedWebPreview; $i++) {
+        Start-Sleep -Milliseconds 250
+        $editedWebPreview = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'" |
+            Where-Object { $_.ProcessId -ne $projectHosts[0].ProcessId -and $_.CommandLine.Contains($secondPage) }) | Select-Object -First 1
+    }
+    if ($null -eq $editedWebPreview -or [WebPreviewProbe]::ControlText($controlWindow, 130) -notmatch '^Previewing trusted unsaved HTML') {
+        throw 'Unsaved HTML preview did not start with the edited source.'
+    }
+    $editedPreviewWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 120 -and $editedPreviewWindow -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $editedPreviewWindow = [WebPreviewProbe]::Find([uint32]$editedWebPreview.ProcessId)
+    }
+    if ($editedPreviewWindow -eq [IntPtr]::Zero -or -not [WebPreviewProbe]::Activate($editedPreviewWindow)) {
+        throw 'Unsaved HTML preview window was unavailable.'
+    }
+    $editedPreviewFrames = ''
+    for ($i = 0; $i -lt 60 -and $editedPreviewFrames -notmatch 'MGM|GMG'; $i++) {
+        Start-Sleep -Milliseconds 250
+        $point = [WebPreviewProbe]::Center($editedPreviewWindow)
+        if ($null -eq $point) { continue }
+        $frame = Get-TestFrame (Get-TestPixel $point[0] $point[1])
+        if ($frame -and ($editedPreviewFrames.Length -eq 0 -or $editedPreviewFrames[$editedPreviewFrames.Length - 1] -ne $frame[0])) { $editedPreviewFrames += $frame }
+    }
+    $duringEditedPreview = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+    if ($editedPreviewFrames -notmatch 'MGM|GMG' -or $duringEditedPreview.Count -ne 2 -or
+        @($duringEditedPreview | Where-Object { $_.ProcessId -eq $projectHosts[0].ProcessId }).Count -ne 1 -or
+        [WebPreviewProbe]::ControlText($controlWindow, 102) -ne $webProject -or
+        [WebPreviewProbe]::ControlText($controlWindow, 139) -ne 'scene #2.html' -or
+        (Get-FileHash -LiteralPath $webProject -Algorithm SHA256).Hash -ne $descriptorHash -or
+        (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -ne $projectHash) {
+        throw 'Unsaved HTML preview did not animate or changed the wallpaper, project, or settings.'
+    }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not close unsaved HTML preview.' }
+    $editedPreviewClosed = $false
+    for ($i = 0; $i -lt 80 -and -not $editedPreviewClosed; $i++) {
+        Start-Sleep -Milliseconds 250
+        $remainingHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
+        $editedPreviewClosed = -not [WebPreviewProbe]::Exists($editedPreviewWindow) -and $remainingHosts.Count -eq 1 -and
+            $remainingHosts[0].ProcessId -eq $projectHosts[0].ProcessId
+    }
+    if (-not $editedPreviewClosed) { throw 'Unsaved HTML preview did not close while preserving the wallpaper.' }
+    Write-Output ('Unsaved HTML project preview: animated=True; wallpaperAndSettingsKept=True; sourceKept=True; sequence=' + $editedPreviewFrames)
     if ($projectHosts.Count -ne 1 -or -not [WebPreviewProbe]::SetControlText($controlWindow, 102, $invalidProject) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 105)) { throw 'Could not test an invalid project replacement.' }
     $afterInvalid = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
