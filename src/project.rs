@@ -393,6 +393,15 @@ fn resolve_source(path: &Path, descriptor: &Descriptor) -> Result<PathBuf, Strin
     Ok(candidate)
 }
 
+/// Resolve the editor's unsaved source without changing the project on disk.
+pub fn resolve_editor_source(path: &Path, source: &str) -> Result<PathBuf, String> {
+    if !is_project(path) || !path.is_absolute() {
+        return Err("Load a project before previewing its edits.".into());
+    }
+    let descriptor = descriptor_from_fields("Preview", source, "")?;
+    resolve_source(path, &descriptor)
+}
+
 /// Read editable fields even when the source is temporarily missing.
 pub fn read_for_edit(path: &Path) -> Result<(String, String, String), String> {
     let descriptor = read_descriptor(path)?;
@@ -649,6 +658,29 @@ mod tests {
     };
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     #[test]
+    fn preview_resolves_unsaved_source_without_writing_project() {
+        let folder = std::env::temp_dir().join(format!(
+            "wallpaper-editor-preview-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&folder).unwrap();
+        let manifest = folder.join("scene.rlwp");
+        let original = br#"{"version":1,"title":"Scene","source":"old.gif"}"#;
+        fs::write(&manifest, original).unwrap();
+        fs::write(folder.join("new.gif"), b"preview source").unwrap();
+        assert_eq!(
+            resolve_editor_source(&manifest, "new.gif").unwrap(),
+            folder.join("new.gif")
+        );
+        assert!(resolve_editor_source(&manifest, "../outside.gif").is_err());
+        assert!(resolve_editor_source(&manifest, "missing.gif").is_err());
+        assert!(resolve_editor_source(&manifest, "unsupported.txt").is_err());
+        assert_eq!(fs::read(&manifest).unwrap(), original);
+        assert_eq!(fs::read(folder.join("new.gif")).unwrap(), b"preview source");
+        fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
     fn selected_asset_stays_inside_project_and_preserves_existing_text() {
         use std::{os::windows::process::CommandExt, process::Command};
         let root = std::env::temp_dir().join(format!(
@@ -761,6 +793,7 @@ mod tests {
         )
         .unwrap();
         assert!(resolve(&manifest).is_err());
+        assert!(resolve_editor_source(&manifest, "linked/scene.gif").is_err());
         assert!(
             append_selected_asset(&manifest, &link.join("scene.gif"), "scene.gif", "").is_err()
         );

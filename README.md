@@ -36,6 +36,13 @@ source path and asset list, and save a numbered copy without changing the origin
 It can load a project with a missing or invalid source so that it can be
 repaired; the source must be valid when saving the copy. Loading and saving run
 in the background; the editor remains unavailable until the operation finishes.
+**Preview edits** checks the unsaved source in the background and opens a muted
+preview without saving the project or replacing the running wallpaper. Close an
+existing preview first. Stop all cancels a pending preview request, although the
+editor waits for the current filesystem check to return. The preview uses the
+current display and scaling controls; HTML must be trusted and uses separate
+preview browser data. The asset list controls export and is not used to discover
+or validate resources during preview.
 The project file is saved as the assignment; moving it requires updating that
 saved path. Version 1 requires exactly the `version`, `title`, and `source`
 fields. Version 2 also requires an `assets` array. Unknown or duplicate fields

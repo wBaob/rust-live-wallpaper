@@ -2007,8 +2007,51 @@ try {
         throw 'Project asset picker cancellation changed the list or saved settings.'
     }
     Write-Output 'Project asset picker: added=True; duplicateSkipped=True; outsideRejected=True; canceled=True; listAndSettingsKept=True'
-    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 139, '../escape.gif') -or
-        -not [WallpaperWindowProbe]::ClickControl($appWindow, 140)) { throw 'Could not test an invalid project source.' }
+    $beforeEditPreviewSettings = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    $beforeEditPreviewHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 139, 'animation-second.gif') -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 146)) { throw 'Could not request preview of unsaved project edits.' }
+    $editPreviewStarted = $false
+    for ($i = 0; $i -lt 80 -and -not $editPreviewStarted; $i++) {
+        Start-Sleep -Milliseconds 250
+        $editPreviewChildren = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'")
+        $editPreviewStarted = $editPreviewChildren.Count -eq 1 -and
+            $editPreviewChildren[0].CommandLine.Contains($secondFixture) -and
+            $editPreviewChildren[0].CommandLine.Contains('--audio=no') -and
+            [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Previewing unsaved project source'
+    }
+    if (-not $editPreviewStarted) { throw 'Preview did not use the unsaved project source without audio.' }
+    $previewPid = $editPreviewChildren[0].ProcessId
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 146)) { throw 'Could not test an existing preview.' }
+    $stillPreviewing = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'")
+    $afterEditPreviewHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    if ([WallpaperWindowProbe]::ControlStatus($appWindow) -ne 'Close the current preview before previewing project edits.' -or
+        $stillPreviewing.Count -ne 1 -or $stillPreviewing[0].ProcessId -ne $previewPid -or
+        $beforeEditPreviewHosts.Count -ne 1 -or $afterEditPreviewHosts.Count -ne 1 -or
+        $beforeEditPreviewHosts[0].ProcessId -ne $afterEditPreviewHosts[0].ProcessId -or
+        [WallpaperWindowProbe]::ControlText($appWindow, 102) -ne $videoProject -or
+        [WallpaperWindowProbe]::ControlText($appWindow, 139) -ne 'animation-second.gif' -or
+        (Get-FileHash -LiteralPath $videoProject -Algorithm SHA256).Hash -ne $createdHash -or
+        (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -ne $beforeEditPreviewSettings) {
+        throw 'Previewing project edits changed the active wallpaper, editor, project, or settings.'
+    }
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 128)) { throw 'Could not close the edited project preview.' }
+    $editPreviewStopped = $false
+    for ($i = 0; $i -lt 80 -and -not $editPreviewStopped; $i++) {
+        Start-Sleep -Milliseconds 250
+        $editPreviewStopped = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'").Count -eq 0
+    }
+    if (-not $editPreviewStopped -or -not [WallpaperWindowProbe]::SetControlText($appWindow, 139, '../escape.gif') -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 146)) { throw 'Could not test an invalid preview source.' }
+    $invalidPreviewRejected = $false
+    for ($i = 0; $i -lt 40 -and -not $invalidPreviewRejected; $i++) {
+        Start-Sleep -Milliseconds 250
+        $invalidPreviewRejected = [WallpaperWindowProbe]::ControlEnabled($appWindow, 146) -and
+            [WallpaperWindowProbe]::ControlStatus($appWindow) -match 'Project source must be a relative media path'
+    }
+    if (-not $invalidPreviewRejected -or @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='mpv.exe'").Count -ne 0 -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 140)) { throw 'Invalid preview source was not rejected.' }
+    Write-Output 'Project edit preview: unsavedSource=True; muted=True; existingPreviewKept=True; invalidRejected=True; wallpaperAndSettingsKept=True'
     $invalidRejected = $false
     for ($i = 0; $i -lt 40 -and -not $invalidRejected; $i++) {
         Start-Sleep -Milliseconds 250

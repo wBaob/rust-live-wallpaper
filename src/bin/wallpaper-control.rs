@@ -188,6 +188,7 @@ mod ui {
     const EDITOR_CHECK: usize = 143;
     const EDITOR_IMPORT: usize = 144;
     const EDITOR_ADD_ASSET: usize = 145;
+    const EDITOR_PREVIEW: usize = 146;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -198,6 +199,12 @@ mod ui {
     const TRAY_EXIT: u32 = 203;
     const TRAY_PAUSE: u32 = 204;
     enum EditorOutcome {
+        PreviewSource {
+            base: PathBuf,
+            source_snapshot: OsString,
+            preview_generation: u64,
+            result: Result<PathBuf, String>,
+        },
         AddedAsset {
             base: PathBuf,
             source_snapshot: OsString,
@@ -379,6 +386,7 @@ mod ui {
         editor_check: HWND,
         editor_import: HWND,
         editor_add_asset: HWND,
+        editor_preview: HWND,
         editor_base: Option<PathBuf>,
         editor_task: Option<EditorTask>,
         players: Sessions<Player>,
@@ -386,6 +394,7 @@ mod ui {
         pending: Sessions<Pending>,
         preview_button: HWND,
         preview: Option<Player>,
+        preview_generation: u64,
         last_timer: Instant,
         reported_running: bool,
         settings_readable: bool,
@@ -1214,6 +1223,7 @@ mod ui {
         state.rotation = Some(rotation);
     }
     fn stop_all(state: &mut State) {
+        state.preview_generation = state.preview_generation.wrapping_add(1);
         disable_rotation(state);
         state.pending.clear();
         state.players.clear();
@@ -1224,6 +1234,7 @@ mod ui {
         state.playback_status.clear();
     }
     fn toggle_preview(state: &mut State) -> String {
+        state.preview_generation = state.preview_generation.wrapping_add(1);
         if state.preview.take().is_some() {
             unsafe {
                 set_text(state.preview_button, "Preview");
@@ -1311,7 +1322,13 @@ mod ui {
             return Err(format!("Media file is missing: {}", media.display()));
         }
         let media = project::resolve(&media)?;
-        let web = library_import::is_html(&media);
+        start_preview_media(state, &media)
+    }
+    fn start_preview_media(
+        state: &mut State,
+        media: &std::path::Path,
+    ) -> Result<(bool, bool), String> {
+        let web = library_import::is_html(media);
         let mpv = mpv_path(state, !web)?;
         let fit_index = unsafe { SendMessageW(state.fit, CB_GETCURSEL, 0, 0) };
         let fit = usize::try_from(fit_index)
@@ -1323,7 +1340,7 @@ mod ui {
         let (width, height) = geometry.unwrap_or((640, 360));
         let (mut command, job) = if web {
             let (command, profile) =
-                web_command(&media, target.as_ref().unwrap_or(&Target::Desktop), true)?;
+                web_command(media, target.as_ref().unwrap_or(&Target::Desktop), true)?;
             (command, state.web_jobs.for_profile(&profile)?)
         } else {
             (Command::new(mpv), Rc::new(Job::new()?))
@@ -1345,7 +1362,7 @@ mod ui {
                 .args(fit.mpv_args())
                 .arg(format!("--geometry={width}x{height}"))
                 .arg("--")
-                .arg(&media);
+                .arg(media);
         }
         let child = command
             .creation_flags(0x08000000)
@@ -1967,6 +1984,7 @@ mod ui {
                 state.editor_check,
                 state.editor_import,
                 state.editor_add_asset,
+                state.editor_preview,
             ] {
                 EnableWindow(control, if busy { 0 } else { 1 });
             }
@@ -2164,6 +2182,46 @@ mod ui {
             Err(error) => format!("Could not start file check: {error}"),
         }
     }
+    fn start_editor_preview(state: &mut State) -> String {
+        if state.editor_task.is_some() {
+            return "A project operation is already running.".into();
+        }
+        if state.preview.is_some() {
+            return "Close the current preview before previewing project edits.".into();
+        }
+        let Some(base) = state.editor_base.clone() else {
+            return "Load a project before previewing its edits.".into();
+        };
+        let source_snapshot = unsafe { text(state.editor_source) };
+        let Some(source) = source_snapshot.to_str().map(str::to_owned) else {
+            return "Project source path must be Unicode.".into();
+        };
+        let preview_generation = state.preview_generation;
+        let (sender, receiver) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("wallpaper-project-preview".into())
+            .spawn(move || {
+                let result = project::resolve_editor_source(&base, &source);
+                let _ = sender.send(EditorOutcome::PreviewSource {
+                    base,
+                    source_snapshot,
+                    preview_generation,
+                    result,
+                });
+            }) {
+            Ok(_) => {
+                state.editor_task = Some(EditorTask {
+                    receiver,
+                    cancel_export: None,
+                    cancel_check: None,
+                    cancel_import: None,
+                });
+                set_editor_busy(state, true);
+                "Checking unsaved project source...".into()
+            }
+            Err(error) => format!("Could not check project source: {error}"),
+        }
+    }
     fn start_add_project_asset(state: &mut State, base: PathBuf, selected: PathBuf) -> String {
         if state.editor_task.is_some() {
             return "A project operation is already running.".into();
@@ -2301,6 +2359,30 @@ mod ui {
         }
         set_editor_busy(state, false);
         match result {
+            Ok(EditorOutcome::PreviewSource {
+                base,
+                source_snapshot,
+                preview_generation,
+                result,
+            }) => {
+                if state.preview_generation != preview_generation {
+                    return "Preview request canceled.".into();
+                }
+                if state.preview.is_some() {
+                    return "A preview is already open; project edits were not previewed.".into();
+                }
+                if state.editor_base.as_ref() != Some(&base)
+                    || unsafe { text(state.editor_source) } != source_snapshot
+                {
+                    return "Project source changed; preview was not started.".into();
+                }
+                match result.and_then(|media| start_preview_media(state, &media)) {
+                    Ok((_, true)) => "Previewing trusted unsaved HTML; audio mute requested. Preview uses separate browser data.".into(),
+                    Ok((true, false)) => "Previewing unsaved project source without sound. Display ratio unavailable; using 16:9.".into(),
+                    Ok((false, false)) => "Previewing unsaved project source without sound. Playback is not yet verified.".into(),
+                    Err(error) => error,
+                }
+            }
             Ok(EditorOutcome::AddedAsset {
                 base,
                 source_snapshot,
@@ -3301,6 +3383,17 @@ mod ui {
                     30,
                     EDITOR_ADD_ASSET,
                 );
+                let editor_preview = control(
+                    hwnd,
+                    "BUTTON",
+                    "Preview edits",
+                    WS_TABSTOP,
+                    410,
+                    1095,
+                    145,
+                    30,
+                    EDITOR_PREVIEW,
+                );
                 if monitor.is_null()
                     || battery.is_null()
                     || maximized.is_null()
@@ -3337,6 +3430,7 @@ mod ui {
                     || editor_check.is_null()
                     || editor_import.is_null()
                     || editor_add_asset.is_null()
+                    || editor_preview.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -3574,6 +3668,7 @@ mod ui {
                         editor_check,
                         editor_import,
                         editor_add_asset,
+                        editor_preview,
                         editor_base: None,
                         editor_task: None,
                         players: Sessions::default(),
@@ -3581,6 +3676,7 @@ mod ui {
                         pending: Sessions::default(),
                         preview_button,
                         preview: None,
+                        preview_generation: 0,
                         last_timer: Instant::now(),
                         reported_running: false,
                         settings_readable,
@@ -3676,6 +3772,14 @@ mod ui {
                                 } else {
                                     start_editor_save(state)
                                 };
+                                set_text(state.status, &message);
+                            }
+                        });
+                    }
+                    EDITOR_PREVIEW if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow_mut().as_mut() {
+                                let message = start_editor_preview(state);
                                 set_text(state.status, &message);
                             }
                         });
