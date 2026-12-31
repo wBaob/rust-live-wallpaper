@@ -4469,7 +4469,7 @@ mod ui {
                             state.players.retain_mut(|target, player| {
                                 if warning.is_none() {
                                     warning = player.errors.as_ref().and_then(|capture| {
-                                        capture.try_warning().ok().map(|message| {
+                                        capture.try_warning().map(|message| {
                                             format!("Player for {target:?}: {message}")
                                         })
                                     });

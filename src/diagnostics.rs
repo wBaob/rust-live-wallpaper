@@ -5,7 +5,7 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
     sync::{
         atomic::{AtomicU8, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread,
 };
@@ -15,12 +15,13 @@ const MAX_CHARS: usize = 220;
 
 const WARNING_PREFIX: &[u8] = b"WALLPAPER_WARNING: ";
 
-pub struct Capture(Receiver<String>, Receiver<String>, Arc<AtomicU8>);
+pub struct Capture(Receiver<String>, Arc<Mutex<Option<String>>>, Arc<AtomicU8>);
 
 impl Capture {
     pub fn start(mut input: impl Read + Send + 'static) -> io::Result<Self> {
         let (sender, receiver) = mpsc::channel();
-        let (warning_sender, warning_receiver) = mpsc::sync_channel(1);
+        let warning = Arc::new(Mutex::new(None));
+        let writer_warning = Arc::clone(&warning);
         let state = Arc::new(AtomicU8::new(0));
         let writer_state = Arc::clone(&state);
         thread::Builder::new()
@@ -51,7 +52,9 @@ impl Capture {
                                             {
                                                 let message = last_message(message);
                                                 if !message.is_empty() {
-                                                    let _ = warning_sender.try_send(message);
+                                                    *writer_warning.lock().unwrap_or_else(
+                                                        |error| error.into_inner(),
+                                                    ) = Some(message);
                                                 }
                                             }
                                             for &item in &line {
@@ -85,7 +88,7 @@ impl Capture {
                 let bytes: Vec<u8> = tail.into_iter().collect();
                 let _ = sender.send(last_message(&bytes));
             })?;
-        Ok(Self(receiver, warning_receiver, state))
+        Ok(Self(receiver, warning, state))
     }
 
     pub fn pause_state(&self) -> crate::pause_report::PauseState {
@@ -96,8 +99,11 @@ impl Capture {
         self.0.try_recv()
     }
 
-    pub fn try_warning(&self) -> Result<String, TryRecvError> {
-        self.1.try_recv()
+    pub fn try_warning(&self) -> Option<String> {
+        self.1
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
     }
 }
 
@@ -226,15 +232,32 @@ mod tests {
         let capture = Capture::start(Stream(reader)).unwrap();
         writer.send(b"WALLPAPER_WARN".to_vec()).unwrap();
         writer.send(b"ING: pause failed\x1b\n".to_vec()).unwrap();
-        assert_eq!(
-            capture.1.recv_timeout(Duration::from_secs(2)).unwrap(),
-            "pause failed"
-        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let warning = loop {
+            if let Some(warning) = capture.try_warning() {
+                break warning;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "warning was not delivered"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(warning, "pause failed");
         assert!(matches!(capture.try_finish(), Err(TryRecvError::Empty)));
         drop(writer);
         assert_eq!(
             capture.0.recv_timeout(Duration::from_secs(2)).unwrap(),
             "WALLPAPER_WARNING: pause failed"
         );
+    }
+
+    #[test]
+    fn retains_the_latest_warning_when_several_arrive_before_polling() {
+        let input = b"WALLPAPER_WARNING: first failure\nWALLPAPER_WARNING: latest failure\n";
+        let capture = Capture::start(Cursor::new(input)).unwrap();
+        capture.0.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(capture.try_warning().as_deref(), Some("latest failure"));
+        assert_eq!(capture.try_warning(), None);
     }
 }
