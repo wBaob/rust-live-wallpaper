@@ -3590,6 +3590,11 @@ mod ui {
                             });
                             return 0;
                         }
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow().as_ref() {
+                                set_text(state.status, "Choose a project folder to import.");
+                            }
+                        });
                         match choose_folder(hwnd) {
                             Ok(Some(folder)) => STATE.with(|slot| {
                                 if let Some(state) = slot.borrow_mut().as_mut() {
@@ -3597,7 +3602,14 @@ mod ui {
                                     set_text(state.status, &message);
                                 }
                             }),
-                            Ok(None) => {}
+                            Ok(None) => STATE.with(|slot| {
+                                if let Some(state) = slot.borrow().as_ref() {
+                                    set_text(
+                                        state.status,
+                                        "Project import canceled; no folder selected.",
+                                    );
+                                }
+                            }),
                             Err(error) => STATE.with(|slot| {
                                 if let Some(state) = slot.borrow().as_ref() {
                                     set_text(state.status, &error);

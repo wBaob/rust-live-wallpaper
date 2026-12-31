@@ -2043,6 +2043,32 @@ try {
     $libraryBeforeProjectImport = @((Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json).library | ForEach-Object { [string]::new([char[]]$_) })
     $projectBeforeImportHash = (Get-FileHash -LiteralPath $exportedProject -Algorithm SHA256).Hash
     $hostsBeforeImport = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
+    $importReady = $false
+    for ($i = 0; $i -lt 40 -and -not $importReady; $i++) {
+        $importReady = [WallpaperWindowProbe]::ControlEnabled($appWindow, 144) -and
+            [WallpaperWindowProbe]::ControlText($appWindow, 144) -eq 'Import project folder...'
+        if (-not $importReady) { Start-Sleep -Milliseconds 50 }
+    }
+    if (-not $importReady) { throw ('Project import button did not become ready; status=' + [WallpaperWindowProbe]::ControlStatus($appWindow)) }
+    $beforePickerCancel = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 144)) { throw 'Could not open project import picker for cancellation.' }
+    $cancelPicker = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $cancelPicker -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $cancelPicker = [WallpaperWindowProbe]::OwnedDialog($appWindow)
+    }
+    if ($cancelPicker -eq [IntPtr]::Zero) { throw ('Project import picker did not open for cancellation; status=' + [WallpaperWindowProbe]::ControlStatus($appWindow)) }
+    [void][WallpaperWindowProbe]::CloseDialog($cancelPicker)
+    $pickerCanceled = $false
+    for ($i = 0; $i -lt 40 -and -not $pickerCanceled; $i++) {
+        Start-Sleep -Milliseconds 250
+        $pickerCanceled = -not [WallpaperWindowProbe]::WindowExists($cancelPicker) -and
+            [WallpaperWindowProbe]::ControlStatus($appWindow) -eq 'Project import canceled; no folder selected.'
+    }
+    if (-not $pickerCanceled -or (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -ne $beforePickerCancel) {
+        throw 'Canceling the project folder picker did not preserve the library.'
+    }
+    Write-Output 'Project picker cancellation: reported=True; libraryUnchanged=True'
     if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 144)) { throw 'Could not open project import.' }
     $projectDialog = [IntPtr]::Zero
     for ($i = 0; $i -lt 40 -and $projectDialog -eq [IntPtr]::Zero; $i++) {
@@ -2051,7 +2077,7 @@ try {
     }
     try {
         if ($projectDialog -eq [IntPtr]::Zero) {
-            throw ('Project import picker did not open; status=' + [WallpaperWindowProbe]::ControlStatus($appWindow))
+            throw ('Project import picker did not open; enabled=' + [WallpaperWindowProbe]::ControlEnabled($appWindow, 144) + '; label=' + [WallpaperWindowProbe]::ControlText($appWindow, 144) + '; status=' + [WallpaperWindowProbe]::ControlStatus($appWindow))
         }
         if (-not [WallpaperWindowProbe]::ChoosePickerPath($projectDialog, $exportedFolder)) { throw 'Could not select project import folder.' }
         $projectImported = $false
