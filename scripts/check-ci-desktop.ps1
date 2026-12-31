@@ -312,14 +312,21 @@ public static class WallpaperWindowProbe {
     public static bool CloseDialog(IntPtr hwnd) { return PostMessageW(hwnd, 0x0010, UIntPtr.Zero, IntPtr.Zero); }
     public static bool WindowExists(IntPtr hwnd) { return hwnd != IntPtr.Zero && IsWindow(hwnd); }
     public static bool ChoosePickerPath(IntPtr dialog, string path) {
-        IntPtr edit = IntPtr.Zero;
-        EnumChildWindows(dialog, (item, unused) => {
-            if (ClassName(item) == "Edit" && IsWindowVisible(item) && IsWindowEnabled(item)) { edit = item; return false; }
-            return true;
-        }, IntPtr.Zero);
-        IntPtr accept = GetDlgItem(dialog, 1);
-        if (edit == IntPtr.Zero || accept == IntPtr.Zero || SendText(edit, 0x000c, UIntPtr.Zero, path) == IntPtr.Zero) return false;
-        return PostMessageW(accept, 0x00f5, UIntPtr.Zero, IntPtr.Zero);
+        IntPtr edit = IntPtr.Zero, accept = IntPtr.Zero;
+        for (int attempt = 0; attempt < 40 && IsWindow(dialog); attempt++) {
+            edit = IntPtr.Zero;
+            EnumChildWindows(dialog, (item, unused) => {
+                if (ClassName(item) == "Edit" && IsWindowVisible(item) && IsWindowEnabled(item)) { edit = item; return false; }
+                return true;
+            }, IntPtr.Zero);
+            accept = GetDlgItem(dialog, 1);
+            if (edit != IntPtr.Zero && accept != IntPtr.Zero &&
+                SendText(edit, 0x000c, UIntPtr.Zero, path) != IntPtr.Zero &&
+                PostMessageW(accept, 0x00f5, UIntPtr.Zero, IntPtr.Zero)) return true;
+            System.Threading.Thread.Sleep(50);
+        }
+        Console.WriteLine("Folder picker unavailable: window=" + IsWindow(dialog) + "; edit=" + (edit != IntPtr.Zero) + "; accept=" + (accept != IntPtr.Zero));
+        return false;
     }
     public static bool ChooseFilePickerPath(IntPtr dialog, string path) {
         IntPtr edit = IntPtr.Zero;
@@ -2043,7 +2050,10 @@ try {
         $projectDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow)
     }
     try {
-        if ($projectDialog -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::ChoosePickerPath($projectDialog, $exportedFolder)) { throw 'Could not select project import folder.' }
+        if ($projectDialog -eq [IntPtr]::Zero) {
+            throw ('Project import picker did not open; status=' + [WallpaperWindowProbe]::ControlStatus($appWindow))
+        }
+        if (-not [WallpaperWindowProbe]::ChoosePickerPath($projectDialog, $exportedFolder)) { throw 'Could not select project import folder.' }
         $projectImported = $false
         for ($i = 0; $i -lt 80 -and -not $projectImported; $i++) {
             Start-Sleep -Milliseconds 250
