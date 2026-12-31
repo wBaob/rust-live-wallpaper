@@ -318,13 +318,20 @@ In PowerShell 7 on Windows with Rust, Cargo, the matching target toolchain, and 
 ./scripts/package.ps1 -Target x86_64-pc-windows-msvc -OutputPath ./dist/rust-live-wallpaper-experimental.zip
 ```
 
-For a GNU toolchain, use `x86_64-pc-windows-gnu`. The script builds the control,
-video and HTML hosts, downloads a pinned WebView2 SDK archive, verifies its hash,
-and packages the x64 loader with its license and notices. For an offline SDK,
+For a GNU toolchain, use `x86_64-pc-windows-gnu` with GCC available. The script
+reads GCC's linker-driver specs to prevent an extra default manifest in the HTML
+host; an unrecognized default-manifest rule stops packaging for review. Direct
+`cargo build` commands do not apply this packaging workaround. The script checks
+that the packaged HTML host has one manifest with the required settings.
+
+The script builds the control, video and HTML hosts, downloads a pinned WebView2
+SDK archive, verifies its hash, and packages the x64 loader with its license and
+notices. For an offline SDK,
 pass `-WebViewSdkArchive <path>` containing the same pinned archive; Cargo still
 needs the required dependencies available. The script verifies each ZIP entry,
 refuses to overwrite an existing archive and checks executables for common local
 build paths. Path remapping is best effort; inspect artifacts before sharing.
+Repeated builds have not been shown to produce identical archives.
 The archive does not include mpv or the WebView2 Runtime, and its binaries and
 UI have not been validated on another computer. Toolchain and redistribution
 licensing must be reviewed before publication.
