@@ -4824,6 +4824,62 @@ mod ui {
                     assert_eq!(text(state.editor_preview), OsString::from("Preview edits"));
                 });
                 println!("Queued preview cancellation check: commandHandled=true; resultIgnored=true; noPlayerStarted=true");
+
+                // A fast import can finish before the UI processes its result.
+                let fixture = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
+                    .join("queued-import-fixture");
+                std::fs::create_dir_all(&fixture).unwrap();
+                std::fs::write(fixture.join("scene.mp4"), b"test media").unwrap();
+                std::fs::write(
+                    fixture.join("project.rlwp"),
+                    br#"{"version":1,"title":"Fixture","source":"scene.mp4"}"#,
+                )
+                .unwrap();
+                let settings_path = settings::location().unwrap();
+                settings::save(&settings_path, &settings::Settings::default()).unwrap();
+                let settings_before = std::fs::read(&settings_path).unwrap();
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let candidate = project::prepare_import(&fixture, &cancelled).unwrap();
+                STATE.with(|slot| {
+                    let mut state = slot.borrow_mut();
+                    let state = state.as_mut().unwrap();
+                    assert!(state.settings_readable);
+                    let (sender, receiver) = mpsc::sync_channel(1);
+                    sender
+                        .send(EditorOutcome::Imported {
+                            field_snapshot: text(state.video),
+                            cancelled: Arc::clone(&cancelled),
+                            result: Ok(candidate),
+                        })
+                        .unwrap();
+                    state.editor_task = Some(EditorTask {
+                        receiver,
+                        cancel_export: None,
+                        cancel_check: None,
+                        cancel_import: Some(Arc::clone(&cancelled)),
+                    });
+                    set_text(state.editor_import, "Cancel project import");
+                });
+                SendMessageW(hwnd, WM_COMMAND, EDITOR_IMPORT, 0);
+                assert!(cancelled.load(Ordering::Relaxed));
+                STATE.with(|slot| {
+                    let mut state = slot.borrow_mut();
+                    let state = state.as_mut().unwrap();
+                    let result = state.editor_task.as_ref().unwrap().receiver.try_recv();
+                    assert_eq!(
+                        finish_editor_task(state, result),
+                        "Project import canceled; library was not changed."
+                    );
+                    assert!(state.library.is_empty());
+                    assert_eq!(text(state.video), OsString::from(folder));
+                    assert_eq!(
+                        text(state.editor_import),
+                        OsString::from("Import project folder...")
+                    );
+                });
+                assert_eq!(std::fs::read(settings_path).unwrap(), settings_before);
+                std::fs::remove_dir_all(fixture).unwrap();
+                println!("Queued project import cancellation check: commandHandled=true; libraryUnchanged=true; selectionUnchanged=true; settingsUnchanged=true");
                 assert_ne!(DestroyWindow(hwnd), 0);
                 assert_ne!(UnregisterClassW(class_name.as_ptr(), instance), 0);
                 println!("Drop message check: unicodePath=true; multipleRejected=true; folderPath=true; libraryUnchanged=true; noPlayerStarted=true");
