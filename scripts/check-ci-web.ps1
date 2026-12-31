@@ -954,14 +954,22 @@ try {
     }
     $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
     $previewProfile = $null
+    $editedPreviewProfile = $null
     $assignmentProfile = $null
     foreach ($marker in $markers) {
         $identity = Get-Content -Raw -LiteralPath $marker.FullName | ConvertFrom-Json
-        if ($identity.preview -eq $true) { $previewProfile = $marker.DirectoryName } else { $assignmentProfile = $marker.DirectoryName }
+        if ($identity.preview -eq $true -and $previewChild.CommandLine.Contains($marker.DirectoryName)) {
+            $previewProfile = $marker.DirectoryName
+        } elseif ($identity.preview -eq $true -and $editedWebPreview.CommandLine.Contains($marker.DirectoryName)) {
+            $editedPreviewProfile = $marker.DirectoryName
+        } elseif ($identity.preview -ne $true -and $beforeForget[0].CommandLine.Contains($marker.DirectoryName)) {
+            $assignmentProfile = $marker.DirectoryName
+        }
     }
     $restoreHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
-    if ($markers.Count -ne 2 -or $null -eq $previewProfile -or $null -eq $assignmentProfile -or
+    if ($markers.Count -ne 3 -or $null -eq $previewProfile -or $null -eq $editedPreviewProfile -or $null -eq $assignmentProfile -or
         $restoreHosts.Count -ne 1 -or -not $previewChild.CommandLine.Contains($previewProfile) -or
+        -not $editedWebPreview.CommandLine.Contains($editedPreviewProfile) -or
         -not $beforeForget[0].CommandLine.Contains($assignmentProfile) -or
         -not $newHost.CommandLine.Contains($assignmentProfile) -or
         -not $restoreHosts[0].CommandLine.Contains($assignmentProfile)) {
@@ -980,8 +988,8 @@ try {
     }
     if ($rotated -ne $secondPage) { throw 'HTML auto-change did not select the second page.' }
     $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
-    if ($markers.Count -ne 3) { throw 'Distinct HTML pages and preview did not receive separate profiles.' }
-    $otherProfiles = @($markers | Where-Object { $_.DirectoryName -ne $previewProfile -and $_.DirectoryName -ne $assignmentProfile })
+    if ($markers.Count -ne 4) { throw 'Distinct HTML pages and previews did not receive separate profiles.' }
+    $otherProfiles = @($markers | Where-Object { $_.DirectoryName -ne $previewProfile -and $_.DirectoryName -ne $editedPreviewProfile -and $_.DirectoryName -ne $assignmentProfile })
     if ($otherProfiles.Count -ne 1) { throw 'The rotated HTML profile could not be identified.' }
     $rotatedProfileReady = $false
     for ($i = 0; $i -lt 80 -and -not $rotatedProfileReady; $i++) {
