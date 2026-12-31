@@ -129,8 +129,8 @@ mod ui {
         },
         UI::{
             Controls::Dialogs::{
-                GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
-                OFN_PATHMUSTEXIST, OPENFILENAMEW,
+                CommDlgExtendedError, GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
+                OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
             },
             Controls::{SetScrollInfo, BST_CHECKED},
             Input::KeyboardAndMouse::{EnableWindow, GetFocus},
@@ -187,6 +187,7 @@ mod ui {
     const EDITOR_ASSETS: usize = 142;
     const EDITOR_CHECK: usize = 143;
     const EDITOR_IMPORT: usize = 144;
+    const EDITOR_ADD_ASSET: usize = 145;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -197,6 +198,12 @@ mod ui {
     const TRAY_EXIT: u32 = 203;
     const TRAY_PAUSE: u32 = 204;
     enum EditorOutcome {
+        AddedAsset {
+            base: PathBuf,
+            source_snapshot: OsString,
+            assets_snapshot: OsString,
+            result: Result<Option<String>, String>,
+        },
         Imported {
             field_snapshot: OsString,
             cancelled: Arc<AtomicBool>,
@@ -371,6 +378,7 @@ mod ui {
         editor_assets: HWND,
         editor_check: HWND,
         editor_import: HWND,
+        editor_add_asset: HWND,
         editor_base: Option<PathBuf>,
         editor_task: Option<EditorTask>,
         players: Sessions<Player>,
@@ -689,6 +697,41 @@ mod ui {
         if GetOpenFileNameW(&mut ofn) != 0 {
             SetWindowTextW(target, buffer.as_ptr());
         }
+    }
+    unsafe fn choose_project_asset(
+        owner: HWND,
+        project: &std::path::Path,
+    ) -> Result<Option<PathBuf>, String> {
+        let mut buffer = vec![0u16; 32768];
+        let filter: Vec<u16> = "All files\0*.*\0\0".encode_utf16().collect();
+        let initial: Vec<u16> = project
+            .parent()
+            .ok_or("Project folder is unavailable.")?
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrInitialDir = initial.as_ptr();
+        ofn.lpstrFile = buffer.as_mut_ptr();
+        ofn.nMaxFile = buffer.len() as u32;
+        ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if GetOpenFileNameW(&mut ofn) == 0 {
+            let error = CommDlgExtendedError();
+            return if error == 0 {
+                Ok(None)
+            } else {
+                Err(format!("Could not open the file picker (0x{error:08x})."))
+            };
+        }
+        let end = buffer
+            .iter()
+            .position(|&unit| unit == 0)
+            .ok_or("Selected file path is too long.")?;
+        Ok(Some(PathBuf::from(OsString::from_wide(&buffer[..end]))))
     }
     fn choose_folder(owner: HWND) -> Result<Option<PathBuf>, String> {
         struct ComGuard;
@@ -1923,6 +1966,7 @@ mod ui {
                 state.editor_assets,
                 state.editor_check,
                 state.editor_import,
+                state.editor_add_asset,
             ] {
                 EnableWindow(control, if busy { 0 } else { 1 });
             }
@@ -2120,6 +2164,46 @@ mod ui {
             Err(error) => format!("Could not start file check: {error}"),
         }
     }
+    fn start_add_project_asset(state: &mut State, base: PathBuf, selected: PathBuf) -> String {
+        if state.editor_task.is_some() {
+            return "A project operation is already running.".into();
+        }
+        if state.editor_base.as_ref() != Some(&base) {
+            return "Project editor changed; selected file was not added.".into();
+        }
+        let source_snapshot = unsafe { text(state.editor_source) };
+        let assets_snapshot = unsafe { text(state.editor_assets) };
+        let (Some(source), Some(assets)) = (source_snapshot.to_str(), assets_snapshot.to_str())
+        else {
+            return "Project source and asset paths must be Unicode.".into();
+        };
+        let source = source.to_owned();
+        let assets = assets.to_owned();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("wallpaper-project-asset".into())
+            .spawn(move || {
+                let result = project::append_selected_asset(&base, &selected, &source, &assets);
+                let _ = sender.send(EditorOutcome::AddedAsset {
+                    base,
+                    source_snapshot,
+                    assets_snapshot,
+                    result,
+                });
+            }) {
+            Ok(_) => {
+                state.editor_task = Some(EditorTask {
+                    receiver,
+                    cancel_export: None,
+                    cancel_check: None,
+                    cancel_import: None,
+                });
+                set_editor_busy(state, true);
+                "Checking selected project file...".into()
+            }
+            Err(error) => format!("Could not check selected file: {error}"),
+        }
+    }
     fn start_editor_import(state: &mut State, folder: PathBuf) -> String {
         if state.editor_task.is_some() {
             return "A project operation is already running.".into();
@@ -2217,6 +2301,32 @@ mod ui {
         }
         set_editor_busy(state, false);
         match result {
+            Ok(EditorOutcome::AddedAsset {
+                base,
+                source_snapshot,
+                assets_snapshot,
+                result,
+            }) => {
+                if state.editor_base.as_ref() != Some(&base)
+                    || unsafe { text(state.editor_source) } != source_snapshot
+                    || unsafe { text(state.editor_assets) } != assets_snapshot
+                {
+                    return "Project editor changed; selected file was not added.".into();
+                }
+                match result {
+                    Ok(Some(updated)) => {
+                        if unsafe { SetWindowTextW(state.editor_assets, wide(&updated).as_ptr()) }
+                            == 0
+                        {
+                            "Could not update the asset list.".into()
+                        } else {
+                            "Added file to the asset list. Save a copy to keep it.".into()
+                        }
+                    }
+                    Ok(None) => "That file is already the source or is listed as an asset.".into(),
+                    Err(error) => error,
+                }
+            }
             Ok(EditorOutcome::Loaded {
                 path,
                 result: Ok((title, source, assets)),
@@ -3180,6 +3290,17 @@ mod ui {
                     30,
                     EDITOR_IMPORT,
                 );
+                let editor_add_asset = control(
+                    hwnd,
+                    "BUTTON",
+                    "Add file...",
+                    WS_TABSTOP,
+                    250,
+                    1095,
+                    150,
+                    30,
+                    EDITOR_ADD_ASSET,
+                );
                 if monitor.is_null()
                     || battery.is_null()
                     || maximized.is_null()
@@ -3215,6 +3336,7 @@ mod ui {
                     || editor_assets.is_null()
                     || editor_check.is_null()
                     || editor_import.is_null()
+                    || editor_add_asset.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -3451,6 +3573,7 @@ mod ui {
                         editor_assets,
                         editor_check,
                         editor_import,
+                        editor_add_asset,
                         editor_base: None,
                         editor_task: None,
                         players: Sessions::default(),
@@ -3556,6 +3679,51 @@ mod ui {
                                 set_text(state.status, &message);
                             }
                         });
+                    }
+                    EDITOR_ADD_ASSET if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        let base = STATE.with(|slot| {
+                            let state = slot.borrow();
+                            let state = state.as_ref()?;
+                            let message = if state.editor_task.is_some() {
+                                Some("A project operation is already running.")
+                            } else if state.editor_base.is_none() {
+                                Some("Load a project before adding files.")
+                            } else {
+                                None
+                            };
+                            if let Some(message) = message {
+                                set_text(state.status, message);
+                                None
+                            } else {
+                                state.editor_base.clone()
+                            }
+                        });
+                        if let Some(base) = base {
+                            STATE.with(|slot| {
+                                if let Some(state) = slot.borrow().as_ref() {
+                                    set_text(state.status, "Choose a project file to add.");
+                                }
+                            });
+                            match choose_project_asset(hwnd, &base) {
+                                Ok(Some(selected)) => STATE.with(|slot| {
+                                    if let Some(state) = slot.borrow_mut().as_mut() {
+                                        let message =
+                                            start_add_project_asset(state, base, selected);
+                                        set_text(state.status, &message);
+                                    }
+                                }),
+                                Ok(None) => STATE.with(|slot| {
+                                    if let Some(state) = slot.borrow().as_ref() {
+                                        set_text(state.status, "No project file was selected.");
+                                    }
+                                }),
+                                Err(error) => STATE.with(|slot| {
+                                    if let Some(state) = slot.borrow().as_ref() {
+                                        set_text(state.status, &error);
+                                    }
+                                }),
+                            }
+                        }
                     }
                     EDITOR_IMPORT if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
                         let (cancelled, busy, readable) = STATE.with(|slot| {

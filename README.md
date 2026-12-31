@@ -48,7 +48,12 @@ content only. Projects currently contain one source; a layer-based scene editor
 is not implemented. This format is experimental and may change.
 
 To export a project, load it in the editor and list any additional files as
-relative paths, one per line. Choose **Export project...** and select a parent
+relative paths, one per line. **Add file...** selects one existing file inside
+the project folder and adds its relative path to the list; it does not copy the
+file or save the project. Duplicate paths are skipped. The path check runs in
+the background; the editor waits for it to finish. Files reached through links
+must resolve inside the folder.
+Choose **Export project...** and select a parent
 folder. The app creates a new numbered folder containing `project.rlwp`, the
 source, and only the additional files listed. It never replaces an existing
 export. The list is stored in version 2 edited copies and exported projects;

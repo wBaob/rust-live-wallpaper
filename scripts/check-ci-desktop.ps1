@@ -1957,6 +1957,56 @@ try {
             [WallpaperWindowProbe]::ControlText($appWindow, 139) -eq 'animation.gif'
     }
     if (-not $editorLoaded) { throw 'Project fields did not load in the editor.' }
+    $assetPickerSettings = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    $assetCases = @(
+        @{ Path=$exportExtra; Status='Added file to the asset list. Save a copy to keep it.' },
+        @{ Path=$exportExtra; Status='That file is already the source or is listed as an asset.' },
+        @{ Path=$fixture; Status='That file is already the source or is listed as an asset.' },
+        @{ Path=$videoFixture; Status='Selected file must be inside the project folder.' }
+    )
+    foreach ($assetCase in $assetCases) {
+        if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 145)) { throw 'Could not open the project asset picker.' }
+        $assetDialog = [IntPtr]::Zero
+        for ($i = 0; $i -lt 40 -and $assetDialog -eq [IntPtr]::Zero; $i++) {
+            Start-Sleep -Milliseconds 250
+            $assetDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow)
+        }
+        try {
+            if ($assetDialog -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::ChooseFilePickerPath($assetDialog, $assetCase.Path)) {
+                throw 'Could not select a project asset fixture.'
+            }
+            $assetChecked = $false
+            for ($i = 0; $i -lt 80 -and -not $assetChecked; $i++) {
+                Start-Sleep -Milliseconds 250
+                $assetChecked = [WallpaperWindowProbe]::ControlEnabled($appWindow, 145) -and
+                    [WallpaperWindowProbe]::ControlStatus($appWindow) -eq $assetCase.Status
+            }
+            if (-not $assetChecked -or [WallpaperWindowProbe]::ControlText($appWindow, 142) -ne 'export-extra.txt') {
+                throw ('Project asset picker did not preserve the expected list; status=' + [WallpaperWindowProbe]::ControlStatus($appWindow))
+            }
+        } finally {
+            if ([WallpaperWindowProbe]::WindowExists($assetDialog)) { [void][WallpaperWindowProbe]::CloseDialog($assetDialog) }
+        }
+    }
+    if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 145)) { throw 'Could not open the project asset picker for cancellation.' }
+    $assetCancelDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $assetCancelDialog -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $assetCancelDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow)
+    }
+    if ($assetCancelDialog -eq [IntPtr]::Zero) { throw 'Project asset picker did not open for cancellation.' }
+    [void][WallpaperWindowProbe]::CloseDialog($assetCancelDialog)
+    $assetPickerCanceled = $false
+    for ($i = 0; $i -lt 40 -and -not $assetPickerCanceled; $i++) {
+        Start-Sleep -Milliseconds 250
+        $assetPickerCanceled = -not [WallpaperWindowProbe]::WindowExists($assetCancelDialog) -and
+            [WallpaperWindowProbe]::ControlStatus($appWindow) -eq 'No project file was selected.'
+    }
+    if (-not $assetPickerCanceled -or [WallpaperWindowProbe]::ControlText($appWindow, 142) -ne 'export-extra.txt' -or
+        (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -ne $assetPickerSettings) {
+        throw 'Project asset picker cancellation changed the list or saved settings.'
+    }
+    Write-Output 'Project asset picker: added=True; duplicateSkipped=True; outsideRejected=True; canceled=True; listAndSettingsKept=True'
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 139, '../escape.gif') -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 140)) { throw 'Could not test an invalid project source.' }
     $invalidRejected = $false
@@ -1970,7 +2020,6 @@ try {
     if ((Test-Path -LiteralPath $editedProject) -or
         -not [WallpaperWindowProbe]::SetControlText($appWindow, 138, 'Edited') -or
         -not [WallpaperWindowProbe]::SetControlText($appWindow, 139, 'animation-second.gif') -or
-        -not [WallpaperWindowProbe]::SetControlText($appWindow, 142, 'export-extra.txt') -or
         -not [WallpaperWindowProbe]::ClickControl($appWindow, 140)) { throw 'Could not request edited project copy.' }
     $changedWhileSaving = -not [WallpaperWindowProbe]::ControlEnabled($appWindow, 140)
     if ($changedWhileSaving -and -not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $fixture)) { throw 'Could not change selection while saving.' }

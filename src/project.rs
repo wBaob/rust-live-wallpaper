@@ -238,6 +238,76 @@ pub fn relative_asset(value: &str) -> Result<PathBuf, String> {
     Ok(result)
 }
 
+/// Add one existing file to the editor's asset list without writing the project.
+pub fn append_selected_asset(
+    project: &Path,
+    selected: &Path,
+    source: &str,
+    assets: &str,
+) -> Result<Option<String>, String> {
+    if !is_project(project) || !project.is_absolute() || !selected.is_absolute() {
+        return Err("Choose a project and an absolute file path first.".into());
+    }
+    if assets.len() > 65536 {
+        return Err("Asset list is too large.".into());
+    }
+    let folder = project.parent().ok_or("Project folder is unavailable.")?;
+    let root = folder
+        .canonicalize()
+        .map_err(|error| format!("Could not open project folder: {error}"))?;
+    let file =
+        File::open(selected).map_err(|error| format!("Could not open selected file: {error}"))?;
+    let opened = opened_file_path(&file)
+        .map_err(|error| format!("Could not verify selected file: {error}"))?;
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Err("Choose an accessible regular file.".into());
+    }
+    let relative = opened
+        .strip_prefix(&root)
+        .map_err(|_| "Selected file must be inside the project folder.")?;
+    let value = relative
+        .to_str()
+        .ok_or("Selected file path must be Unicode.")?;
+    let relative = relative_asset(value)?;
+    if settings::same_library_entry(&relative, Path::new("project.rlwp")) {
+        return Err("This file conflicts with the exported project file.".into());
+    }
+    let matches_selected = |item: &Path| {
+        settings::same_library_entry(item, &relative)
+            || folder
+                .join(item)
+                .canonicalize()
+                .is_ok_and(|resolved| settings::same_library_entry(&resolved, &opened))
+    };
+    if relative_asset(source)
+        .ok()
+        .is_some_and(|item| matches_selected(&item))
+    {
+        return Ok(None);
+    }
+    let mut count = 0usize;
+    for line in assets.lines().filter(|line| !line.is_empty()) {
+        let item = relative_asset(line)
+            .map_err(|_| "Fix the existing asset paths before adding another file.")?;
+        if matches_selected(&item) {
+            return Ok(None);
+        }
+        count += 1;
+    }
+    if count >= 511 {
+        return Err("A project may list at most 511 extra files.".into());
+    }
+    let mut result = assets.to_owned();
+    if !result.is_empty() && !result.ends_with('\n') {
+        result.push_str("\r\n");
+    }
+    result.push_str(value);
+    if result.len() > 65536 {
+        return Err("Asset list is too large.".into());
+    }
+    Ok(Some(result))
+}
+
 fn validate_descriptor(descriptor: &Descriptor) -> Result<(), String> {
     match (descriptor.version, descriptor.assets.is_some()) {
         (1, false) | (2, true) => {}
@@ -579,6 +649,75 @@ mod tests {
     };
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     #[test]
+    fn selected_asset_stays_inside_project_and_preserves_existing_text() {
+        use std::{os::windows::process::CommandExt, process::Command};
+        let root = std::env::temp_dir().join(format!(
+            "wallpaper-asset-picker-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let folder = root.join("project");
+        fs::create_dir_all(folder.join("assets")).unwrap();
+        let source = folder.join("scene.html");
+        let asset = folder.join("assets").join("style.css");
+        let outside = root.join("outside.css");
+        let manifest = folder.join("scene.rlwp");
+        fs::write(&source, b"source").unwrap();
+        fs::write(&asset, b"asset").unwrap();
+        fs::write(&outside, b"outside").unwrap();
+        fs::write(&manifest, b"original descriptor").unwrap();
+        let alias = folder.join("alias");
+        let linked = Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&alias)
+            .arg(folder.join("assets"))
+            .creation_flags(0x08000000)
+            .status()
+            .unwrap();
+        assert!(linked.success());
+        let added = append_selected_asset(&manifest, &asset, "scene.html", "first.css")
+            .unwrap()
+            .unwrap();
+        assert_eq!(added, "first.css\r\nassets\\style.css");
+        assert!(
+            append_selected_asset(&manifest, &asset, "scene.html", &added)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            append_selected_asset(&manifest, &asset, "scene.html", "alias/style.css")
+                .unwrap()
+                .is_none()
+        );
+        assert!(append_selected_asset(&manifest, &source, "SCENE.HTML", "")
+            .unwrap()
+            .is_none());
+        assert!(append_selected_asset(&manifest, &outside, "scene.html", "").is_err());
+        assert!(append_selected_asset(&manifest, &asset, "scene.html", "../bad").is_err());
+        let full_list = (0..511)
+            .map(|index| format!("other-{index}.txt"))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        assert!(append_selected_asset(&manifest, &asset, "scene.html", &full_list).is_err());
+        let single = append_selected_asset(&manifest, &asset, "scene.html", "")
+            .unwrap()
+            .unwrap();
+        let saved = save_edited_copy(&manifest, "Scene", "scene.html", &single).unwrap();
+        assert_eq!(read_for_edit(&saved).unwrap().2, "assets\\style.css");
+        let (_, paths) = prepare_export(&saved, "Scene", "scene.html", &single).unwrap();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("scene.html"),
+                PathBuf::from("assets\\style.css")
+            ]
+        );
+        assert_eq!(fs::read(&manifest).unwrap(), b"original descriptor");
+        assert_eq!(fs::read(&asset).unwrap(), b"asset");
+        fs::remove_dir(alias).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn import_requires_source_but_allows_unavailable_extra_assets() {
         let source = Path::new("scene.html");
         let missing_extra = FileInspection {
@@ -622,6 +761,9 @@ mod tests {
         )
         .unwrap();
         assert!(resolve(&manifest).is_err());
+        assert!(
+            append_selected_asset(&manifest, &link.join("scene.gif"), "scene.gif", "").is_err()
+        );
         let report = inspect_files(
             &manifest,
             "Test",
