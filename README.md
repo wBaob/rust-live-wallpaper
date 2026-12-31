@@ -320,9 +320,8 @@ In PowerShell 7 on Windows with Rust, Cargo, the matching target toolchain, and 
 
 For a GNU toolchain, use `x86_64-pc-windows-gnu` with GCC available. The script
 reads GCC's linker-driver specs to prevent an extra default manifest in the HTML
-host; an unrecognized default-manifest rule stops packaging for review. Direct
-`cargo build` commands do not apply this packaging workaround. The script checks
-that the packaged HTML host has one manifest with the required settings.
+host; an unrecognized default-manifest rule stops the build for review. The script
+checks that the packaged HTML host has one manifest with the required settings.
 
 The script builds the control, video and HTML hosts, downloads a pinned WebView2
 SDK archive, verifies its hash, and packages the x64 loader with its license and

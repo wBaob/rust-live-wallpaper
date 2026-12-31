@@ -17,8 +17,6 @@ $parent = [IO.Path]::GetDirectoryName($destination)
 
 Push-Location $repo
 $previousEncoded = [Environment]::GetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', 'Process')
-$previousGnuLinker = [Environment]::GetEnvironmentVariable('CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER', 'Process')
-$temporarySpecs = $null
 try {
     $sysroot = (& rustc --print sysroot).Trim()
     if ($LASTEXITCODE -ne 0) { throw "Cannot find Rust sysroot ($LASTEXITCODE)." }
@@ -35,30 +33,7 @@ try {
     [Environment]::SetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', ($flags -join [char]31), 'Process')
     & cargo build --locked --release --target $Target --bin wallpaper-control --bin video-experiment
     if ($LASTEXITCODE -ne 0) { throw "Cargo build failed ($LASTEXITCODE)." }
-    $webLinkArgs = @()
-    if ($Target -eq 'x86_64-pc-windows-gnu') {
-        # Preserve the compiler's endfile options while omitting its automatically
-        # injected manifest; the web host supplies the combined manifest itself.
-        $gnuLinker = if ($previousGnuLinker) { $previousGnuLinker } else { 'gcc' }
-        $linkerCommand = Get-Command $gnuLinker -CommandType Application -ErrorAction Stop
-        $gnuLinker = $linkerCommand.Source
-        [Environment]::SetEnvironmentVariable('CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER', $gnuLinker, 'Process')
-        $specs = (& $gnuLinker -dumpspecs | Out-String)
-        if ($LASTEXITCODE -ne 0) { throw 'The GNU linker driver could not report its GCC specs.' }
-        $endfile = [regex]::Match($specs, '(?m)^\*endfile:\s*\r?\n([^\r\n]+)')
-        if (-not $endfile.Success) { throw 'Could not find the GCC endfile spec.' }
-        $original = $endfile.Groups[1].Value
-        $defaultManifest = '%{!shared:%:if-exists(default-manifest.o%s)}'
-        if ($original.Contains($defaultManifest)) {
-            $temporarySpecs = Join-Path $parent ('.wallpaper-gcc-specs-' + [Guid]::NewGuid().ToString('N') + '.tmp')
-            $modified = $original.Replace($defaultManifest, '')
-            [IO.File]::WriteAllText($temporarySpecs, "*endfile:`n$modified`n", [Text.Encoding]::ASCII)
-            $webLinkArgs = @('-C', "link-arg=-specs=$temporarySpecs")
-        } elseif ($original.Contains('default-manifest.o')) {
-            throw 'Unrecognized GCC default-manifest rule; cannot safely build the web host.'
-        }
-    }
-    & cargo rustc --locked --release --target $Target --features web-experiment --bin web-experiment -- @webLinkArgs
+    & cargo build --locked --release --target $Target --features web-experiment --bin web-experiment
     if ($LASTEXITCODE -ne 0) { throw "Web host build failed ($LASTEXITCODE)." }
     $metadataText = & cargo metadata --locked --format-version 1 --features web-experiment
     if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed ($LASTEXITCODE)." }
@@ -274,8 +249,6 @@ namespace WallpaperPackage {
     Write-Output "Created and verified: $destination"
     Write-Output "SHA-256: $((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant())"
 } finally {
-    if ($temporarySpecs -and [IO.File]::Exists($temporarySpecs)) { [IO.File]::Delete($temporarySpecs) }
-    [Environment]::SetEnvironmentVariable('CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER', $previousGnuLinker, 'Process')
     [Environment]::SetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', $previousEncoded, 'Process')
     Pop-Location
 }
