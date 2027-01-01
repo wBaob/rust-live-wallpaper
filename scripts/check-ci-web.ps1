@@ -950,6 +950,7 @@ try {
         $abStart.FileName = $exe
         $abStart.UseShellExecute = $false
         $abStart.CreateNoWindow = $true
+        $abStart.RedirectStandardInput = $true
         $abStart.RedirectStandardOutput = $true
         $abStart.RedirectStandardError = $true
         foreach ($argument in @($abPage, $abProfile, '--stay')) { [void]$abStart.ArgumentList.Add($argument) }
@@ -980,7 +981,8 @@ try {
             Write-WebMeasurement ('fade-ab-' + ($trial + 1) + '-' + $variant) $abFirst $abLast
             Write-Output ('Fade AB visual: trial=' + ($trial + 1) + '; variant=' + $variant + '; sequence=' + $abSequence)
         } finally {
-            if (-not $abProcess.HasExited) { $abProcess.Kill(); $abProcess.WaitForExit() }
+            $abProcess.StandardInput.Close()
+            if (-not $abProcess.WaitForExit(10000)) { $abProcess.Kill(); $abProcess.WaitForExit() }
             if ($abError.IsCompleted) {
                 $abDiagnostic = $abError.GetAwaiter().GetResult()
                 if ($abDiagnostic) { Write-Output ('Fade AB stderr: ' + $abDiagnostic) }
