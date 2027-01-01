@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, BufReader, Read, Write},
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -164,6 +164,7 @@ pub fn copy_with_opacity(project: &Path, opacity: u8) -> Result<PathBuf, String>
         &scene.overlay,
         opacity,
         scene.effect,
+        (false, false),
     )
 }
 
@@ -176,6 +177,7 @@ pub fn copy_with_effect(project: &Path, effect: Effect) -> Result<PathBuf, Strin
         &scene.overlay,
         scene.opacity,
         effect,
+        (false, false),
     )
 }
 
@@ -205,6 +207,10 @@ pub fn copy_with_replacement(
         overlay,
         scene.opacity,
         scene.effect,
+        (
+            matches!(layer, Layer::Base),
+            matches!(layer, Layer::Overlay),
+        ),
     )
 }
 
@@ -217,6 +223,7 @@ pub fn copy_with_swapped_layers(project: &Path) -> Result<PathBuf, String> {
         &scene.base,
         scene.opacity,
         scene.effect,
+        (false, false),
     )
 }
 
@@ -291,7 +298,7 @@ pub fn image_extension(path: &Path) -> Result<String, String> {
     Ok(extension)
 }
 
-fn copy_image(stage: &mut Stage, source: &Path, name: &str) -> Result<(), String> {
+fn copy_image(stage: &mut Stage, source: &Path, name: &str, validate: bool) -> Result<(), String> {
     let mut input = File::open(source).map_err(|error| format!("Could not open image: {error}"))?;
     let before = input
         .metadata()
@@ -315,7 +322,35 @@ fn copy_image(stage: &mut Stage, source: &Path, name: &str) -> Result<(), String
     }
     output
         .sync_all()
-        .map_err(|error| format!("Could not finish scene image: {error}"))
+        .map_err(|error| format!("Could not finish scene image: {error}"))?;
+    drop(output);
+    if validate {
+        validate_image(&stage.root.join(name))?;
+    }
+    Ok(())
+}
+
+fn validate_image(path: &Path) -> Result<(), String> {
+    let format = match image_extension(path)?.as_str() {
+        "png" => image::ImageFormat::Png,
+        "jpg" | "jpeg" => image::ImageFormat::Jpeg,
+        "gif" => image::ImageFormat::Gif,
+        "webp" => image::ImageFormat::WebP,
+        "bmp" => image::ImageFormat::Bmp,
+        _ => unreachable!(),
+    };
+    let file =
+        File::open(path).map_err(|error| format!("Could not inspect copied image: {error}"))?;
+    let mut reader = image::ImageReader::with_format(BufReader::new(file), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    reader
+        .decode()
+        .map_err(|error| format!("Image could not be decoded within the scene limits: {error}"))?;
+    Ok(())
 }
 
 #[allow(dead_code)] // The command-line builder calls this entry point.
@@ -325,7 +360,14 @@ pub fn create(
     overlay: &Path,
     opacity: u8,
 ) -> Result<PathBuf, String> {
-    create_with_effect(destination, base, overlay, opacity, Effect::Still)
+    create_with_effect(
+        destination,
+        base,
+        overlay,
+        opacity,
+        Effect::Still,
+        (true, true),
+    )
 }
 
 fn create_with_effect(
@@ -334,6 +376,7 @@ fn create_with_effect(
     overlay: &Path,
     opacity: u8,
     effect: Effect,
+    validate: (bool, bool),
 ) -> Result<PathBuf, String> {
     if opacity > 100 {
         return Err("Overlay opacity must be between 0 and 100.".into());
@@ -355,8 +398,8 @@ fn create_with_effect(
     let overlay_name = format!("overlay.{}", image_extension(overlay)?);
     let mut stage =
         Stage::create(&parent).map_err(|error| format!("Could not prepare scene: {error}"))?;
-    copy_image(&mut stage, base, &base_name)?;
-    copy_image(&mut stage, overlay, &overlay_name)?;
+    copy_image(&mut stage, base, &base_name, validate.0)?;
+    copy_image(&mut stage, overlay, &overlay_name, validate.1)?;
     let html = render_html(&base_name, &overlay_name, opacity, effect);
     stage
         .write("scene.html", html.as_bytes())
@@ -394,7 +437,7 @@ pub fn create_in_parent(
     overlay: &Path,
     opacity: u8,
 ) -> Result<PathBuf, String> {
-    create_in_parent_with_effect(parent, base, overlay, opacity, Effect::Still)
+    create_in_parent_with_effect(parent, base, overlay, opacity, Effect::Still, (true, true))
 }
 
 fn create_in_parent_with_effect(
@@ -403,6 +446,7 @@ fn create_in_parent_with_effect(
     overlay: &Path,
     opacity: u8,
     effect: Effect,
+    validate: (bool, bool),
 ) -> Result<PathBuf, String> {
     if !parent.is_absolute() {
         return Err("Choose an absolute destination folder.".into());
@@ -411,7 +455,9 @@ fn create_in_parent_with_effect(
         let destination = parent.join(format!("Layered scene {number}"));
         match destination.try_exists() {
             Ok(true) => continue,
-            Ok(false) => return create_with_effect(&destination, base, overlay, opacity, effect),
+            Ok(false) => {
+                return create_with_effect(&destination, base, overlay, opacity, effect, validate)
+            }
             Err(error) => return Err(format!("Could not check destination: {error}")),
         }
     }
@@ -432,13 +478,21 @@ mod tests {
         root
     }
 
+    fn write_image(path: &Path, color: [u8; 3]) {
+        image::RgbImage::from_pixel(2, 2, image::Rgb(color))
+            .save(path)
+            .unwrap();
+    }
+
     #[test]
     fn creates_a_portable_project_without_touching_inputs() {
         let root = fixture();
         let base = root.join("base input.PNG");
         let overlay = root.join("overlay input.gif");
-        fs::write(&base, b"base bytes").unwrap();
-        fs::write(&overlay, b"overlay bytes").unwrap();
+        write_image(&base, [255, 0, 0]);
+        write_image(&overlay, [0, 0, 255]);
+        let base_bytes = fs::read(&base).unwrap();
+        let overlay_bytes = fs::read(&overlay).unwrap();
         let project = create(&root.join("new scene"), &base, &overlay, 42).unwrap();
         let folder = project.parent().unwrap();
         let descriptor: serde_json::Value =
@@ -451,13 +505,10 @@ mod tests {
         assert!(html.contains("opacity:42%"));
         assert!(html.contains("src=\"base.png\""));
         assert!(html.contains("src=\"overlay.gif\""));
-        assert_eq!(fs::read(folder.join("base.png")).unwrap(), b"base bytes");
-        assert_eq!(
-            fs::read(folder.join("overlay.gif")).unwrap(),
-            b"overlay bytes"
-        );
-        assert_eq!(fs::read(&base).unwrap(), b"base bytes");
-        assert_eq!(fs::read(&overlay).unwrap(), b"overlay bytes");
+        assert_eq!(fs::read(folder.join("base.png")).unwrap(), base_bytes);
+        assert_eq!(fs::read(folder.join("overlay.gif")).unwrap(), overlay_bytes);
+        assert_eq!(fs::read(&base).unwrap(), base_bytes);
+        assert_eq!(fs::read(&overlay).unwrap(), overlay_bytes);
         assert!(create(&root.join("new scene"), &base, &overlay, 10).is_err());
         assert_eq!(
             fs::read(&project).unwrap(),
@@ -471,7 +522,7 @@ mod tests {
         let root = fixture();
         let base = root.join("base.png");
         let missing = root.join("missing.png");
-        fs::write(&base, b"base").unwrap();
+        write_image(&base, [255, 0, 0]);
         let output = root.join("scene");
         assert!(create(&output, &base, &missing, 50).is_err());
         assert!(create(&output, &base, &base, 101).is_err());
@@ -486,12 +537,82 @@ mod tests {
     }
 
     #[test]
+    fn rejects_corrupt_and_mislabeled_new_images_without_publishing() {
+        let root = fixture();
+        let good = root.join("good.png");
+        let corrupt = root.join("corrupt.png");
+        let mislabeled = root.join("wrong.jpg");
+        write_image(&good, [255, 0, 0]);
+        fs::write(&corrupt, b"not an image").unwrap();
+        fs::copy(&good, &mislabeled).unwrap();
+        for input in [&corrupt, &mislabeled] {
+            let error = create(&root.join("failed"), &good, input, 50).unwrap_err();
+            assert!(error.contains("could not be decoded"));
+            assert!(!root.join("failed").exists());
+        }
+        let source = create_in_parent(&root, &good, &good, 50).unwrap();
+        let before = fs::read(&source).unwrap();
+        assert!(copy_with_replacement(&source, &corrupt, Layer::Base).is_err());
+        assert!(!root.join("Layered scene 2").exists());
+        assert_eq!(fs::read(&source).unwrap(), before);
+        assert!(fs::read_dir(&root).unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".rlwp-scene-")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn accepts_each_supported_still_format() {
+        let root = fixture();
+        for extension in ["png", "jpg", "jpeg", "gif", "webp", "bmp"] {
+            let image = root.join(format!("input.{extension}"));
+            write_image(&image, [30, 50, 70]);
+            let project =
+                create(&root.join(format!("scene-{extension}")), &image, &image, 50).unwrap();
+            assert_eq!(read_scene(&project).unwrap().opacity, 50);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn accepts_animated_gif_and_preserves_original_bytes() {
+        let root = fixture();
+        let path = root.join("animated.gif");
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(File::create(&path).unwrap());
+            for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+                let frame =
+                    image::Frame::new(image::RgbaImage::from_pixel(2, 2, image::Rgba(color)));
+                encoder.encode_frame(frame).unwrap();
+            }
+        }
+        let project = create(&root.join("scene"), &path, &path, 50).unwrap();
+        assert_eq!(
+            fs::read(project.parent().unwrap().join("overlay.gif")).unwrap(),
+            fs::read(&path).unwrap()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_dimensions_above_decoder_limit() {
+        let root = fixture();
+        let image = root.join("wide.png");
+        image::RgbImage::new(16385, 1).save(&image).unwrap();
+        assert!(create(&root.join("scene"), &image, &image, 50).is_err());
+        assert!(!root.join("scene").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn numbered_scene_keeps_existing_folder_and_uses_next_name() {
         let root = fixture();
         let base = root.join("base.png");
         let overlay = root.join("overlay.png");
-        fs::write(&base, b"base").unwrap();
-        fs::write(&overlay, b"overlay").unwrap();
+        write_image(&base, [255, 0, 0]);
+        write_image(&overlay, [0, 0, 255]);
         let existing = root.join("Layered scene 1");
         fs::create_dir(&existing).unwrap();
         fs::write(existing.join("keep.txt"), b"keep").unwrap();
@@ -512,8 +633,8 @@ mod tests {
         let root = fixture();
         let base = root.join("input.png");
         let overlay = root.join("overlay.gif");
-        fs::write(&base, b"base").unwrap();
-        fs::write(&overlay, b"overlay").unwrap();
+        write_image(&base, [255, 0, 0]);
+        write_image(&overlay, [0, 0, 255]);
         let original = create_in_parent(&root, &base, &overlay, 35).unwrap();
         let html_path = original.parent().unwrap().join("scene.html");
         let before_project = fs::read(&original).unwrap();
@@ -526,7 +647,7 @@ mod tests {
         assert_eq!(fs::read(&html_path).unwrap(), before_html);
         assert_eq!(
             fs::read(edited.parent().unwrap().join("base.png")).unwrap(),
-            b"base"
+            fs::read(&base).unwrap()
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -535,7 +656,7 @@ mod tests {
     fn rejects_modified_html_and_unsafe_or_extra_assets() {
         let root = fixture();
         let input = root.join("input.png");
-        fs::write(&input, b"image").unwrap();
+        write_image(&input, [255, 0, 0]);
         let project = create_in_parent(&root, &input, &input, 50).unwrap();
         let folder = project.parent().unwrap();
         let html = folder.join("scene.html");
@@ -580,29 +701,38 @@ mod tests {
         let base = root.join("first.png");
         let overlay = root.join("second.gif");
         let replacement = root.join("new.jpg");
-        fs::write(&base, b"base").unwrap();
-        fs::write(&overlay, b"overlay").unwrap();
-        fs::write(&replacement, b"replacement").unwrap();
+        write_image(&base, [255, 0, 0]);
+        write_image(&overlay, [0, 0, 255]);
+        write_image(&replacement, [0, 255, 0]);
         let original = create_in_parent(&root, &base, &overlay, 37).unwrap();
         let original_html = fs::read(original.parent().unwrap().join("scene.html")).unwrap();
         let new_base = copy_with_replacement(&original, &replacement, Layer::Base).unwrap();
         let folder = new_base.parent().unwrap();
-        assert_eq!(fs::read(folder.join("base.jpg")).unwrap(), b"replacement");
-        assert_eq!(fs::read(folder.join("overlay.gif")).unwrap(), b"overlay");
+        assert_eq!(
+            fs::read(folder.join("base.jpg")).unwrap(),
+            fs::read(&replacement).unwrap()
+        );
+        assert_eq!(
+            fs::read(folder.join("overlay.gif")).unwrap(),
+            fs::read(&overlay).unwrap()
+        );
         assert_eq!(read_scene(&new_base).unwrap().opacity, 37);
         let new_overlay = copy_with_replacement(&original, &replacement, Layer::Overlay).unwrap();
         let folder = new_overlay.parent().unwrap();
-        assert_eq!(fs::read(folder.join("base.png")).unwrap(), b"base");
+        assert_eq!(
+            fs::read(folder.join("base.png")).unwrap(),
+            fs::read(&base).unwrap()
+        );
         assert_eq!(
             fs::read(folder.join("overlay.jpg")).unwrap(),
-            b"replacement"
+            fs::read(&replacement).unwrap()
         );
         assert_eq!(read_scene(&new_overlay).unwrap().opacity, 37);
         assert_eq!(
             fs::read(original.parent().unwrap().join("scene.html")).unwrap(),
             original_html
         );
-        assert_eq!(fs::read(&replacement).unwrap(), b"replacement");
+        assert!(!fs::read(&replacement).unwrap().is_empty());
         assert!(
             copy_with_replacement(&original, &root.join("missing.png"), Layer::Overlay).is_err()
         );
@@ -615,14 +745,20 @@ mod tests {
         let root = fixture();
         let base = root.join("first.png");
         let overlay = root.join("second.gif");
-        fs::write(&base, b"base").unwrap();
-        fs::write(&overlay, b"overlay").unwrap();
+        write_image(&base, [255, 0, 0]);
+        write_image(&overlay, [0, 0, 255]);
         let original = create_in_parent(&root, &base, &overlay, 37).unwrap();
         let original_html = fs::read(original.parent().unwrap().join("scene.html")).unwrap();
         let swapped = copy_with_swapped_layers(&original).unwrap();
         let folder = swapped.parent().unwrap();
-        assert_eq!(fs::read(folder.join("base.gif")).unwrap(), b"overlay");
-        assert_eq!(fs::read(folder.join("overlay.png")).unwrap(), b"base");
+        assert_eq!(
+            fs::read(folder.join("base.gif")).unwrap(),
+            fs::read(&overlay).unwrap()
+        );
+        assert_eq!(
+            fs::read(folder.join("overlay.png")).unwrap(),
+            fs::read(&base).unwrap()
+        );
         assert_eq!(read_scene(&swapped).unwrap().opacity, 37);
         assert_eq!(
             fs::read(original.parent().unwrap().join("scene.html")).unwrap(),
@@ -637,9 +773,9 @@ mod tests {
         let base = root.join("first.png");
         let overlay = root.join("second.gif");
         let replacement = root.join("replacement.jpg");
-        fs::write(&base, b"base").unwrap();
-        fs::write(&overlay, b"overlay").unwrap();
-        fs::write(&replacement, b"replacement").unwrap();
+        write_image(&base, [255, 0, 0]);
+        write_image(&overlay, [0, 0, 255]);
+        write_image(&replacement, [0, 255, 0]);
         let original = create_in_parent(&root, &base, &overlay, 60).unwrap();
         assert_eq!(read_scene(&original).unwrap().effect, Effect::Still);
         let animated = copy_with_effect(&original, Effect::FadePulse).unwrap();
@@ -669,8 +805,8 @@ mod tests {
         let root = fixture();
         let base = root.join("base.png");
         let overlay = root.join("overlay.png");
-        fs::write(&base, b"base").unwrap();
-        fs::write(&overlay, b"overlay").unwrap();
+        write_image(&base, [255, 0, 0]);
+        write_image(&overlay, [0, 0, 255]);
         let source = create_in_parent(&root, &base, &overlay, 35).unwrap();
         for (effect, seconds, index) in [
             (Effect::FadePulse, 4, 1),

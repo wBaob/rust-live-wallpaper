@@ -55,6 +55,9 @@ numbered scene with the project's saved opacity; an unsaved value in the opacity
 field is not applied. Both images in the original scene must be available.
 Swap layers in copy exchanges the images in a new scene. The saved opacity
 applies to the new top layer and the original stays unchanged.
+New and replacement images must decode in their named format, with dimensions
+no larger than 16,384 pixels per side. Animated images are checked on their first
+frame only. Existing scene images are not revalidated when copied.
 Top animation offers Still and Fade pulse cycles of 2, 4, or 8 seconds. Save animation copy
 creates a new scene where the top layer fades between its saved opacity and
 transparent. The saved opacity, not an unsaved field value, is used. Load layer

@@ -104,8 +104,12 @@ images into that folder and creates `project.rlwp` and `scene.html`. Select the
 project in the control window to preview or start it, or import the folder into
 the library. The source images are not changed. Both layers fill the display
 with `cover` scaling, which can crop their edges. Supported filename extensions
-are PNG, JPEG, GIF, WebP and BMP, with a 256 MiB limit per image. The command
-does not verify that the image contents decode correctly. Animated images can
+are PNG, JPEG, GIF, WebP and BMP, with a 256 MiB file limit per image. New and
+replacement images must decode in the selected format, with dimensions at most
+16,384 pixels in each direction. The decoder also applies a best-effort 256 MiB
+allocation limit; some decoder allocations may exceed it. For animated images,
+this checks the first frame only, so later frames can still fail. Existing scene
+assets are not revalidated when a scene is copied. Animated images can
 animate if supported by WebView2; their frame timing cannot be edited here.
 
 The resulting project uses the existing version 2 format and lists both images

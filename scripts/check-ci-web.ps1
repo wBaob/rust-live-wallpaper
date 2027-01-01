@@ -813,6 +813,19 @@ try {
     Write-Output ('Edited layered project preview: loaded=' + $layerOpacityLoaded + '; mixed=' + $editedLayerMixed + '; originalKept=True; samples=' + ($editedLayerSamples -join '|') + '; status=' + $editedLayerStatus)
     if (-not $editedLayerMixed -or [WebPreviewProbe]::Exists($editedLayerWindow)) { throw 'Edited layered project preview did not render or close.' }
     $replacementSourceHash = (Get-FileHash -LiteralPath $editedLayerHtml -Algorithm SHA256).Hash
+    $badImage = Join-Path $work 'corrupt-image.png'
+    [IO.File]::WriteAllText($badImage, 'not a PNG image')
+    if (-not [WebPreviewProbe]::PostControlClick($controlWindow, 152)) { throw 'Could not open corrupt replacement picker.' }
+    $badDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 80 -and $badDialog -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $badDialog = [WebPreviewProbe]::OwnedDialog($controlWindow) }
+    if ($badDialog -eq [IntPtr]::Zero -or -not [WebPreviewProbe]::ChooseFilePickerPath($badDialog, $badImage)) { throw 'Could not select corrupt overlay.' }
+    $badRejected = $false
+    for ($i = 0; $i -lt 80 -and -not $badRejected; $i++) {
+        Start-Sleep -Milliseconds 250
+        $badRejected = [WebPreviewProbe]::ControlText($controlWindow, 130) -match 'Image could not be decoded'
+    }
+    if (-not $badRejected -or [IO.Directory]::Exists((Join-Path $work 'Layered scene 2')) -or (Get-FileHash -LiteralPath $editedLayerHtml -Algorithm SHA256).Hash -ne $replacementSourceHash) { throw 'Invalid replacement was not rejected safely.' }
+    Write-Output 'Corrupt replacement check: rejected=True; originalKept=True'
     if (-not [WebPreviewProbe]::PostControlClick($controlWindow, 152)) { throw 'Could not open overlay replacement picker.' }
     $replacementDialog = [IntPtr]::Zero
     for ($i = 0; $i -lt 80 -and $replacementDialog -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $replacementDialog = [WebPreviewProbe]::OwnedDialog($controlWindow) }
