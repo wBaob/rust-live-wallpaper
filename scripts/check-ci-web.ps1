@@ -448,6 +448,7 @@ try {
     }
     Write-Output ('Layered scene preview: mixed=' + $mixed + '; pixel=' + $(if ($null -eq $pixel) { 'unavailable' } else { $pixel.ToString() }))
     if (-not $mixed) { throw 'Layered scene did not render both images at the requested opacity.' }
+    Start-Sleep -Seconds 2
     $layerSampleStart = Get-WebProcessSample $layerProcess.Id $layerProfile
     Start-Sleep -Seconds 5
     $layerSampleEnd = Get-WebProcessSample $layerProcess.Id $layerProfile
@@ -892,7 +893,6 @@ try {
     if ($fadeWindow -eq [IntPtr]::Zero -or -not [WebPreviewProbe]::Activate($fadeWindow)) { throw 'Could not foreground fade scene preview.' }
     $fadeMarkers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
     $fadeMarker = @($fadeMarkers | Where-Object { $fadeChild.CommandLine.Contains($_.DirectoryName) } | Select-Object -First 1)
-    $fadeSampleStart = if ($fadeMarker.Count -eq 1) { Get-WebProcessSample $fadeChild.ProcessId $fadeMarker[0].DirectoryName } else { $null }
     $fadeSequence = ''
     $fadeSamples = [System.Collections.Generic.List[string]]::new()
     for ($i = 0; $i -lt 80 -and $fadeSequence -notmatch 'HGH|GHG'; $i++) {
@@ -904,6 +904,10 @@ try {
         $frame = if ($pixel.R -gt 140 -and $pixel.G -lt 120 -and $pixel.B -lt 40) { 'H' } elseif ($pixel.R -lt 35 -and $pixel.G -gt 210 -and $pixel.B -lt 40) { 'G' } else { '' }
         if ($frame -and ($fadeSequence.Length -eq 0 -or $fadeSequence[$fadeSequence.Length - 1] -ne $frame[0])) { $fadeSequence += $frame }
     }
+    # Resource samples are taken after pixel probing, without repeated screen reads.
+    Start-Sleep -Seconds 2
+    $fadeSampleStart = if ($fadeMarker.Count -eq 1) { Get-WebProcessSample $fadeChild.ProcessId $fadeMarker[0].DirectoryName } else { $null }
+    Start-Sleep -Seconds 5
     $fadeSampleEnd = if ($fadeMarker.Count -eq 1) { Get-WebProcessSample $fadeChild.ProcessId $fadeMarker[0].DirectoryName } else { $null }
     Write-WebMeasurement 'fade-preview' $fadeSampleStart $fadeSampleEnd
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not close fade scene preview.' }
