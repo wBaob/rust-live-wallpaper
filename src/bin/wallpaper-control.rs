@@ -19,6 +19,9 @@ mod fullscreen;
 #[path = "../job.rs"]
 mod job;
 #[cfg(windows)]
+#[path = "../layered_scene.rs"]
+mod layered_scene;
+#[cfg(windows)]
 #[path = "../library_import.rs"]
 mod library_import;
 #[cfg(windows)]
@@ -96,8 +99,8 @@ mod ui {
         fit::Fit,
         fullscreen,
         job::Job,
-        library_import, manual, monitor_choice, monitors, paths, power, process_cleanup, project,
-        project_export, ready, restore, rotation, scroll, session_lock,
+        layered_scene, library_import, manual, monitor_choice, monitors, paths, power,
+        process_cleanup, project, project_export, ready, restore, rotation, scroll, session_lock,
         sessions::{Sessions, Target},
         settings, single_instance, startup, timing, volume, web_profiles,
     };
@@ -189,6 +192,8 @@ mod ui {
     const EDITOR_IMPORT: usize = 144;
     const EDITOR_ADD_ASSET: usize = 145;
     const EDITOR_PREVIEW: usize = 146;
+    const LAYER_CREATE: usize = 147;
+    const LAYER_OPACITY: usize = 148;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -387,6 +392,8 @@ mod ui {
         editor_import: HWND,
         editor_add_asset: HWND,
         editor_preview: HWND,
+        layer_create: HWND,
+        layer_opacity: HWND,
         editor_base: Option<PathBuf>,
         editor_task: Option<EditorTask>,
         editor_preview_pending: bool,
@@ -743,7 +750,38 @@ mod ui {
             .ok_or("Selected file path is too long.")?;
         Ok(Some(PathBuf::from(OsString::from_wide(&buffer[..end]))))
     }
+    unsafe fn choose_layer_image(owner: HWND) -> Result<Option<PathBuf>, String> {
+        let mut buffer = vec![0u16; 32768];
+        let filter: Vec<u16> = "Images\0*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp\0All files\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let title = wide("Choose the overlay image");
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrFile = buffer.as_mut_ptr();
+        ofn.nMaxFile = buffer.len() as u32;
+        ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if GetOpenFileNameW(&mut ofn) == 0 {
+            let error = CommDlgExtendedError();
+            return if error == 0 {
+                Ok(None)
+            } else {
+                Err(format!("Could not open the image picker (0x{error:08x})."))
+            };
+        }
+        let end = buffer
+            .iter()
+            .position(|&unit| unit == 0)
+            .ok_or("Selected image path is too long.")?;
+        Ok(Some(PathBuf::from(OsString::from_wide(&buffer[..end]))))
+    }
     fn choose_folder(owner: HWND) -> Result<Option<PathBuf>, String> {
+        choose_folder_with_title(owner, "Choose a folder containing wallpapers")
+    }
+    fn choose_folder_with_title(owner: HWND, caption: &str) -> Result<Option<PathBuf>, String> {
         struct ComGuard;
         impl Drop for ComGuard {
             fn drop(&mut self) {
@@ -758,7 +796,7 @@ mod ui {
             ));
         }
         let _com = ComGuard;
-        let title = wide("Choose a folder containing wallpapers");
+        let title = wide(caption);
         let mut display_name = [0u16; 260];
         let info = BROWSEINFOW {
             hwndOwner: owner,
@@ -1986,6 +2024,8 @@ mod ui {
                 state.editor_import,
                 state.editor_add_asset,
                 state.editor_preview,
+                state.layer_create,
+                state.layer_opacity,
             ] {
                 EnableWindow(control, if busy { 0 } else { 1 });
             }
@@ -2021,6 +2061,43 @@ mod ui {
                 "Creating project...".into()
             }
             Err(error) => format!("Could not start project creation: {error}"),
+        }
+    }
+    fn start_layered_create(
+        state: &mut State,
+        field_snapshot: OsString,
+        overlay: PathBuf,
+        parent: PathBuf,
+        opacity: u8,
+    ) -> String {
+        if state.editor_task.is_some() {
+            return "A project operation is already running.".into();
+        }
+        let base = match paths::absolute_input(&PathBuf::from(&field_snapshot)) {
+            Ok(path) => path,
+            Err(error) => return format!("Could not resolve base image path: {error}"),
+        };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("wallpaper-layered-create".into())
+            .spawn(move || {
+                let result = layered_scene::create_in_parent(&parent, &base, &overlay, opacity);
+                let _ = sender.send(EditorOutcome::Created {
+                    field_snapshot,
+                    result,
+                });
+            }) {
+            Ok(_) => {
+                state.editor_task = Some(EditorTask {
+                    receiver,
+                    cancel_export: None,
+                    cancel_check: None,
+                    cancel_import: None,
+                });
+                set_editor_busy(state, true);
+                "Creating layered project...".into()
+            }
+            Err(error) => format!("Could not start layered project creation: {error}"),
         }
     }
     fn start_editor_load(state: &mut State) -> String {
@@ -3402,6 +3479,50 @@ mod ui {
                     30,
                     EDITOR_PREVIEW,
                 );
+                control(
+                    hwnd,
+                    "STATIC",
+                    "Layered scene: use the selected wallpaper image as the base",
+                    0,
+                    18,
+                    1141,
+                    540,
+                    20,
+                    0,
+                );
+                control(
+                    hwnd,
+                    "STATIC",
+                    "Overlay opacity (0–100)",
+                    0,
+                    18,
+                    1177,
+                    190,
+                    20,
+                    0,
+                );
+                let layer_opacity = control(
+                    hwnd,
+                    "EDIT",
+                    "50",
+                    WS_BORDER | WS_TABSTOP | ES_NUMBER as u32,
+                    215,
+                    1172,
+                    60,
+                    26,
+                    LAYER_OPACITY,
+                );
+                let layer_create = control(
+                    hwnd,
+                    "BUTTON",
+                    "Create layered scene...",
+                    WS_TABSTOP,
+                    288,
+                    1170,
+                    267,
+                    30,
+                    LAYER_CREATE,
+                );
                 if monitor.is_null()
                     || battery.is_null()
                     || maximized.is_null()
@@ -3439,6 +3560,8 @@ mod ui {
                     || editor_import.is_null()
                     || editor_add_asset.is_null()
                     || editor_preview.is_null()
+                    || layer_opacity.is_null()
+                    || layer_create.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -3677,6 +3800,8 @@ mod ui {
                         editor_import,
                         editor_add_asset,
                         editor_preview,
+                        layer_create,
+                        layer_opacity,
                         editor_base: None,
                         editor_task: None,
                         editor_preview_pending: false,
@@ -3966,6 +4091,96 @@ mod ui {
                                 }
                             }),
                             Ok(None) => {}
+                            Err(error) => STATE.with(|slot| {
+                                if let Some(state) = slot.borrow().as_ref() {
+                                    set_text(state.status, &error);
+                                }
+                            }),
+                        }
+                    }
+                    LAYER_CREATE if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        let request = STATE.with(|slot| {
+                            let slot = slot.borrow();
+                            let state = slot.as_ref().ok_or("Control window is unavailable.")?;
+                            if state.editor_task.is_some() {
+                                return Err("A project operation is already running.");
+                            }
+                            let base = text(state.video);
+                            if layered_scene::image_extension(&PathBuf::from(&base)).is_err() {
+                                return Err(
+                                    "Select a PNG, JPEG, GIF, WebP, or BMP base image first.",
+                                );
+                            }
+                            let opacity_text = text(state.layer_opacity);
+                            let opacity = opacity_text
+                                .to_str()
+                                .and_then(|s| s.parse::<u8>().ok())
+                                .filter(|n| *n <= 100)
+                                .ok_or("Overlay opacity must be an integer from 0 to 100.")?;
+                            Ok((base, opacity))
+                        });
+                        let (base, opacity) = match request {
+                            Ok(request) => request,
+                            Err(message) => {
+                                STATE.with(|slot| {
+                                    if let Some(state) = slot.borrow().as_ref() {
+                                        set_text(state.status, message);
+                                    }
+                                });
+                                return 0;
+                            }
+                        };
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow().as_ref() {
+                                set_text(state.status, "Choose an overlay image.");
+                            }
+                        });
+                        let overlay = match choose_layer_image(hwnd) {
+                            Ok(Some(path)) => path,
+                            Ok(None) => {
+                                STATE.with(|slot| {
+                                    if let Some(state) = slot.borrow().as_ref() {
+                                        set_text(
+                                            state.status,
+                                            "Layered scene creation canceled; no overlay selected.",
+                                        );
+                                    }
+                                });
+                                return 0;
+                            }
+                            Err(error) => {
+                                STATE.with(|slot| {
+                                    if let Some(state) = slot.borrow().as_ref() {
+                                        set_text(state.status, &error);
+                                    }
+                                });
+                                return 0;
+                            }
+                        };
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow().as_ref() {
+                                set_text(state.status, "Choose a parent folder for the new scene.");
+                            }
+                        });
+                        match choose_folder_with_title(
+                            hwnd,
+                            "Choose a parent folder for the new scene",
+                        ) {
+                            Ok(Some(parent)) => STATE.with(|slot| {
+                                if let Some(state) = slot.borrow_mut().as_mut() {
+                                    let message =
+                                        start_layered_create(state, base, overlay, parent, opacity);
+                                    set_text(state.status, &message);
+                                }
+                            }),
+                            Ok(None) => STATE.with(|slot| {
+                                if let Some(state) = slot.borrow().as_ref() {
+                                    set_text(
+                                        state.status,
+                                        "Layered scene creation canceled; no folder selected.",
+                                    );
+                                }
+                            }),
                             Err(error) => STATE.with(|slot| {
                                 if let Some(state) = slot.borrow().as_ref() {
                                     set_text(state.status, &error);

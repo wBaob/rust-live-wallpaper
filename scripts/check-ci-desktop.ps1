@@ -414,7 +414,7 @@ public static class WallpaperWindowProbe {
             for (int i=0; i<3; i++) {
                 SendMessageW(hwnd, 0x0115, new UIntPtr(7), IntPtr.Zero);
                 SendMessageW(hwnd, 0x0114, new UIntPtr(7), IntPtr.Zero);
-                bottom = IsControlInside(hwnd, 139) && bottom;
+                bottom = IsControlInside(hwnd, 147) && IsControlInside(hwnd, 148) && bottom;
                 if (i == 0) afterBottom = ControlGeometry(hwnd, 101);
                 SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);
                 SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
@@ -2018,6 +2018,49 @@ try {
         throw 'Project asset picker cancellation changed the list or saved settings.'
     }
     Write-Output 'Project asset picker: added=True; duplicateSkipped=True; outsideRejected=True; canceled=True; listAndSettingsKept=True'
+    $layerOutputParent = Join-Path $work 'layered-ui-output'
+    [IO.Directory]::CreateDirectory($layerOutputParent) | Out-Null
+    $layerSettingsBefore = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    $layerHostsBefore = @((Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'").ProcessId | Sort-Object) -join ','
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $scalingFixture) -or
+        -not [WallpaperWindowProbe]::SetControlText($appWindow, 148, '101') -or
+        -not [WallpaperWindowProbe]::ClickControl($appWindow, 147)) { throw 'Could not check layered scene opacity validation.' }
+    if ([WallpaperWindowProbe]::ControlStatus($appWindow) -ne 'Overlay opacity must be an integer from 0 to 100.') { throw 'Invalid layered scene opacity was not rejected.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 148, '35') -or
+        -not [WallpaperWindowProbe]::PostControlClick($appWindow, 147)) { throw 'Could not open layered scene image picker.' }
+    $layerDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $layerDialog -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $layerDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow) }
+    if ($layerDialog -eq [IntPtr]::Zero) { throw 'Layered scene image picker did not open.' }
+    [void][WallpaperWindowProbe]::CloseDialog($layerDialog)
+    for ($i = 0; $i -lt 40 -and [WallpaperWindowProbe]::WindowExists($layerDialog); $i++) { Start-Sleep -Milliseconds 250 }
+    if ([WallpaperWindowProbe]::ControlStatus($appWindow) -ne 'Layered scene creation canceled; no overlay selected.' -or
+        [WallpaperWindowProbe]::ControlText($appWindow, 102) -ne $scalingFixture) { throw 'Canceling layered scene creation changed the selection.' }
+    if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 147)) { throw 'Could not reopen layered scene image picker.' }
+    $layerDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $layerDialog -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $layerDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow) }
+    if ($layerDialog -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::ChooseFilePickerPath($layerDialog, $fixture)) { throw 'Could not select layered scene overlay.' }
+    $parentDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 80 -and $parentDialog -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        if ([WallpaperWindowProbe]::ControlStatus($appWindow) -eq 'Choose a parent folder for the new scene.') { $parentDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow) }
+    }
+    if ($parentDialog -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::ChoosePickerPath($parentDialog, $layerOutputParent)) { throw 'Could not select the layered scene destination.' }
+    $createdLayerProject = Join-Path $layerOutputParent 'Layered scene 1/project.rlwp'
+    $layerCreated = $false
+    for ($i = 0; $i -lt 120 -and -not $layerCreated; $i++) {
+        Start-Sleep -Milliseconds 250
+        $layerCreated = [IO.File]::Exists($createdLayerProject) -and [WallpaperWindowProbe]::ControlEnabled($appWindow, 147) -and
+            [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Created project '
+    }
+    if (-not $layerCreated) { throw ('Layered scene creation did not complete: ' + [WallpaperWindowProbe]::ControlStatus($appWindow)) }
+    $layerDescriptor = Get-Content -Raw -LiteralPath $createdLayerProject | ConvertFrom-Json
+    $layerHtml = Get-Content -Raw -LiteralPath (Join-Path (Split-Path $createdLayerProject) 'scene.html')
+    $layerSelected = [IO.Path]::GetFullPath([WallpaperWindowProbe]::ControlText($appWindow, 102).Replace('\\?\', '')) -eq [IO.Path]::GetFullPath($createdLayerProject)
+    $layerHostsAfter = @((Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'").ProcessId | Sort-Object) -join ','
+    $layerKeptPlayback = $layerHostsBefore -eq $layerHostsAfter -and (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $layerSettingsBefore
+    Write-Output ('Layered scene control creation: selected=' + $layerSelected + '; opacity=' + ($layerHtml -match 'opacity:35%') + '; assets=' + @($layerDescriptor.assets).Count + '; playbackAndSettingsKept=' + $layerKeptPlayback)
+    if (-not $layerSelected -or $layerHtml -notmatch 'opacity:35%' -or @($layerDescriptor.assets).Count -ne 2 -or -not $layerKeptPlayback) { throw 'Layered scene creation changed playback or produced an invalid project.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoProject) -or -not [WallpaperWindowProbe]::SetControlText($appWindow, 148, '50')) { throw 'Could not restore fields after layered scene test.' }
     $beforeEditPreviewSettings = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
     $beforeEditPreviewHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 139, 'animation-second.gif')) { throw 'Could not set an unsaved preview source.' }

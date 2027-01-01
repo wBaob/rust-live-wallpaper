@@ -37,6 +37,13 @@ project to preview, start, save, or restore it. Select a media file and choose
 Create project to create and select a descriptor next to the source without
 overwriting an existing file. An interrupted write or failed cleanup may leave a
 .rlwp-*.tmp file beside the source. HTML still requires trust and WebView2.
+To create a two-image scene in the control window, select the base image in the
+wallpaper field, scroll to Layered scene, set the overlay opacity, and choose
+Create layered scene. Select an overlay image and a parent folder. The app
+creates a new numbered folder in the background and selects the new project if
+you have not changed the wallpaper field. The existing wallpaper keeps playing.
+You can cancel either picker without changing the selection.
+
 The archive also contains layered-scene.exe for creating a two-image scene
 from PowerShell, for example:
   .\layered-scene.exe "C:\Wallpapers\My scene" "C:\Pictures\base.jpg" "C:\Pictures\overlay.png" 50
@@ -46,7 +53,7 @@ scaling, and may be cropped. Select the generated project.rlwp in the app.
 It needs WebView2. PNG, JPEG, GIF, WebP and BMP filenames are accepted, up to
 256 MiB per image; image contents are not checked. A failed cleanup or an
 interruption may leave a .rlwp-scene-*.tmp folder. The generated HTML can be
-edited manually, but there is no graphical layer editor yet. To change a
+edited manually, but there is no graphical editor for existing layers yet. To change a
 project, choose Load selected project in the editor, edit the title or source,
 and choose Save edited copy. The original remains unchanged. The new numbered
 copy is selected if you have not changed the current selection in the meantime.

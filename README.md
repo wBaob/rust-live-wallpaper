@@ -58,8 +58,15 @@ is not implemented. This format is experimental and may change.
 
 ### Two-image layered scenes
 
-The experimental `layered-scene.exe` command creates a project with a base
-image and an overlay. In PowerShell, run it from the extracted application
+To create a two-image scene in the control window, select an image in the
+wallpaper field, scroll to **Layered scene**, set the overlay opacity, and
+choose **Create layered scene...**. Select the overlay image and then a parent
+folder. The app creates a numbered scene folder in the background and selects
+its project if the wallpaper field has not changed. The existing wallpaper
+keeps playing. Cancel either picker to leave the selection unchanged.
+
+The experimental `layered-scene.exe` command also creates a project with a
+base image and an overlay. In PowerShell, run it from the extracted application
 folder, replacing the example paths:
 
 ```powershell
@@ -80,7 +87,7 @@ The resulting project uses the existing version 2 format and lists both images
 for export. It requires WebView2, like other HTML projects. Its generated HTML
 contains no scripts or external resources, but treat later changes to that HTML
 as trusted content. The overlay opacity is fixed in the generated HTML; there
-is no graphical layer editor yet. Files are prepared in a temporary sibling
+is no graphical layer editor for changing existing scenes yet. Files are prepared in a temporary sibling
 folder and published without replacing an existing destination. A failed
 cleanup or interruption can leave a `.rlwp-scene-*.tmp` folder. Source-change
 detection is best effort and cannot detect every concurrent modification.
