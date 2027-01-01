@@ -201,6 +201,7 @@ mod ui {
     const LAYER_SWAP: usize = 153;
     const LAYER_EFFECT: usize = 154;
     const LAYER_SAVE_EFFECT: usize = 155;
+    const LAYER_SAVE_SETTINGS: usize = 156;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -414,6 +415,7 @@ mod ui {
         layer_swap: HWND,
         layer_effect: HWND,
         layer_save_effect: HWND,
+        layer_save_settings: HWND,
         editor_base: Option<PathBuf>,
         editor_task: Option<EditorTask>,
         editor_preview_pending: bool,
@@ -2077,6 +2079,7 @@ mod ui {
                 state.layer_swap,
                 state.layer_effect,
                 state.layer_save_effect,
+                state.layer_save_settings,
             ] {
                 EnableWindow(control, if busy { 0 } else { 1 });
             }
@@ -2166,7 +2169,7 @@ mod ui {
         let field_snapshot = unsafe { text(state.video) };
         let opacity_snapshot = unsafe { text(state.layer_opacity) };
         let effect_snapshot = unsafe { SendMessageW(state.layer_effect, CB_GETCURSEL, 0, 0) };
-        let opacity = if operation == LAYER_SAVE_COPY {
+        let opacity = if operation == LAYER_SAVE_COPY || operation == LAYER_SAVE_SETTINGS {
             match layer_opacity(state) {
                 Ok(value) => Some(value),
                 Err(error) => return error.into(),
@@ -2174,7 +2177,7 @@ mod ui {
         } else {
             None
         };
-        let effect = if operation == LAYER_SAVE_EFFECT {
+        let effect = if operation == LAYER_SAVE_EFFECT || operation == LAYER_SAVE_SETTINGS {
             match layered_scene::Effect::from_index(effect_snapshot) {
                 Some(value) => Some(value),
                 None => return "Choose a top-layer animation.".into(),
@@ -2190,7 +2193,12 @@ mod ui {
         match std::thread::Builder::new()
             .name("wallpaper-layered-edit".into())
             .spawn(move || {
-                let result = if let Some(opacity) = opacity {
+                let result = if let (Some(opacity), Some(effect)) = (opacity, effect) {
+                    EditorOutcome::Created {
+                        field_snapshot,
+                        result: layered_scene::copy_with_settings(&project, opacity, effect),
+                    }
+                } else if let Some(opacity) = opacity {
                     EditorOutcome::Created {
                         field_snapshot,
                         result: layered_scene::copy_with_opacity(&project, opacity),
@@ -2224,7 +2232,9 @@ mod ui {
                     cancel_import: None,
                 });
                 set_editor_busy(state, true);
-                if operation == LAYER_SAVE_COPY {
+                if operation == LAYER_SAVE_SETTINGS {
+                    "Saving scene copy with selected settings...".into()
+                } else if operation == LAYER_SAVE_COPY {
                     "Saving layered scene copy...".into()
                 } else if operation == LAYER_SAVE_EFFECT {
                     "Saving scene copy with selected animation...".into()
@@ -3842,6 +3852,17 @@ mod ui {
                     30,
                     LAYER_SAVE_EFFECT,
                 );
+                let layer_save_settings = control(
+                    hwnd,
+                    "BUTTON",
+                    "Save opacity and animation copy",
+                    WS_TABSTOP,
+                    18,
+                    1400,
+                    300,
+                    30,
+                    LAYER_SAVE_SETTINGS,
+                );
                 if monitor.is_null()
                     || battery.is_null()
                     || maximized.is_null()
@@ -3888,6 +3909,7 @@ mod ui {
                     || layer_swap.is_null()
                     || layer_effect.is_null()
                     || layer_save_effect.is_null()
+                    || layer_save_settings.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -4154,6 +4176,7 @@ mod ui {
                         layer_swap,
                         layer_effect,
                         layer_save_effect,
+                        layer_save_settings,
                         editor_base: None,
                         editor_task: None,
                         editor_preview_pending: false,
@@ -4606,7 +4629,8 @@ mod ui {
                             }),
                         }
                     }
-                    LAYER_LOAD | LAYER_SAVE_COPY | LAYER_SAVE_EFFECT | LAYER_SWAP
+                    LAYER_LOAD | LAYER_SAVE_COPY | LAYER_SAVE_EFFECT | LAYER_SAVE_SETTINGS
+                    | LAYER_SWAP
                         if ((w >> 16) & 0xffff) == BN_CLICKED as usize =>
                     {
                         STATE.with(|slot| {

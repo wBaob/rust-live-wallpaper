@@ -181,6 +181,19 @@ pub fn copy_with_effect(project: &Path, effect: Effect) -> Result<PathBuf, Strin
     )
 }
 
+/// Save the opacity and animation together without changing the selected scene.
+pub fn copy_with_settings(project: &Path, opacity: u8, effect: Effect) -> Result<PathBuf, String> {
+    let scene = read_scene(project)?;
+    create_in_parent_with_effect(
+        &scene.output_parent,
+        &scene.base,
+        &scene.overlay,
+        opacity,
+        effect,
+        (false, false),
+    )
+}
+
 #[derive(Clone, Copy)]
 pub enum Layer {
     Base,
@@ -829,6 +842,23 @@ mod tests {
             assert_eq!((scene.opacity, scene.effect), (73, effect));
         }
         assert_eq!(read_scene(&source).unwrap().effect, Effect::Still);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saves_opacity_and_animation_together_without_changing_source() {
+        let root = fixture();
+        let image = root.join("image.png");
+        write_image(&image, [20, 40, 60]);
+        let original = create_in_parent(&root, &image, &image, 35).unwrap();
+        let html = original.parent().unwrap().join("scene.html");
+        let before = fs::read(&html).unwrap();
+        let copy = copy_with_settings(&original, 82, Effect::FadePulseSlow).unwrap();
+        let scene = read_scene(&copy).unwrap();
+        assert_eq!((scene.opacity, scene.effect), (82, Effect::FadePulseSlow));
+        assert_eq!(fs::read(&html).unwrap(), before);
+        assert!(copy_with_settings(&original, 101, Effect::Still).is_err());
+        assert!(!root.join("Layered scene 3").exists());
         fs::remove_dir_all(root).unwrap();
     }
 }

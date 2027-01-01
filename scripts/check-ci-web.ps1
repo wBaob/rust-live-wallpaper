@@ -967,6 +967,29 @@ try {
         if (-not $speedLoaded) { throw 'Fade speed did not round trip through the controls.' }
         Write-Output ('Fade speed settings: seconds=' + $speed[1] + '; loaded=True')
     }
+    $combinedProject = Join-Path $work 'Layered scene 7/project.rlwp'
+    $fadeSourceHash = (Get-FileHash -LiteralPath $fadeHtml -Algorithm SHA256).Hash
+    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $fadeProject) -or
+        -not [WebPreviewProbe]::SetControlText($controlWindow, 148, '42') -or
+        -not [WebPreviewProbe]::SelectCombo($controlWindow, 154, 3) -or
+        -not [WebPreviewProbe]::ClickControl($controlWindow, 156)) { throw 'Could not save both layer settings.' }
+    $combinedReady = $false
+    for ($i = 0; $i -lt 120 -and -not $combinedReady; $i++) {
+        Start-Sleep -Milliseconds 250
+        $combinedReady = [IO.File]::Exists($combinedProject) -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Created project '
+    }
+    if (-not $combinedReady -or (Get-FileHash -LiteralPath $fadeHtml -Algorithm SHA256).Hash -ne $fadeSourceHash) { throw 'Combined settings copy failed or changed its source.' }
+    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $combinedProject) -or
+        -not [WebPreviewProbe]::SetControlText($controlWindow, 148, '5') -or
+        -not [WebPreviewProbe]::SelectCombo($controlWindow, 154, 0) -or
+        -not [WebPreviewProbe]::ClickControl($controlWindow, 149)) { throw 'Could not reload combined settings.' }
+    $combinedLoaded = $false
+    for ($i = 0; $i -lt 80 -and -not $combinedLoaded; $i++) {
+        Start-Sleep -Milliseconds 250
+        $combinedLoaded = [WebPreviewProbe]::ComboIndex($controlWindow, 154) -eq 3 -and [WebPreviewProbe]::ControlText($controlWindow, 148) -eq '42' -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Layer settings loaded'
+    }
+    if (-not $combinedLoaded) { throw 'Combined layer settings did not round trip.' }
+    Write-Output 'Combined layer settings: opacity=42; animation=8s; originalKept=True; loaded=True'
     # Compare a compositing hint with the existing animation on the same runner.
     # ABBA order reduces, but cannot eliminate, effects of changing host load.
     # Each trial uses a fresh browser process/profile and the same page and assets.

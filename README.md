@@ -87,6 +87,9 @@ that effect in a new copy. Saving animation uses the project's saved opacity,
 not an unsaved value in the opacity field. Loading layer settings restores both
 the opacity and animation selection. Opacity changes, image replacements, and
 layer swaps preserve the saved animation on the top layer.
+To save both values from the controls at once, choose **Save opacity and
+animation copy**. This uses the current opacity field and animation selection
+and leaves the selected scene unchanged.
 Earlier builds can open the generated HTML, but their layer controls may not
 recognize newer animation speeds for editing.
 

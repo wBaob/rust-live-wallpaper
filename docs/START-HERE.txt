@@ -62,6 +62,7 @@ Top animation offers Still and Fade pulse cycles of 2, 4, or 8 seconds. Save ani
 creates a new scene where the top layer fades between its saved opacity and
 transparent. The saved opacity, not an unsaved field value, is used. Load layer
 settings restores both values. Other scene copy actions preserve the animation.
+Save opacity and animation copy saves both current control values together.
 
 The archive also contains layered-scene.exe for creating a two-image scene
 from PowerShell, for example:
