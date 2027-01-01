@@ -196,6 +196,8 @@ mod ui {
     const LAYER_OPACITY: usize = 148;
     const LAYER_LOAD: usize = 149;
     const LAYER_SAVE_COPY: usize = 150;
+    const LAYER_REPLACE_BASE: usize = 151;
+    const LAYER_REPLACE_OVERLAY: usize = 152;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -403,6 +405,8 @@ mod ui {
         layer_opacity: HWND,
         layer_load: HWND,
         layer_save_copy: HWND,
+        layer_replace_base: HWND,
+        layer_replace_overlay: HWND,
         editor_base: Option<PathBuf>,
         editor_task: Option<EditorTask>,
         editor_preview_pending: bool,
@@ -783,12 +787,12 @@ mod ui {
             .ok_or("Selected file path is too long.")?;
         Ok(Some(PathBuf::from(OsString::from_wide(&buffer[..end]))))
     }
-    unsafe fn choose_layer_image(owner: HWND) -> Result<Option<PathBuf>, String> {
+    unsafe fn choose_layer_image(owner: HWND, caption: &str) -> Result<Option<PathBuf>, String> {
         let mut buffer = vec![0u16; 32768];
         let filter: Vec<u16> = "Images\0*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp\0All files\0*.*\0\0"
             .encode_utf16()
             .collect();
-        let title = wide("Choose the overlay image");
+        let title = wide(caption);
         let mut ofn: OPENFILENAMEW = std::mem::zeroed();
         ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
         ofn.hwndOwner = owner;
@@ -2061,6 +2065,8 @@ mod ui {
                 state.layer_opacity,
                 state.layer_load,
                 state.layer_save_copy,
+                state.layer_replace_base,
+                state.layer_replace_overlay,
             ] {
                 EnableWindow(control, if busy { 0 } else { 1 });
             }
@@ -2194,6 +2200,42 @@ mod ui {
                 }
             }
             Err(error) => format!("Could not start layered scene operation: {error}"),
+        }
+    }
+    fn start_layered_replacement(
+        state: &mut State,
+        field_snapshot: OsString,
+        replacement: PathBuf,
+        layer: layered_scene::Layer,
+    ) -> String {
+        if state.editor_task.is_some() {
+            return "A project operation is already running.".into();
+        }
+        let project = match paths::absolute_input(&PathBuf::from(&field_snapshot)) {
+            Ok(path) => path,
+            Err(error) => return format!("Could not resolve project path: {error}"),
+        };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("wallpaper-layered-replace".into())
+            .spawn(move || {
+                let result = layered_scene::copy_with_replacement(&project, &replacement, layer);
+                let _ = sender.send(EditorOutcome::Created {
+                    field_snapshot,
+                    result,
+                });
+            }) {
+            Ok(_) => {
+                state.editor_task = Some(EditorTask {
+                    receiver,
+                    cancel_export: None,
+                    cancel_check: None,
+                    cancel_import: None,
+                });
+                set_editor_busy(state, true);
+                "Creating scene copy with replacement image...".into()
+            }
+            Err(error) => format!("Could not start layer replacement: {error}"),
         }
     }
     fn start_editor_load(state: &mut State) -> String {
@@ -3678,6 +3720,28 @@ mod ui {
                     30,
                     LAYER_SAVE_COPY,
                 );
+                let layer_replace_base = control(
+                    hwnd,
+                    "BUTTON",
+                    "Replace base in copy...",
+                    WS_TABSTOP,
+                    18,
+                    1277,
+                    250,
+                    30,
+                    LAYER_REPLACE_BASE,
+                );
+                let layer_replace_overlay = control(
+                    hwnd,
+                    "BUTTON",
+                    "Replace overlay in copy...",
+                    WS_TABSTOP,
+                    280,
+                    1277,
+                    275,
+                    30,
+                    LAYER_REPLACE_OVERLAY,
+                );
                 if monitor.is_null()
                     || battery.is_null()
                     || maximized.is_null()
@@ -3719,6 +3783,8 @@ mod ui {
                     || layer_create.is_null()
                     || layer_load.is_null()
                     || layer_save_copy.is_null()
+                    || layer_replace_base.is_null()
+                    || layer_replace_overlay.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -3961,6 +4027,8 @@ mod ui {
                         layer_opacity,
                         layer_load,
                         layer_save_copy,
+                        layer_replace_base,
+                        layer_replace_overlay,
                         editor_base: None,
                         editor_task: None,
                         editor_preview_pending: false,
@@ -4291,7 +4359,7 @@ mod ui {
                                 set_text(state.status, "Choose an overlay image.");
                             }
                         });
-                        let overlay = match choose_layer_image(hwnd) {
+                        let overlay = match choose_layer_image(hwnd, "Choose the overlay image") {
                             Ok(Some(path)) => path,
                             Ok(None) => {
                                 STATE.with(|slot| {
@@ -4334,6 +4402,75 @@ mod ui {
                                     set_text(
                                         state.status,
                                         "Layered scene creation canceled; no folder selected.",
+                                    );
+                                }
+                            }),
+                            Err(error) => STATE.with(|slot| {
+                                if let Some(state) = slot.borrow().as_ref() {
+                                    set_text(state.status, &error);
+                                }
+                            }),
+                        }
+                    }
+                    LAYER_REPLACE_BASE | LAYER_REPLACE_OVERLAY
+                        if ((w >> 16) & 0xffff) == BN_CLICKED as usize =>
+                    {
+                        let request = STATE.with(|slot| {
+                            let slot = slot.borrow();
+                            let state = slot.as_ref().ok_or("Control window is unavailable.")?;
+                            if state.editor_task.is_some() {
+                                return Err("A project operation is already running.");
+                            }
+                            let field = text(state.video);
+                            if !project::is_project(&PathBuf::from(&field)) {
+                                return Err("Select a layered .rlwp project first.");
+                            }
+                            Ok(field)
+                        });
+                        let field_snapshot = match request {
+                            Ok(field) => field,
+                            Err(message) => {
+                                STATE.with(|slot| {
+                                    if let Some(state) = slot.borrow().as_ref() {
+                                        set_text(state.status, message);
+                                    }
+                                });
+                                return 0;
+                            }
+                        };
+                        let (layer, caption) = if id == LAYER_REPLACE_BASE {
+                            (
+                                layered_scene::Layer::Base,
+                                "Choose a replacement base image",
+                            )
+                        } else {
+                            (
+                                layered_scene::Layer::Overlay,
+                                "Choose a replacement overlay image",
+                            )
+                        };
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow().as_ref() {
+                                set_text(state.status, caption);
+                            }
+                        });
+                        match choose_layer_image(hwnd, caption) {
+                            Ok(Some(replacement)) => STATE.with(|slot| {
+                                if let Some(state) = slot.borrow_mut().as_mut() {
+                                    let message = start_layered_replacement(
+                                        state,
+                                        field_snapshot,
+                                        replacement,
+                                        layer,
+                                    );
+                                    set_text(state.status, &message);
+                                }
+                            }),
+                            Ok(None) => STATE.with(|slot| {
+                                if let Some(state) = slot.borrow().as_ref() {
+                                    set_text(
+                                        state.status,
+                                        "Layer replacement canceled; no image selected.",
                                     );
                                 }
                             }),

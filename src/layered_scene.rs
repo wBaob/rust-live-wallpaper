@@ -109,6 +109,29 @@ pub fn copy_with_opacity(project: &Path, opacity: u8) -> Result<PathBuf, String>
     create_in_parent(&scene.output_parent, &scene.base, &scene.overlay, opacity)
 }
 
+#[derive(Clone, Copy)]
+pub enum Layer {
+    Base,
+    Overlay,
+}
+
+/// Replace one image in a new sibling scene, keeping the existing opacity.
+pub fn copy_with_replacement(
+    project: &Path,
+    replacement: &Path,
+    layer: Layer,
+) -> Result<PathBuf, String> {
+    if !replacement.is_absolute() {
+        return Err("Choose an absolute image path.".into());
+    }
+    let scene = read_scene(project)?;
+    let (base, overlay) = match layer {
+        Layer::Base => (replacement, scene.overlay.as_path()),
+        Layer::Overlay => (scene.base.as_path(), replacement),
+    };
+    create_in_parent(&scene.output_parent, base, overlay, scene.opacity)
+}
+
 struct Stage {
     root: PathBuf,
     files: Vec<PathBuf>,
@@ -439,6 +462,42 @@ mod tests {
         assert_eq!(read_scene(&project).unwrap().opacity, 37);
         let edited = copy_with_opacity(&project, 80).unwrap();
         assert_eq!(read_scene(&edited).unwrap().opacity, 80);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn replaces_each_layer_in_a_copy_without_changing_original_or_opacity() {
+        let root = fixture();
+        let base = root.join("first.png");
+        let overlay = root.join("second.gif");
+        let replacement = root.join("new.jpg");
+        fs::write(&base, b"base").unwrap();
+        fs::write(&overlay, b"overlay").unwrap();
+        fs::write(&replacement, b"replacement").unwrap();
+        let original = create_in_parent(&root, &base, &overlay, 37).unwrap();
+        let original_html = fs::read(original.parent().unwrap().join("scene.html")).unwrap();
+        let new_base = copy_with_replacement(&original, &replacement, Layer::Base).unwrap();
+        let folder = new_base.parent().unwrap();
+        assert_eq!(fs::read(folder.join("base.jpg")).unwrap(), b"replacement");
+        assert_eq!(fs::read(folder.join("overlay.gif")).unwrap(), b"overlay");
+        assert_eq!(read_scene(&new_base).unwrap().opacity, 37);
+        let new_overlay = copy_with_replacement(&original, &replacement, Layer::Overlay).unwrap();
+        let folder = new_overlay.parent().unwrap();
+        assert_eq!(fs::read(folder.join("base.png")).unwrap(), b"base");
+        assert_eq!(
+            fs::read(folder.join("overlay.jpg")).unwrap(),
+            b"replacement"
+        );
+        assert_eq!(read_scene(&new_overlay).unwrap().opacity, 37);
+        assert_eq!(
+            fs::read(original.parent().unwrap().join("scene.html")).unwrap(),
+            original_html
+        );
+        assert_eq!(fs::read(&replacement).unwrap(), b"replacement");
+        assert!(
+            copy_with_replacement(&original, &root.join("missing.png"), Layer::Overlay).is_err()
+        );
+        assert!(!root.join("Layered scene 4").exists());
         fs::remove_dir_all(root).unwrap();
     }
 }

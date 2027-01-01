@@ -114,6 +114,9 @@ public static class WebPreviewProbe {
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);
     delegate bool WindowCallback(IntPtr hwnd, IntPtr param);
     [DllImport("user32.dll")] static extern bool EnumWindows(WindowCallback callback, IntPtr param);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr hwnd, WindowCallback callback, IntPtr param);
@@ -163,6 +166,37 @@ public static class WebPreviewProbe {
     public static bool ClickControl(IntPtr hwnd, int id) {
         var item = GetDlgItem(hwnd, id); if (item == IntPtr.Zero) return false;
         IntPtr result; return SendMessageTimeoutW(item, 0x00f5, IntPtr.Zero, IntPtr.Zero, 2, 5000, out result) != IntPtr.Zero;
+    }
+    public static bool PostControlClick(IntPtr hwnd, int id) {
+        var item = GetDlgItem(hwnd, id);
+        return item != IntPtr.Zero && PostMessageW(item, 0x00f5, IntPtr.Zero, IntPtr.Zero);
+    }
+    public static IntPtr OwnedDialog(IntPtr owner) {
+        uint ownerPid; GetWindowThreadProcessId(owner, out ownerPid);
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((hwnd, ignored) => {
+            uint pid; GetWindowThreadProcessId(hwnd, out pid);
+            if (pid == ownerPid && GetWindow(hwnd, 4) == owner && IsWindowVisible(hwnd) && ClassName(hwnd) == "#32770") { found = hwnd; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+    public static bool ChooseFilePickerPath(IntPtr dialog, string path) {
+        IntPtr edit = IntPtr.Zero;
+        EnumChildWindows(dialog, (item, ignored) => {
+            if (GetDlgCtrlID(item) == 0x480 && ClassName(item) == "Edit" && IsWindowEnabled(item)) { edit = item; return false; }
+            return true;
+        }, IntPtr.Zero);
+        if (edit == IntPtr.Zero) {
+            EnumChildWindows(dialog, (item, ignored) => {
+                if (ClassName(item) == "Edit" && IsWindowVisible(item) && IsWindowEnabled(item)) { edit = item; return false; }
+                return true;
+            }, IntPtr.Zero);
+        }
+        IntPtr result; var accept = GetDlgItem(dialog, 1);
+        return edit != IntPtr.Zero && accept != IntPtr.Zero &&
+            WriteTextTimeout(edit, 0x000c, IntPtr.Zero, path, 2, 5000, out result) != IntPtr.Zero && result != IntPtr.Zero &&
+            PostMessageW(accept, 0x00f5, IntPtr.Zero, IntPtr.Zero);
     }
     public static bool HasControl(IntPtr hwnd, int id) { return GetDlgItem(hwnd, id) != IntPtr.Zero; }
     public static bool Responsive(IntPtr hwnd) { IntPtr result; return SendMessageTimeoutW(hwnd, 0, IntPtr.Zero, IntPtr.Zero, 2, 5000, out result) != IntPtr.Zero; }
@@ -363,7 +397,8 @@ $sceneBuilder = Join-Path $binaryDirectory 'layered-scene.exe'
 if (-not [IO.File]::Exists($sceneBuilder)) { throw 'Layered scene builder is missing from the build.' }
 $baseImage = Join-Path $work 'layer-base.png'
 $overlayImage = Join-Path $work 'layer-overlay.png'
-foreach ($spec in @(@($baseImage, [Drawing.Color]::Red), @($overlayImage, [Drawing.Color]::Blue))) {
+$replacementImage = Join-Path $work 'layer-replacement.png'
+foreach ($spec in @(@($baseImage, [Drawing.Color]::Red), @($overlayImage, [Drawing.Color]::Blue), @($replacementImage, [Drawing.Color]::Lime))) {
     $image = [Drawing.Bitmap]::new(4, 4)
     $graphics = [Drawing.Graphics]::FromImage($image)
     try { $graphics.Clear($spec[1]); $image.Save($spec[0], [Drawing.Imaging.ImageFormat]::Png) }
@@ -750,6 +785,43 @@ try {
     for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($editedLayerWindow); $i++) { Start-Sleep -Milliseconds 250 }
     Write-Output ('Edited layered project preview: loaded=' + $layerOpacityLoaded + '; mixed=' + $editedLayerMixed + '; originalKept=True; samples=' + ($editedLayerSamples -join '|') + '; status=' + $editedLayerStatus)
     if (-not $editedLayerMixed -or [WebPreviewProbe]::Exists($editedLayerWindow)) { throw 'Edited layered project preview did not render or close.' }
+    $replacementSourceHash = (Get-FileHash -LiteralPath $editedLayerHtml -Algorithm SHA256).Hash
+    if (-not [WebPreviewProbe]::PostControlClick($controlWindow, 152)) { throw 'Could not open overlay replacement picker.' }
+    $replacementDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 80 -and $replacementDialog -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $replacementDialog = [WebPreviewProbe]::OwnedDialog($controlWindow) }
+    if ($replacementDialog -eq [IntPtr]::Zero -or -not [WebPreviewProbe]::ChooseFilePickerPath($replacementDialog, $replacementImage)) { throw 'Could not select replacement overlay.' }
+    $replacementProject = Join-Path $work 'Layered scene 2/project.rlwp'
+    $replacementHtml = Join-Path $work 'Layered scene 2/scene.html'
+    $replacementReady = $false
+    for ($i = 0; $i -lt 120 -and -not $replacementReady; $i++) {
+        Start-Sleep -Milliseconds 250
+        $replacementReady = [IO.File]::Exists($replacementProject) -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Created project '
+    }
+    if (-not $replacementReady -or (Get-FileHash -LiteralPath $editedLayerHtml -Algorithm SHA256).Hash -ne $replacementSourceHash) { throw 'Overlay replacement failed or changed the original.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not preview replacement scene.' }
+    $replacementChild = $null
+    for ($i = 0; $i -lt 100 -and $null -eq $replacementChild; $i++) {
+        Start-Sleep -Milliseconds 250
+        $replacementChild = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($replacementHtml) }) | Select-Object -First 1
+    }
+    if ($null -eq $replacementChild) { throw 'Replacement scene did not start preview.' }
+    $replacementWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 100 -and $replacementWindow -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $replacementWindow = [WebPreviewProbe]::Find([uint32]$replacementChild.ProcessId) }
+    if ($replacementWindow -eq [IntPtr]::Zero -or -not [WebPreviewProbe]::Activate($replacementWindow)) { throw 'Could not foreground replacement scene preview.' }
+    $replacementMixed = $false
+    $replacementSamples = [System.Collections.Generic.List[string]]::new()
+    for ($i = 0; $i -lt 40 -and -not $replacementMixed; $i++) {
+        Start-Sleep -Milliseconds 250
+        $point = [WebPreviewProbe]::Center($replacementWindow)
+        if ($null -eq $point) { continue }
+        $pixel = Get-TestPixel $point[0] $point[1]
+        if ($replacementSamples.Count -lt 6) { $replacementSamples.Add(('{0},{1},{2}' -f $pixel.R, $pixel.G, $pixel.B)) }
+        $replacementMixed = $pixel.R -ge 55 -and $pixel.R -le 100 -and $pixel.G -ge 155 -and $pixel.G -le 200 -and $pixel.B -lt 40
+    }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not close replacement scene preview.' }
+    for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($replacementWindow); $i++) { Start-Sleep -Milliseconds 250 }
+    Write-Output ('Replacement scene preview: mixed=' + $replacementMixed + '; originalKept=True; samples=' + ($replacementSamples -join '|'))
+    if (-not $replacementMixed -or [WebPreviewProbe]::Exists($replacementWindow)) { throw 'Replacement scene preview did not render or close.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 116)) { throw 'Could not add HTML page to the library.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $webProject)) { throw 'Could not select HTML project.' }
@@ -1080,6 +1152,7 @@ try {
     $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
     $layerPreviewProfile = $null
     $editedLayerProfile = $null
+    $replacementLayerProfile = $null
     $previewProfile = $null
     $editedPreviewProfile = $null
     $assignmentProfile = $null
@@ -1089,6 +1162,8 @@ try {
             $layerPreviewProfile = $marker.DirectoryName
         } elseif ($identity.preview -eq $true -and $editedLayerChild.CommandLine.Contains($marker.DirectoryName)) {
             $editedLayerProfile = $marker.DirectoryName
+        } elseif ($identity.preview -eq $true -and $replacementChild.CommandLine.Contains($marker.DirectoryName)) {
+            $replacementLayerProfile = $marker.DirectoryName
         } elseif ($identity.preview -eq $true -and $previewChild.CommandLine.Contains($marker.DirectoryName)) {
             $previewProfile = $marker.DirectoryName
         } elseif ($identity.preview -eq $true -and $editedWebPreview.CommandLine.Contains($marker.DirectoryName)) {
@@ -1098,7 +1173,7 @@ try {
         }
     }
     $restoreHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
-    if ($markers.Count -ne 5 -or $null -eq $layerPreviewProfile -or $null -eq $editedLayerProfile -or $null -eq $previewProfile -or $null -eq $editedPreviewProfile -or $null -eq $assignmentProfile -or
+    if ($markers.Count -ne 6 -or $null -eq $layerPreviewProfile -or $null -eq $editedLayerProfile -or $null -eq $replacementLayerProfile -or $null -eq $previewProfile -or $null -eq $editedPreviewProfile -or $null -eq $assignmentProfile -or
         $restoreHosts.Count -ne 1 -or -not $previewChild.CommandLine.Contains($previewProfile) -or
         -not $editedWebPreview.CommandLine.Contains($editedPreviewProfile) -or
         -not $beforeForget[0].CommandLine.Contains($assignmentProfile) -or
@@ -1119,8 +1194,8 @@ try {
     }
     if ($rotated -ne $secondPage) { throw 'HTML auto-change did not select the second page.' }
     $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
-    if ($markers.Count -ne 6) { throw 'Distinct HTML pages and previews did not receive separate profiles.' }
-    $otherProfiles = @($markers | Where-Object { $_.DirectoryName -ne $layerPreviewProfile -and $_.DirectoryName -ne $editedLayerProfile -and $_.DirectoryName -ne $previewProfile -and $_.DirectoryName -ne $editedPreviewProfile -and $_.DirectoryName -ne $assignmentProfile })
+    if ($markers.Count -ne 7) { throw 'Distinct HTML pages and previews did not receive separate profiles.' }
+    $otherProfiles = @($markers | Where-Object { $_.DirectoryName -ne $layerPreviewProfile -and $_.DirectoryName -ne $editedLayerProfile -and $_.DirectoryName -ne $replacementLayerProfile -and $_.DirectoryName -ne $previewProfile -and $_.DirectoryName -ne $editedPreviewProfile -and $_.DirectoryName -ne $assignmentProfile })
     if ($otherProfiles.Count -ne 1) { throw 'The rotated HTML profile could not be identified.' }
     $rotatedProfileReady = $false
     for ($i = 0; $i -lt 80 -and -not $rotatedProfileReady; $i++) {

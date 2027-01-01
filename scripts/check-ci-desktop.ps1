@@ -417,10 +417,10 @@ public static class WallpaperWindowProbe {
             for (int i=0; i<3; i++) {
                 SendMessageW(hwnd, 0x0115, new UIntPtr(7), IntPtr.Zero);
                 SendMessageW(hwnd, 0x0114, new UIntPtr(7), IntPtr.Zero);
-                bottom = IsControlInside(hwnd, 150) && IsAboveStatus(hwnd, 150) && bottom;
+                bottom = IsControlInside(hwnd, 152) && IsAboveStatus(hwnd, 152) && bottom;
                 statusPinned = StatusPinned(hwnd, initialStatus) && statusPinned;
                 SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
-                bottom = IsControlInside(hwnd, 149) && IsAboveStatus(hwnd, 149) && bottom;
+                bottom = IsControlInside(hwnd, 151) && IsAboveStatus(hwnd, 151) && bottom;
                 statusPinned = StatusPinned(hwnd, initialStatus) && statusPinned;
                 if (i == 0) afterBottom = ControlGeometry(hwnd, 101);
                 SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);
@@ -2106,6 +2106,46 @@ try {
     $layerEditKeptPlayback = $layerHostsBefore -eq $layerHostsAfterEdit -and (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $layerSettingsBefore
     Write-Output ('Layered scene opacity edit: loaded=' + $opacityLoaded + '; updated=' + ($editedLayerHtml -match 'opacity:70%') + '; selected=' + $editedLayerSelected + '; originalKept=' + $originalLayerKept + '; playbackAndSettingsKept=' + $layerEditKeptPlayback)
     if ($editedLayerHtml -notmatch 'opacity:70%' -or -not $editedLayerSelected -or -not $originalLayerKept -or -not $layerEditKeptPlayback) { throw 'Editing layered scene opacity changed the original or playback.' }
+    $replacementSourceHash = (Get-FileHash -LiteralPath $editedLayerProject -Algorithm SHA256).Hash
+    $replacementSourceHtmlHash = (Get-FileHash -LiteralPath (Join-Path (Split-Path $editedLayerProject) 'scene.html') -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 148, '12')) { throw 'Could not set an unsaved opacity before replacing layers.' }
+    $beforeReplaceSelection = [WallpaperWindowProbe]::ControlText($appWindow, 102)
+    if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, 152)) { throw 'Could not open replacement image picker.' }
+    $replacementDialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $replacementDialog -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $replacementDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow) }
+    if ($replacementDialog -eq [IntPtr]::Zero) { throw 'Replacement image picker did not open.' }
+    [void][WallpaperWindowProbe]::CloseDialog($replacementDialog)
+    for ($i = 0; $i -lt 40 -and [WallpaperWindowProbe]::WindowExists($replacementDialog); $i++) { Start-Sleep -Milliseconds 250 }
+    if ([WallpaperWindowProbe]::ControlStatus($appWindow) -ne 'Layer replacement canceled; no image selected.' -or [WallpaperWindowProbe]::ControlText($appWindow, 102) -ne $beforeReplaceSelection) { throw 'Canceling layer replacement changed the selection.' }
+    $replaceCases = @(
+        @{ Control=152; Image=$scalingFixture; Number=3; File='overlay.png'; Other='base.png'; OtherImage=$scalingFixture },
+        @{ Control=151; Image=$fixture; Number=4; File='base.gif'; Other='overlay.png'; OtherImage=$scalingFixture }
+    )
+    foreach ($case in $replaceCases) {
+        if (-not [WallpaperWindowProbe]::PostControlClick($appWindow, $case.Control)) { throw 'Could not open layer replacement picker.' }
+        $replacementDialog = [IntPtr]::Zero
+        for ($i = 0; $i -lt 40 -and $replacementDialog -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $replacementDialog = [WallpaperWindowProbe]::OwnedDialog($appWindow) }
+        if ($replacementDialog -eq [IntPtr]::Zero -or -not [WallpaperWindowProbe]::ChooseFilePickerPath($replacementDialog, $case.Image)) { throw 'Could not select a replacement layer image.' }
+        $replacedFolder = Join-Path $layerOutputParent ('Layered scene ' + $case.Number)
+        $replacedProject = Join-Path $replacedFolder 'project.rlwp'
+        $replacementReady = $false
+        for ($i = 0; $i -lt 120 -and -not $replacementReady; $i++) {
+            Start-Sleep -Milliseconds 250
+            $replacementReady = [IO.File]::Exists($replacedProject) -and [WallpaperWindowProbe]::ControlEnabled($appWindow, $case.Control) -and [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Created project '
+        }
+        if (-not $replacementReady) { throw ('Layer replacement did not complete: ' + [WallpaperWindowProbe]::ControlStatus($appWindow)) }
+        $replacementSelected = [IO.Path]::GetFullPath([WallpaperWindowProbe]::ControlText($appWindow, 102).Replace('\\?\', '')) -eq [IO.Path]::GetFullPath($replacedProject)
+        $replacedHtml = Get-Content -Raw -LiteralPath (Join-Path $replacedFolder 'scene.html')
+        if (-not $replacementSelected -or $replacedHtml -notmatch 'opacity:70%' -or
+            (Get-FileHash -LiteralPath (Join-Path $replacedFolder $case.File) -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $case.Image -Algorithm SHA256).Hash -or
+            (Get-FileHash -LiteralPath (Join-Path $replacedFolder $case.Other) -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $case.OtherImage -Algorithm SHA256).Hash) { throw 'Layer replacement did not preserve the intended image or opacity.' }
+    }
+    $replaceHostsAfter = @((Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'").ProcessId | Sort-Object) -join ','
+    $replacementKeptOriginal = (Get-FileHash -LiteralPath $createdLayerProject -Algorithm SHA256).Hash -eq $originalLayerHash -and (Get-FileHash -LiteralPath (Join-Path (Split-Path $createdLayerProject) 'scene.html') -Algorithm SHA256).Hash -eq $originalLayerHtmlHash -and
+        (Get-FileHash -LiteralPath $editedLayerProject -Algorithm SHA256).Hash -eq $replacementSourceHash -and (Get-FileHash -LiteralPath (Join-Path (Split-Path $editedLayerProject) 'scene.html') -Algorithm SHA256).Hash -eq $replacementSourceHtmlHash
+    $replacementKeptPlayback = $replaceHostsAfter -eq $layerHostsBefore -and (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $layerSettingsBefore
+    Write-Output ('Layer replacements: base=True; overlay=True; opacityKept=True; cancelKeptSelection=True; originalKept=' + $replacementKeptOriginal + '; playbackAndSettingsKept=' + $replacementKeptPlayback)
+    if (-not $replacementKeptOriginal -or -not $replacementKeptPlayback) { throw 'Layer replacement changed original, playback, or settings.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoProject) -or -not [WallpaperWindowProbe]::SetControlText($appWindow, 148, '50')) { throw 'Could not restore fields after layered scene test.' }
     $beforeEditPreviewSettings = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
     $beforeEditPreviewHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
