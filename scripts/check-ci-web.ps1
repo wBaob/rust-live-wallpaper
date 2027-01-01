@@ -929,6 +929,71 @@ try {
     for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($fadeWindow); $i++) { Start-Sleep -Milliseconds 250 }
     Write-Output ('Fade scene preview: loaded=' + $fadeLoaded + '; sequence=' + $fadeSequence + '; originalKept=True; samples=' + ($fadeSamples -join '|'))
     if ($fadeSequence -notmatch 'HGH|GHG' -or [WebPreviewProbe]::Exists($fadeWindow)) { throw 'Fade scene preview did not animate or close.' }
+    # Compare a compositing hint with the existing animation on the same runner.
+    # ABBA order reduces, but cannot eliminate, effects of changing host load.
+    # Each trial uses a fresh browser process/profile and the same page and assets.
+    $abDirectory = Join-Path $work 'fade-ab'
+    [IO.Directory]::CreateDirectory($abDirectory) | Out-Null
+    [IO.File]::Copy((Join-Path (Split-Path $fadeHtml) 'base.png'), (Join-Path $abDirectory 'base.png'))
+    [IO.File]::Copy((Join-Path (Split-Path $fadeHtml) 'overlay.png'), (Join-Path $abDirectory 'overlay.png'))
+    $abPage = Join-Path $abDirectory 'scene.html'
+    $unhinted = [IO.File]::ReadAllText($fadeHtml)
+    $needle = ';animation:rlwp-fade 4s ease-in-out infinite'
+    if (-not $unhinted.Contains($needle) -or $unhinted.Contains('will-change:opacity')) { throw 'Unexpected fade fixture for AB comparison.' }
+    $hinted = $unhinted.Replace($needle, ';will-change:opacity' + $needle)
+    $variants = @('unhinted', 'hinted', 'hinted', 'unhinted')
+    for ($trial = 0; $trial -lt $variants.Count; $trial++) {
+        $variant = $variants[$trial]
+        [IO.File]::WriteAllText($abPage, $(if ($variant -eq 'hinted') { $hinted } else { $unhinted }))
+        $abProfile = Join-Path $work ('fade-ab-profile-' + $trial)
+        $abStart = [System.Diagnostics.ProcessStartInfo]::new()
+        $abStart.FileName = $exe
+        $abStart.UseShellExecute = $false
+        $abStart.CreateNoWindow = $true
+        $abStart.RedirectStandardOutput = $true
+        $abStart.RedirectStandardError = $true
+        foreach ($argument in @($abPage, $abProfile, '--stay')) { [void]$abStart.ArgumentList.Add($argument) }
+        $abProcess = [System.Diagnostics.Process]::Start($abStart)
+        $abReady = $abProcess.StandardOutput.ReadLineAsync()
+        $abError = $abProcess.StandardError.ReadToEndAsync()
+        try {
+            $abWindow = [IntPtr]::Zero
+            for ($i = 0; $i -lt 120 -and $abWindow -eq [IntPtr]::Zero -and -not $abProcess.HasExited; $i++) {
+                Start-Sleep -Milliseconds 250
+                $abWindow = [WebPreviewProbe]::Find([uint32]$abProcess.Id)
+            }
+            if ($abWindow -eq [IntPtr]::Zero -or -not $abReady.Wait(30000) -or $abReady.GetAwaiter().GetResult() -ne 'HTML navigation completed; preview running.' -or -not [WebPreviewProbe]::Activate($abWindow)) { throw 'AB preview did not become ready.' }
+            $abSequence = ''
+            for ($i = 0; $i -lt 60 -and $abSequence -notmatch 'HG|GH'; $i++) {
+                Start-Sleep -Milliseconds 250
+                $point = [WebPreviewProbe]::Center($abWindow)
+                if ($null -eq $point) { continue }
+                $pixel = Get-TestPixel $point[0] $point[1]
+                $frame = if ($pixel.R -lt 100 -and $pixel.G -lt 40 -and $pixel.B -gt 145) { 'H' } elseif ($pixel.R -gt 220 -and $pixel.G -lt 40 -and $pixel.B -lt 35) { 'G' } else { '' }
+                if ($frame -and ($abSequence.Length -eq 0 -or $abSequence[$abSequence.Length - 1] -ne $frame[0])) { $abSequence += $frame }
+            }
+            if ($abSequence -notmatch 'HG|GH') { throw ('AB preview did not animate: ' + $variant) }
+            Start-Sleep -Seconds 2
+            $abFirst = Get-WebProcessSample $abProcess.Id $abProfile
+            Start-Sleep -Seconds 5
+            $abLast = Get-WebProcessSample $abProcess.Id $abProfile
+            Write-WebMeasurement ('fade-ab-' + ($trial + 1) + '-' + $variant) $abFirst $abLast
+            Write-Output ('Fade AB visual: trial=' + ($trial + 1) + '; variant=' + $variant + '; sequence=' + $abSequence)
+        } finally {
+            if (-not $abProcess.HasExited) { $abProcess.Kill(); $abProcess.WaitForExit() }
+            if ($abError.IsCompleted) {
+                $abDiagnostic = $abError.GetAwaiter().GetResult()
+                if ($abDiagnostic) { Write-Output ('Fade AB stderr: ' + $abDiagnostic) }
+            }
+            $abProcess.Dispose()
+        }
+        for ($i = 0; $i -lt 60; $i++) {
+            $abRemaining = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($abProfile) })
+            if ($abRemaining.Count -eq 0) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        if ($abRemaining.Count -ne 0) { throw 'AB preview browser processes did not exit.' }
+    }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 116)) { throw 'Could not add HTML page to the library.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $webProject)) { throw 'Could not select HTML project.' }
