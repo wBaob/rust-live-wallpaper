@@ -323,6 +323,19 @@ function Write-WebMeasurement([string]$label, $first, $last) {
     $workingMiB = [Math]::Round($last.WorkingSet / 1MB, 2)
     Write-Output ('Web resource sample: phase=' + $label + '; comparable=True; processes=' + $last.Count + '; seconds=' + [Math]::Round($seconds, 2) + '; oneCorePercent=' + $corePercent + '; summedWorkingSetMiB=' + $workingMiB)
 }
+function Measure-WebIntervals([string]$label, [int]$hostId, $marker) {
+    if ($null -eq $marker) {
+        Write-Output ('Web resource sample: phase=' + $label + '; comparable=False; reason=profile-unavailable')
+        return
+    }
+    Start-Sleep -Seconds 2
+    for ($trial = 1; $trial -le 3; $trial++) {
+        $first = Get-WebProcessSample $hostId $marker.DirectoryName
+        Start-Sleep -Seconds 5
+        $last = Get-WebProcessSample $hostId $marker.DirectoryName
+        Write-WebMeasurement ($label + '-' + $trial) $first $last
+    }
+}
 $start = [System.Diagnostics.ProcessStartInfo]::new()
 $start.FileName = $exe
 $start.UseShellExecute = $false
@@ -790,6 +803,11 @@ try {
         $editedLayerMixed = $pixel.R -ge 55 -and $pixel.R -le 100 -and $pixel.G -lt 40 -and $pixel.B -ge 155 -and $pixel.B -le 200
     }
     $editedLayerStatus = [WebPreviewProbe]::ControlText($controlWindow, 130)
+    if ($editedLayerMixed) {
+        $stillMarkers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
+        $stillMarker = @($stillMarkers | Where-Object { $editedLayerChild.CommandLine.Contains($_.DirectoryName) } | Select-Object -First 1)
+        Measure-WebIntervals 'layer-still' $editedLayerChild.ProcessId $(if ($stillMarker.Count -eq 1) { $stillMarker[0] } else { $null })
+    }
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not close edited layered project preview.' }
     for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($editedLayerWindow); $i++) { Start-Sleep -Milliseconds 250 }
     Write-Output ('Edited layered project preview: loaded=' + $layerOpacityLoaded + '; mixed=' + $editedLayerMixed + '; originalKept=True; samples=' + ($editedLayerSamples -join '|') + '; status=' + $editedLayerStatus)
@@ -865,8 +883,9 @@ try {
     for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($swapWindow); $i++) { Start-Sleep -Milliseconds 250 }
     Write-Output ('Swapped scene preview: mixed=' + $swapMixed + '; originalKept=True; samples=' + ($swapSamples -join '|'))
     if (-not $swapMixed -or [WebPreviewProbe]::Exists($swapWindow)) { throw 'Swapped scene preview did not render or close.' }
-    $beforeFadeHash = (Get-FileHash -LiteralPath $swapHtml -Algorithm SHA256).Hash
-    if (-not [WebPreviewProbe]::SelectCombo($controlWindow, 154, 1) -or -not [WebPreviewProbe]::ClickControl($controlWindow, 155)) { throw 'Could not save fade animation copy.' }
+    # Reuse the exact still scene's images and opacity for the animated sample.
+    $beforeFadeHash = (Get-FileHash -LiteralPath $editedLayerHtml -Algorithm SHA256).Hash
+    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $editedLayerProject) -or -not [WebPreviewProbe]::SelectCombo($controlWindow, 154, 1) -or -not [WebPreviewProbe]::ClickControl($controlWindow, 155)) { throw 'Could not save fade animation copy.' }
     $fadeProject = Join-Path $work 'Layered scene 4/project.rlwp'
     $fadeHtml = Join-Path $work 'Layered scene 4/scene.html'
     $fadeReady = $false
@@ -874,7 +893,7 @@ try {
         Start-Sleep -Milliseconds 250
         $fadeReady = [IO.File]::Exists($fadeProject) -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Created project '
     }
-    if (-not $fadeReady -or (Get-FileHash -LiteralPath $swapHtml -Algorithm SHA256).Hash -ne $beforeFadeHash) { throw 'Fade animation copy failed or changed its source.' }
+    if (-not $fadeReady -or (Get-FileHash -LiteralPath $editedLayerHtml -Algorithm SHA256).Hash -ne $beforeFadeHash) { throw 'Fade animation copy failed or changed its source.' }
     if (-not [WebPreviewProbe]::SelectCombo($controlWindow, 154, 0) -or -not [WebPreviewProbe]::SetControlText($controlWindow, 148, '5') -or -not [WebPreviewProbe]::ClickControl($controlWindow, 149)) { throw 'Could not reload fade animation settings.' }
     $fadeLoaded = $false
     for ($i = 0; $i -lt 80 -and -not $fadeLoaded; $i++) {
@@ -901,15 +920,11 @@ try {
         if ($null -eq $point) { continue }
         $pixel = Get-TestPixel $point[0] $point[1]
         if ($fadeSamples.Count -lt 8) { $fadeSamples.Add(('{0},{1},{2}' -f $pixel.R, $pixel.G, $pixel.B)) }
-        $frame = if ($pixel.R -gt 140 -and $pixel.G -lt 120 -and $pixel.B -lt 40) { 'H' } elseif ($pixel.R -lt 35 -and $pixel.G -gt 210 -and $pixel.B -lt 40) { 'G' } else { '' }
+        $frame = if ($pixel.R -lt 100 -and $pixel.G -lt 40 -and $pixel.B -gt 145) { 'H' } elseif ($pixel.R -gt 220 -and $pixel.G -lt 40 -and $pixel.B -lt 35) { 'G' } else { '' }
         if ($frame -and ($fadeSequence.Length -eq 0 -or $fadeSequence[$fadeSequence.Length - 1] -ne $frame[0])) { $fadeSequence += $frame }
     }
     # Resource samples are taken after pixel probing, without repeated screen reads.
-    Start-Sleep -Seconds 2
-    $fadeSampleStart = if ($fadeMarker.Count -eq 1) { Get-WebProcessSample $fadeChild.ProcessId $fadeMarker[0].DirectoryName } else { $null }
-    Start-Sleep -Seconds 5
-    $fadeSampleEnd = if ($fadeMarker.Count -eq 1) { Get-WebProcessSample $fadeChild.ProcessId $fadeMarker[0].DirectoryName } else { $null }
-    Write-WebMeasurement 'fade-preview' $fadeSampleStart $fadeSampleEnd
+    Measure-WebIntervals 'layer-fade' $fadeChild.ProcessId $(if ($fadeMarker.Count -eq 1) { $fadeMarker[0] } else { $null })
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not close fade scene preview.' }
     for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($fadeWindow); $i++) { Start-Sleep -Milliseconds 250 }
     Write-Output ('Fade scene preview: loaded=' + $fadeLoaded + '; sequence=' + $fadeSequence + '; originalKept=True; samples=' + ($fadeSamples -join '|'))
