@@ -199,6 +199,8 @@ mod ui {
     const LAYER_REPLACE_BASE: usize = 151;
     const LAYER_REPLACE_OVERLAY: usize = 152;
     const LAYER_SWAP: usize = 153;
+    const LAYER_EFFECT: usize = 154;
+    const LAYER_SAVE_EFFECT: usize = 155;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -212,7 +214,8 @@ mod ui {
         LayerLoaded {
             field_snapshot: OsString,
             opacity_snapshot: OsString,
-            result: Result<u8, String>,
+            effect_snapshot: isize,
+            result: Result<(u8, layered_scene::Effect), String>,
         },
         PreviewSource {
             base: PathBuf,
@@ -409,6 +412,8 @@ mod ui {
         layer_replace_base: HWND,
         layer_replace_overlay: HWND,
         layer_swap: HWND,
+        layer_effect: HWND,
+        layer_save_effect: HWND,
         editor_base: Option<PathBuf>,
         editor_task: Option<EditorTask>,
         editor_preview_pending: bool,
@@ -2070,6 +2075,8 @@ mod ui {
                 state.layer_replace_base,
                 state.layer_replace_overlay,
                 state.layer_swap,
+                state.layer_effect,
+                state.layer_save_effect,
             ] {
                 EnableWindow(control, if busy { 0 } else { 1 });
             }
@@ -2158,10 +2165,19 @@ mod ui {
         }
         let field_snapshot = unsafe { text(state.video) };
         let opacity_snapshot = unsafe { text(state.layer_opacity) };
+        let effect_snapshot = unsafe { SendMessageW(state.layer_effect, CB_GETCURSEL, 0, 0) };
         let opacity = if operation == LAYER_SAVE_COPY {
             match layer_opacity(state) {
                 Ok(value) => Some(value),
                 Err(error) => return error.into(),
+            }
+        } else {
+            None
+        };
+        let effect = if operation == LAYER_SAVE_EFFECT {
+            match layered_scene::Effect::from_index(effect_snapshot) {
+                Some(value) => Some(value),
+                None => return "Choose a top-layer animation.".into(),
             }
         } else {
             None
@@ -2179,6 +2195,11 @@ mod ui {
                         field_snapshot,
                         result: layered_scene::copy_with_opacity(&project, opacity),
                     }
+                } else if let Some(effect) = effect {
+                    EditorOutcome::Created {
+                        field_snapshot,
+                        result: layered_scene::copy_with_effect(&project, effect),
+                    }
                 } else if operation == LAYER_SWAP {
                     EditorOutcome::Created {
                         field_snapshot,
@@ -2188,7 +2209,9 @@ mod ui {
                     EditorOutcome::LayerLoaded {
                         field_snapshot,
                         opacity_snapshot,
-                        result: layered_scene::read_scene(&project).map(|scene| scene.opacity),
+                        effect_snapshot,
+                        result: layered_scene::read_scene(&project)
+                            .map(|scene| (scene.opacity, scene.effect)),
                     }
                 };
                 let _ = sender.send(result);
@@ -2203,6 +2226,8 @@ mod ui {
                 set_editor_busy(state, true);
                 if operation == LAYER_SAVE_COPY {
                     "Saving layered scene copy...".into()
+                } else if operation == LAYER_SAVE_EFFECT {
+                    "Saving scene copy with selected animation...".into()
                 } else if operation == LAYER_SWAP {
                     "Creating scene copy with swapped layers...".into()
                 } else {
@@ -2595,23 +2620,43 @@ mod ui {
             Ok(EditorOutcome::LayerLoaded {
                 field_snapshot,
                 opacity_snapshot,
+                effect_snapshot,
                 result,
             }) => {
                 if unsafe { text(state.video) } != field_snapshot
                     || unsafe { text(state.layer_opacity) } != opacity_snapshot
+                    || unsafe { SendMessageW(state.layer_effect, CB_GETCURSEL, 0, 0) }
+                        != effect_snapshot
                 {
-                    return "Selection or opacity changed; layered scene was not loaded.".into();
+                    return "Selection or layer settings changed; scene was not loaded.".into();
                 }
                 match result {
-                    Ok(opacity) => {
-                        if unsafe {
-                            SetWindowTextW(state.layer_opacity, wide(&opacity.to_string()).as_ptr())
-                        } != 0
+                    Ok((opacity, effect)) => {
+                        let effect_set = unsafe {
+                            SendMessageW(state.layer_effect, CB_SETCURSEL, effect.index(), 0)
+                        } >= 0;
+                        if effect_set
+                            && unsafe {
+                                SetWindowTextW(
+                                    state.layer_opacity,
+                                    wide(&opacity.to_string()).as_ptr(),
+                                )
+                            } != 0
                         {
-                            "Layered scene opacity loaded. Change it and choose Save opacity copy."
+                            "Layer settings loaded. Change opacity or animation, then save a copy."
                                 .into()
                         } else {
-                            "Could not update the opacity field.".into()
+                            if effect_set && effect_snapshot >= 0 {
+                                unsafe {
+                                    SendMessageW(
+                                        state.layer_effect,
+                                        CB_SETCURSEL,
+                                        effect_snapshot as usize,
+                                        0,
+                                    );
+                                }
+                            }
+                            "Could not update the layer settings.".into()
                         }
                     }
                     Err(error) => error,
@@ -3711,7 +3756,7 @@ mod ui {
                 let layer_load = control(
                     hwnd,
                     "BUTTON",
-                    "Load opacity",
+                    "Load layer settings",
                     WS_TABSTOP,
                     18,
                     1235,
@@ -3774,6 +3819,29 @@ mod ui {
                     20,
                     0,
                 );
+                control(hwnd, "STATIC", "Top animation", 0, 18, 1366, 105, 20, 0);
+                let layer_effect = control(
+                    hwnd,
+                    "COMBOBOX",
+                    "",
+                    WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+                    126,
+                    1360,
+                    190,
+                    160,
+                    LAYER_EFFECT,
+                );
+                let layer_save_effect = control(
+                    hwnd,
+                    "BUTTON",
+                    "Save animation copy",
+                    WS_TABSTOP,
+                    326,
+                    1358,
+                    229,
+                    30,
+                    LAYER_SAVE_EFFECT,
+                );
                 if monitor.is_null()
                     || battery.is_null()
                     || maximized.is_null()
@@ -3818,11 +3886,27 @@ mod ui {
                     || layer_replace_base.is_null()
                     || layer_replace_overlay.is_null()
                     || layer_swap.is_null()
+                    || layer_effect.is_null()
+                    || layer_save_effect.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
                     || move_down.is_null()
                 {
+                    return -1;
+                }
+                for label in ["Still", "Fade pulse (4 seconds)"] {
+                    if SendMessageW(
+                        layer_effect,
+                        CB_ADDSTRING,
+                        0,
+                        wide(label).as_ptr() as LPARAM,
+                    ) < 0
+                    {
+                        return -1;
+                    }
+                }
+                if SendMessageW(layer_effect, CB_SETCURSEL, 0, 0) < 0 {
                     return -1;
                 }
                 for label in ["Fit (whole video)", "Fill (crop edges)", "Stretch"] {
@@ -4063,6 +4147,8 @@ mod ui {
                         layer_replace_base,
                         layer_replace_overlay,
                         layer_swap,
+                        layer_effect,
+                        layer_save_effect,
                         editor_base: None,
                         editor_task: None,
                         editor_preview_pending: false,
@@ -4515,7 +4601,7 @@ mod ui {
                             }),
                         }
                     }
-                    LAYER_LOAD | LAYER_SAVE_COPY | LAYER_SWAP
+                    LAYER_LOAD | LAYER_SAVE_COPY | LAYER_SAVE_EFFECT | LAYER_SWAP
                         if ((w >> 16) & 0xffff) == BN_CLICKED as usize =>
                     {
                         STATE.with(|slot| {
@@ -5455,10 +5541,16 @@ mod ui {
                             Ok(EditorOutcome::LayerLoaded {
                                 field_snapshot,
                                 opacity_snapshot: opacity_snapshot.clone(),
-                                result: Ok(73),
+                                effect_snapshot: SendMessageW(
+                                    state.layer_effect,
+                                    CB_GETCURSEL,
+                                    0,
+                                    0
+                                ),
+                                result: Ok((73, layered_scene::Effect::Still)),
                             })
                         ),
-                        "Selection or opacity changed; layered scene was not loaded."
+                        "Selection or layer settings changed; scene was not loaded."
                     );
                     assert_eq!(text(state.layer_opacity), opacity_snapshot);
                 });

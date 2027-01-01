@@ -167,6 +167,14 @@ public static class WebPreviewProbe {
         var item = GetDlgItem(hwnd, id); if (item == IntPtr.Zero) return false;
         IntPtr result; return SendMessageTimeoutW(item, 0x00f5, IntPtr.Zero, IntPtr.Zero, 2, 5000, out result) != IntPtr.Zero;
     }
+    public static bool SelectCombo(IntPtr hwnd, int id, uint index) {
+        var item = GetDlgItem(hwnd, id); IntPtr result;
+        return item != IntPtr.Zero && SendMessageTimeoutW(item, 0x014e, new IntPtr(index), IntPtr.Zero, 2, 5000, out result) != IntPtr.Zero && result.ToInt64() >= 0;
+    }
+    public static int ComboIndex(IntPtr hwnd, int id) {
+        var item = GetDlgItem(hwnd, id); IntPtr result;
+        return item != IntPtr.Zero && SendMessageTimeoutW(item, 0x0147, IntPtr.Zero, IntPtr.Zero, 2, 5000, out result) != IntPtr.Zero ? result.ToInt32() : -1;
+    }
     public static bool PostControlClick(IntPtr hwnd, int id) {
         var item = GetDlgItem(hwnd, id);
         return item != IntPtr.Zero && PostMessageW(item, 0x00f5, IntPtr.Zero, IntPtr.Zero);
@@ -749,7 +757,7 @@ try {
     $layerOpacityLoaded = $false
     for ($i = 0; $i -lt 80 -and -not $layerOpacityLoaded; $i++) {
         Start-Sleep -Milliseconds 250
-        $layerOpacityLoaded = [WebPreviewProbe]::ControlText($controlWindow, 148) -eq '50' -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Layered scene opacity loaded'
+        $layerOpacityLoaded = [WebPreviewProbe]::ControlText($controlWindow, 148) -eq '50' -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Layer settings loaded'
     }
     if (-not $layerOpacityLoaded -or -not [WebPreviewProbe]::SetControlText($controlWindow, 148, '70') -or -not [WebPreviewProbe]::ClickControl($controlWindow, 150)) { throw 'Could not edit layered project opacity.' }
     $editedLayerProject = Join-Path $work 'Layered scene 1/project.rlwp'
@@ -856,6 +864,52 @@ try {
     for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($swapWindow); $i++) { Start-Sleep -Milliseconds 250 }
     Write-Output ('Swapped scene preview: mixed=' + $swapMixed + '; originalKept=True; samples=' + ($swapSamples -join '|'))
     if (-not $swapMixed -or [WebPreviewProbe]::Exists($swapWindow)) { throw 'Swapped scene preview did not render or close.' }
+    $beforeFadeHash = (Get-FileHash -LiteralPath $swapHtml -Algorithm SHA256).Hash
+    if (-not [WebPreviewProbe]::SelectCombo($controlWindow, 154, 1) -or -not [WebPreviewProbe]::ClickControl($controlWindow, 155)) { throw 'Could not save fade animation copy.' }
+    $fadeProject = Join-Path $work 'Layered scene 4/project.rlwp'
+    $fadeHtml = Join-Path $work 'Layered scene 4/scene.html'
+    $fadeReady = $false
+    for ($i = 0; $i -lt 120 -and -not $fadeReady; $i++) {
+        Start-Sleep -Milliseconds 250
+        $fadeReady = [IO.File]::Exists($fadeProject) -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Created project '
+    }
+    if (-not $fadeReady -or (Get-FileHash -LiteralPath $swapHtml -Algorithm SHA256).Hash -ne $beforeFadeHash) { throw 'Fade animation copy failed or changed its source.' }
+    if (-not [WebPreviewProbe]::SelectCombo($controlWindow, 154, 0) -or -not [WebPreviewProbe]::SetControlText($controlWindow, 148, '5') -or -not [WebPreviewProbe]::ClickControl($controlWindow, 149)) { throw 'Could not reload fade animation settings.' }
+    $fadeLoaded = $false
+    for ($i = 0; $i -lt 80 -and -not $fadeLoaded; $i++) {
+        Start-Sleep -Milliseconds 250
+        $fadeLoaded = [WebPreviewProbe]::ComboIndex($controlWindow, 154) -eq 1 -and [WebPreviewProbe]::ControlText($controlWindow, 148) -eq '70' -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Layer settings loaded'
+    }
+    if (-not $fadeLoaded -or -not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not preview fade animation.' }
+    $fadeChild = $null
+    for ($i = 0; $i -lt 100 -and $null -eq $fadeChild; $i++) {
+        Start-Sleep -Milliseconds 250
+        $fadeChild = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($fadeHtml) }) | Select-Object -First 1
+    }
+    if ($null -eq $fadeChild) { throw 'Fade scene did not start preview.' }
+    $fadeWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 100 -and $fadeWindow -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $fadeWindow = [WebPreviewProbe]::Find([uint32]$fadeChild.ProcessId) }
+    if ($fadeWindow -eq [IntPtr]::Zero -or -not [WebPreviewProbe]::Activate($fadeWindow)) { throw 'Could not foreground fade scene preview.' }
+    $fadeMarkers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
+    $fadeMarker = @($fadeMarkers | Where-Object { $fadeChild.CommandLine.Contains($_.DirectoryName) } | Select-Object -First 1)
+    $fadeSampleStart = if ($fadeMarker.Count -eq 1) { Get-WebProcessSample $fadeChild.ProcessId $fadeMarker[0].DirectoryName } else { $null }
+    $fadeSequence = ''
+    $fadeSamples = [System.Collections.Generic.List[string]]::new()
+    for ($i = 0; $i -lt 80 -and $fadeSequence -notmatch 'HGH|GHG'; $i++) {
+        Start-Sleep -Milliseconds 250
+        $point = [WebPreviewProbe]::Center($fadeWindow)
+        if ($null -eq $point) { continue }
+        $pixel = Get-TestPixel $point[0] $point[1]
+        if ($fadeSamples.Count -lt 8) { $fadeSamples.Add(('{0},{1},{2}' -f $pixel.R, $pixel.G, $pixel.B)) }
+        $frame = if ($pixel.R -gt 140 -and $pixel.G -lt 120 -and $pixel.B -lt 40) { 'H' } elseif ($pixel.R -lt 35 -and $pixel.G -gt 210 -and $pixel.B -lt 40) { 'G' } else { '' }
+        if ($frame -and ($fadeSequence.Length -eq 0 -or $fadeSequence[$fadeSequence.Length - 1] -ne $frame[0])) { $fadeSequence += $frame }
+    }
+    $fadeSampleEnd = if ($fadeMarker.Count -eq 1) { Get-WebProcessSample $fadeChild.ProcessId $fadeMarker[0].DirectoryName } else { $null }
+    Write-WebMeasurement 'fade-preview' $fadeSampleStart $fadeSampleEnd
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not close fade scene preview.' }
+    for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($fadeWindow); $i++) { Start-Sleep -Milliseconds 250 }
+    Write-Output ('Fade scene preview: loaded=' + $fadeLoaded + '; sequence=' + $fadeSequence + '; originalKept=True; samples=' + ($fadeSamples -join '|'))
+    if ($fadeSequence -notmatch 'HGH|GHG' -or [WebPreviewProbe]::Exists($fadeWindow)) { throw 'Fade scene preview did not animate or close.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 116)) { throw 'Could not add HTML page to the library.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $webProject)) { throw 'Could not select HTML project.' }
@@ -1188,6 +1242,7 @@ try {
     $editedLayerProfile = $null
     $replacementLayerProfile = $null
     $swapLayerProfile = $null
+    $fadeLayerProfile = $null
     $previewProfile = $null
     $editedPreviewProfile = $null
     $assignmentProfile = $null
@@ -1201,6 +1256,8 @@ try {
             $replacementLayerProfile = $marker.DirectoryName
         } elseif ($identity.preview -eq $true -and $swapChild.CommandLine.Contains($marker.DirectoryName)) {
             $swapLayerProfile = $marker.DirectoryName
+        } elseif ($identity.preview -eq $true -and $fadeChild.CommandLine.Contains($marker.DirectoryName)) {
+            $fadeLayerProfile = $marker.DirectoryName
         } elseif ($identity.preview -eq $true -and $previewChild.CommandLine.Contains($marker.DirectoryName)) {
             $previewProfile = $marker.DirectoryName
         } elseif ($identity.preview -eq $true -and $editedWebPreview.CommandLine.Contains($marker.DirectoryName)) {
@@ -1210,7 +1267,7 @@ try {
         }
     }
     $restoreHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
-    if ($markers.Count -ne 7 -or $null -eq $layerPreviewProfile -or $null -eq $editedLayerProfile -or $null -eq $replacementLayerProfile -or $null -eq $swapLayerProfile -or $null -eq $previewProfile -or $null -eq $editedPreviewProfile -or $null -eq $assignmentProfile -or
+    if ($markers.Count -ne 8 -or $null -eq $layerPreviewProfile -or $null -eq $editedLayerProfile -or $null -eq $replacementLayerProfile -or $null -eq $swapLayerProfile -or $null -eq $fadeLayerProfile -or $null -eq $previewProfile -or $null -eq $editedPreviewProfile -or $null -eq $assignmentProfile -or
         $restoreHosts.Count -ne 1 -or -not $previewChild.CommandLine.Contains($previewProfile) -or
         -not $editedWebPreview.CommandLine.Contains($editedPreviewProfile) -or
         -not $beforeForget[0].CommandLine.Contains($assignmentProfile) -or
@@ -1231,8 +1288,8 @@ try {
     }
     if ($rotated -ne $secondPage) { throw 'HTML auto-change did not select the second page.' }
     $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
-    if ($markers.Count -ne 8) { throw 'Distinct HTML pages and previews did not receive separate profiles.' }
-    $otherProfiles = @($markers | Where-Object { $_.DirectoryName -ne $layerPreviewProfile -and $_.DirectoryName -ne $editedLayerProfile -and $_.DirectoryName -ne $replacementLayerProfile -and $_.DirectoryName -ne $swapLayerProfile -and $_.DirectoryName -ne $previewProfile -and $_.DirectoryName -ne $editedPreviewProfile -and $_.DirectoryName -ne $assignmentProfile })
+    if ($markers.Count -ne 9) { throw 'Distinct HTML pages and previews did not receive separate profiles.' }
+    $otherProfiles = @($markers | Where-Object { $_.DirectoryName -ne $layerPreviewProfile -and $_.DirectoryName -ne $editedLayerProfile -and $_.DirectoryName -ne $replacementLayerProfile -and $_.DirectoryName -ne $swapLayerProfile -and $_.DirectoryName -ne $fadeLayerProfile -and $_.DirectoryName -ne $previewProfile -and $_.DirectoryName -ne $editedPreviewProfile -and $_.DirectoryName -ne $assignmentProfile })
     if ($otherProfiles.Count -ne 1) { throw 'The rotated HTML profile could not be identified.' }
     $rotatedProfileReady = $false
     for ($i = 0; $i -lt 80 -and -not $rotatedProfileReady; $i++) {

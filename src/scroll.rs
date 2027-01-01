@@ -1,6 +1,6 @@
 //! Scroll positions for a control window whose content can exceed its viewport.
 pub const CONTENT_WIDTH: i32 = 570;
-pub const CONTENT_HEIGHT: i32 = 1385;
+pub const CONTENT_HEIGHT: i32 = 1435;
 
 /// Keep space for the status field while leaving at least half of a small window for controls.
 pub fn status_reserve(client_height: i32) -> i32 {

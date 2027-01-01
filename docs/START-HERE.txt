@@ -44,7 +44,7 @@ creates a new numbered folder in the background and selects the new project if
 you have not changed the wallpaper field. The existing wallpaper keeps playing.
 You can cancel either picker without changing the selection.
 To change a generated scene's opacity, select its project.rlwp, choose Load
-opacity, enter a new value, and choose Save opacity copy. A new numbered
+layer settings, enter a new value, and choose Save opacity copy. A new numbered
 folder is created beside the original. The original and active wallpaper are
 not changed. Loading and copying run in the background. The controls reject
 manually changed HTML, titles, source paths, or asset lists so those edits are
@@ -55,6 +55,10 @@ numbered scene with the project's saved opacity; an unsaved value in the opacity
 field is not applied. Both images in the original scene must be available.
 Swap layers in copy exchanges the images in a new scene. The saved opacity
 applies to the new top layer and the original stays unchanged.
+Top animation offers Still and Fade pulse (4 seconds). Save animation copy
+creates a new scene where the top layer fades between its saved opacity and
+transparent. The saved opacity, not an unsaved field value, is used. Load layer
+settings restores both values. Other scene copy actions preserve the animation.
 
 The archive also contains layered-scene.exe for creating a two-image scene
 from PowerShell, for example:
@@ -65,7 +69,7 @@ scaling, and may be cropped. Select the generated project.rlwp in the app.
 It needs WebView2. PNG, JPEG, GIF, WebP and BMP filenames are accepted, up to
 256 MiB per image; image contents are not checked. A failed cleanup or an
 interruption may leave a .rlwp-scene-*.tmp folder. The generated HTML can be
-edited manually; animation is not editable in the
+edited manually; other animation and layer properties are not editable in the
 layer controls yet. To change a
 project, choose Load selected project in the editor, edit the title or source,
 and choose Save edited copy. The original remains unchanged. The new numbered

@@ -24,11 +24,41 @@ pub struct Scene {
     base: PathBuf,
     overlay: PathBuf,
     pub opacity: u8,
+    pub effect: Effect,
     output_parent: PathBuf,
 }
 
-fn render_html(base_name: &str, overlay_name: &str, opacity: u8) -> String {
-    format!("<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#000}}img{{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}}.overlay{{opacity:{opacity}%}}</style></head><body><img src=\"{base_name}\" alt=\"\"><img class=\"overlay\" src=\"{overlay_name}\" alt=\"\"></body></html>\n")
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Effect {
+    Still,
+    FadePulse,
+}
+
+impl Effect {
+    pub fn from_index(index: isize) -> Option<Self> {
+        match index {
+            0 => Some(Self::Still),
+            1 => Some(Self::FadePulse),
+            _ => None,
+        }
+    }
+    pub fn index(self) -> usize {
+        match self {
+            Self::Still => 0,
+            Self::FadePulse => 1,
+        }
+    }
+}
+
+fn render_html(base_name: &str, overlay_name: &str, opacity: u8, effect: Effect) -> String {
+    let (animation, keyframes) = match effect {
+        Effect::Still => ("", String::new()),
+        Effect::FadePulse => (
+            ";animation:rlwp-fade 4s ease-in-out infinite",
+            format!("@keyframes rlwp-fade{{0%,100%{{opacity:{opacity}%}}50%{{opacity:0}}}}"),
+        ),
+    };
+    format!("<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#000}}img{{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}}.overlay{{opacity:{opacity}%{animation}}}{keyframes}</style></head><body><img src=\"{base_name}\" alt=\"\"><img class=\"overlay\" src=\"{overlay_name}\" alt=\"\"></body></html>\n")
 }
 
 fn inside_file(root: &Path, path: &Path) -> Result<PathBuf, String> {
@@ -86,8 +116,12 @@ pub fn read_scene(project: &Path) -> Result<Scene, String> {
         }
     }
     let html = read_bounded(&inside_file(&root, &root.join("scene.html"))?)?;
-    let opacity = (0..=100)
-        .find(|&value| render_html(base_name, overlay_name, value).as_bytes() == html)
+    let (opacity, effect) = [Effect::Still, Effect::FadePulse]
+        .into_iter()
+        .flat_map(|effect| (0..=100).map(move |opacity| (opacity, effect)))
+        .find(|&(opacity, effect)| {
+            render_html(base_name, overlay_name, opacity, effect).as_bytes() == html
+        })
         .ok_or("Scene HTML was changed; it cannot be edited with these controls.")?;
     let base = inside_file(&root, &root.join(base_name))?;
     let overlay = inside_file(&root, &root.join(overlay_name))?;
@@ -99,6 +133,7 @@ pub fn read_scene(project: &Path) -> Result<Scene, String> {
         base,
         overlay,
         opacity,
+        effect,
         output_parent,
     })
 }
@@ -106,7 +141,25 @@ pub fn read_scene(project: &Path) -> Result<Scene, String> {
 /// Save a new sibling scene without changing the selected project.
 pub fn copy_with_opacity(project: &Path, opacity: u8) -> Result<PathBuf, String> {
     let scene = read_scene(project)?;
-    create_in_parent(&scene.output_parent, &scene.base, &scene.overlay, opacity)
+    create_in_parent_with_effect(
+        &scene.output_parent,
+        &scene.base,
+        &scene.overlay,
+        opacity,
+        scene.effect,
+    )
+}
+
+/// Save a scene copy with a new top-layer effect, preserving its opacity.
+pub fn copy_with_effect(project: &Path, effect: Effect) -> Result<PathBuf, String> {
+    let scene = read_scene(project)?;
+    create_in_parent_with_effect(
+        &scene.output_parent,
+        &scene.base,
+        &scene.overlay,
+        scene.opacity,
+        effect,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -129,17 +182,24 @@ pub fn copy_with_replacement(
         Layer::Base => (replacement, scene.overlay.as_path()),
         Layer::Overlay => (scene.base.as_path(), replacement),
     };
-    create_in_parent(&scene.output_parent, base, overlay, scene.opacity)
+    create_in_parent_with_effect(
+        &scene.output_parent,
+        base,
+        overlay,
+        scene.opacity,
+        scene.effect,
+    )
 }
 
 /// Exchange the images in a new scene; opacity remains on the top layer.
 pub fn copy_with_swapped_layers(project: &Path) -> Result<PathBuf, String> {
     let scene = read_scene(project)?;
-    create_in_parent(
+    create_in_parent_with_effect(
         &scene.output_parent,
         &scene.overlay,
         &scene.base,
         scene.opacity,
+        scene.effect,
     )
 }
 
@@ -241,11 +301,22 @@ fn copy_image(stage: &mut Stage, source: &Path, name: &str) -> Result<(), String
         .map_err(|error| format!("Could not finish scene image: {error}"))
 }
 
+#[allow(dead_code)] // The command-line builder calls this entry point.
 pub fn create(
     destination: &Path,
     base: &Path,
     overlay: &Path,
     opacity: u8,
+) -> Result<PathBuf, String> {
+    create_with_effect(destination, base, overlay, opacity, Effect::Still)
+}
+
+fn create_with_effect(
+    destination: &Path,
+    base: &Path,
+    overlay: &Path,
+    opacity: u8,
+    effect: Effect,
 ) -> Result<PathBuf, String> {
     if opacity > 100 {
         return Err("Overlay opacity must be between 0 and 100.".into());
@@ -269,7 +340,7 @@ pub fn create(
         Stage::create(&parent).map_err(|error| format!("Could not prepare scene: {error}"))?;
     copy_image(&mut stage, base, &base_name)?;
     copy_image(&mut stage, overlay, &overlay_name)?;
-    let html = render_html(&base_name, &overlay_name, opacity);
+    let html = render_html(&base_name, &overlay_name, opacity, effect);
     stage
         .write("scene.html", html.as_bytes())
         .map_err(|error| format!("Could not write scene: {error}"))?;
@@ -306,6 +377,16 @@ pub fn create_in_parent(
     overlay: &Path,
     opacity: u8,
 ) -> Result<PathBuf, String> {
+    create_in_parent_with_effect(parent, base, overlay, opacity, Effect::Still)
+}
+
+fn create_in_parent_with_effect(
+    parent: &Path,
+    base: &Path,
+    overlay: &Path,
+    opacity: u8,
+    effect: Effect,
+) -> Result<PathBuf, String> {
     if !parent.is_absolute() {
         return Err("Choose an absolute destination folder.".into());
     }
@@ -313,7 +394,7 @@ pub fn create_in_parent(
         let destination = parent.join(format!("Layered scene {number}"));
         match destination.try_exists() {
             Ok(true) => continue,
-            Ok(false) => return create(&destination, base, overlay, opacity),
+            Ok(false) => return create_with_effect(&destination, base, overlay, opacity, effect),
             Err(error) => return Err(format!("Could not check destination: {error}")),
         }
     }
@@ -530,6 +611,39 @@ mod tests {
             fs::read(original.parent().unwrap().join("scene.html")).unwrap(),
             original_html
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fade_effect_survives_opacity_replacement_and_swap_without_changing_original() {
+        let root = fixture();
+        let base = root.join("first.png");
+        let overlay = root.join("second.gif");
+        let replacement = root.join("replacement.jpg");
+        fs::write(&base, b"base").unwrap();
+        fs::write(&overlay, b"overlay").unwrap();
+        fs::write(&replacement, b"replacement").unwrap();
+        let original = create_in_parent(&root, &base, &overlay, 60).unwrap();
+        assert_eq!(read_scene(&original).unwrap().effect, Effect::Still);
+        let animated = copy_with_effect(&original, Effect::FadePulse).unwrap();
+        let scene = read_scene(&animated).unwrap();
+        assert_eq!((scene.opacity, scene.effect), (60, Effect::FadePulse));
+        let html = fs::read_to_string(animated.parent().unwrap().join("scene.html")).unwrap();
+        assert!(html.contains("animation:rlwp-fade 4s ease-in-out infinite"));
+        let edited = copy_with_opacity(&animated, 25).unwrap();
+        let replaced = copy_with_replacement(&edited, &replacement, Layer::Overlay).unwrap();
+        let swapped = copy_with_swapped_layers(&replaced).unwrap();
+        for path in [&edited, &replaced, &swapped] {
+            let scene = read_scene(path).unwrap();
+            assert_eq!((scene.opacity, scene.effect), (25, Effect::FadePulse));
+        }
+        let restored = copy_with_effect(&swapped, Effect::Still).unwrap();
+        assert_eq!(read_scene(&restored).unwrap().effect, Effect::Still);
+        assert_eq!(read_scene(&original).unwrap().effect, Effect::Still);
+        assert_eq!(Effect::from_index(0), Some(Effect::Still));
+        assert_eq!(Effect::from_index(1), Some(Effect::FadePulse));
+        assert_eq!(Effect::from_index(-1), None);
+        assert_eq!(Effect::from_index(2), None);
         fs::remove_dir_all(root).unwrap();
     }
 }

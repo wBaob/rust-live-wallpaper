@@ -371,6 +371,14 @@ public static class WallpaperWindowProbe {
         IntPtr item = GetDlgItem(hwnd, 111);
         return item != IntPtr.Zero && SendMessageW(item, 0x014e, new UIntPtr(index), IntPtr.Zero).ToInt64() >= 0;
     }
+    public static bool SelectCombo(IntPtr hwnd, int id, uint index) {
+        IntPtr item = GetDlgItem(hwnd, id);
+        return item != IntPtr.Zero && SendMessageW(item, 0x014e, new UIntPtr(index), IntPtr.Zero).ToInt64() >= 0;
+    }
+    public static int ComboIndex(IntPtr hwnd, int id) {
+        IntPtr item = GetDlgItem(hwnd, id);
+        return item == IntPtr.Zero ? -1 : SendMessageW(item, 0x0147, UIntPtr.Zero, IntPtr.Zero).ToInt32();
+    }
     public static bool SelectMonitor(IntPtr hwnd, uint index) {
         IntPtr item = GetDlgItem(hwnd, 107); if (item == IntPtr.Zero) return false;
         if (SendMessageW(item, 0x014e, new UIntPtr(index), IntPtr.Zero).ToInt64() < 0) return false;
@@ -417,10 +425,10 @@ public static class WallpaperWindowProbe {
             for (int i=0; i<3; i++) {
                 SendMessageW(hwnd, 0x0115, new UIntPtr(7), IntPtr.Zero);
                 SendMessageW(hwnd, 0x0114, new UIntPtr(7), IntPtr.Zero);
-                bottom = IsControlInside(hwnd, 152) && IsAboveStatus(hwnd, 152) && bottom;
+                bottom = IsControlInside(hwnd, 155) && IsAboveStatus(hwnd, 155) && bottom;
                 statusPinned = StatusPinned(hwnd, initialStatus) && statusPinned;
                 SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
-                bottom = IsControlInside(hwnd, 153) && IsAboveStatus(hwnd, 153) && bottom;
+                bottom = IsControlInside(hwnd, 154) && IsAboveStatus(hwnd, 154) && bottom;
                 statusPinned = StatusPinned(hwnd, initialStatus) && statusPinned;
                 if (i == 0) afterBottom = ControlGeometry(hwnd, 101);
                 SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);
@@ -2087,7 +2095,7 @@ try {
     for ($i = 0; $i -lt 80 -and -not $opacityLoaded; $i++) {
         Start-Sleep -Milliseconds 250
         $opacityLoaded = [WallpaperWindowProbe]::ControlEnabled($appWindow, 149) -and [WallpaperWindowProbe]::ControlText($appWindow, 148) -eq '35' -and
-            [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Layered scene opacity loaded'
+            [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Layer settings loaded'
     }
     if (-not $opacityLoaded -or -not [WallpaperWindowProbe]::SetControlText($appWindow, 148, '70') -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 150)) { throw 'Could not save an edited layered scene.' }
     $editedLayerProject = Join-Path $layerOutputParent 'Layered scene 2/project.rlwp'
@@ -2166,7 +2174,30 @@ try {
     $swapKeptPlayback = $swapHostsAfter -eq $layerHostsBefore -and (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $layerSettingsBefore
     Write-Output ('Layer swap: selected=' + $swapSelected + '; filesSwapped=' + $swapFiles + '; opacityKept=' + ($swapHtml -match 'opacity:70%') + '; originalKept=' + $swapSourceKept + '; playbackAndSettingsKept=' + $swapKeptPlayback)
     if (-not $swapSelected -or -not $swapFiles -or $swapHtml -notmatch 'opacity:70%' -or -not $swapSourceKept -or -not $swapKeptPlayback) { throw 'Layer swap changed the original or produced an invalid copy.' }
-    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoProject) -or -not [WallpaperWindowProbe]::SetControlText($appWindow, 148, '50')) { throw 'Could not restore fields after layered scene test.' }
+    $beforeEffectHash = (Get-FileHash -LiteralPath $swapProject -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::SelectCombo($appWindow, 154, 1) -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 155)) { throw 'Could not save fade animation copy.' }
+    $effectFolder = Join-Path $layerOutputParent 'Layered scene 6'
+    $effectProject = Join-Path $effectFolder 'project.rlwp'
+    $effectReady = $false
+    for ($i = 0; $i -lt 120 -and -not $effectReady; $i++) {
+        Start-Sleep -Milliseconds 250
+        $effectReady = [IO.File]::Exists($effectProject) -and [WallpaperWindowProbe]::ControlEnabled($appWindow, 155) -and [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Created project '
+    }
+    if (-not $effectReady) { throw ('Fade animation copy did not complete: ' + [WallpaperWindowProbe]::ControlStatus($appWindow)) }
+    $effectHtml = Get-Content -Raw -LiteralPath (Join-Path $effectFolder 'scene.html')
+    if (-not [WallpaperWindowProbe]::SelectCombo($appWindow, 154, 0) -or -not [WallpaperWindowProbe]::SetControlText($appWindow, 148, '5') -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 149)) { throw 'Could not load animated layer settings.' }
+    $effectLoaded = $false
+    for ($i = 0; $i -lt 80 -and -not $effectLoaded; $i++) {
+        Start-Sleep -Milliseconds 250
+        $effectLoaded = [WallpaperWindowProbe]::ControlEnabled($appWindow, 149) -and [WallpaperWindowProbe]::ControlText($appWindow, 148) -eq '70' -and
+            [WallpaperWindowProbe]::ComboIndex($appWindow, 154) -eq 1 -and [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Layer settings loaded'
+    }
+    $effectSourceKept = (Get-FileHash -LiteralPath $swapProject -Algorithm SHA256).Hash -eq $beforeEffectHash
+    $effectHostsAfter = @((Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'").ProcessId | Sort-Object) -join ','
+    $effectPlaybackKept = $effectHostsAfter -eq $layerHostsBefore -and (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $layerSettingsBefore
+    Write-Output ('Layer fade effect: saved=' + ($effectHtml -match 'animation:rlwp-fade') + '; loaded=' + $effectLoaded + '; opacityKept=' + ($effectHtml -match 'opacity:70%') + '; originalKept=' + $effectSourceKept + '; playbackAndSettingsKept=' + $effectPlaybackKept)
+    if ($effectHtml -notmatch 'animation:rlwp-fade' -or $effectHtml -notmatch 'opacity:70%' -or -not $effectLoaded -or -not $effectSourceKept -or -not $effectPlaybackKept) { throw 'Fade animation settings were not saved and loaded safely.' }
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoProject) -or -not [WallpaperWindowProbe]::SetControlText($appWindow, 148, '50') -or -not [WallpaperWindowProbe]::SelectCombo($appWindow, 154, 0)) { throw 'Could not restore fields after layered scene test.' }
     $beforeEditPreviewSettings = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
     $beforeEditPreviewHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 139, 'animation-second.gif')) { throw 'Could not set an unsaved preview source.' }

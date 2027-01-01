@@ -66,7 +66,7 @@ its project if the wallpaper field has not changed. The existing wallpaper
 keeps playing. Cancel either picker to leave the selection unchanged.
 
 To change the opacity of a scene created by this tool, select its `.rlwp` file,
-choose **Load opacity**, change the value, and choose **Save opacity copy**.
+choose **Load layer settings**, change the value, and choose **Save opacity copy**.
 The app creates another numbered folder beside the original and selects the
 copy if the wallpaper field has not changed. The original and the current
 wallpaper remain unchanged. Loading and copying run in the background. These
@@ -80,6 +80,15 @@ selected project, even if the opacity field has an unsaved value. Both original
 scene images must be available when making the copy.
 Choose **Swap layers in copy** to exchange their order in another scene. The
 saved opacity applies to the new top layer; the original is kept.
+To animate the top layer, select **Fade pulse (4 seconds)** under **Top
+animation** and choose **Save animation copy**. The top layer fades between its
+saved opacity and transparent every four seconds. Choosing **Still** removes
+that effect in a new copy. Saving animation uses the project's saved opacity,
+not an unsaved value in the opacity field. Loading layer settings restores both
+the opacity and animation selection. Opacity changes, image replacements, and
+layer swaps preserve the saved animation on the top layer.
+Earlier builds can open the generated HTML but their layer controls do not
+recognize the fade template for editing.
 
 The experimental `layered-scene.exe` command also creates a project with a
 base image and an overlay. In PowerShell, run it from the extracted application
@@ -97,13 +106,13 @@ the library. The source images are not changed. Both layers fill the display
 with `cover` scaling, which can crop their edges. Supported filename extensions
 are PNG, JPEG, GIF, WebP and BMP, with a 256 MiB limit per image. The command
 does not verify that the image contents decode correctly. Animated images can
-animate if supported by WebView2; no other animation controls are provided.
+animate if supported by WebView2; their frame timing cannot be edited here.
 
 The resulting project uses the existing version 2 format and lists both images
 for export. It requires WebView2, like other HTML projects. Its generated HTML
 contains no scripts or external resources, but treat later changes to that HTML
-as trusted content. Opacity is stored in the generated HTML. The controls do
-not yet edit animation or other layer properties.
+as trusted content. Opacity and the optional fade animation are stored in the
+generated HTML. Other animation and layer properties are not yet editable.
 Files are prepared in a temporary sibling
 folder and published without replacing an existing destination. A failed
 cleanup or interruption can leave a `.rlwp-scene-*.tmp` folder. Source-change
