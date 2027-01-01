@@ -179,6 +179,7 @@ namespace WallpaperPackage {
     foreach ($package in @($metadata.packages | Where-Object { $_.source -like 'registry+*' } | Sort-Object name,version)) {
         $allowedLicenses = @('MIT', 'MIT OR Apache-2.0', 'Apache-2.0 OR MIT', 'Unlicense OR MIT',
             '0BSD OR MIT OR Apache-2.0', 'Zlib OR Apache-2.0 OR MIT', 'MIT OR Zlib OR Apache-2.0',
+            'MIT/Apache-2.0', 'MIT OR Apache-2.0 OR Zlib',
             '(MIT OR Apache-2.0) AND Unicode-3.0', 'BSD-3-Clause OR Apache-2.0', 'Zlib')
         if ($package.license -notin $allowedLicenses) { throw "Review the license for $($package.name) $($package.version)." }
         $directory = Split-Path -Parent $package.manifest_path
@@ -192,9 +193,11 @@ namespace WallpaperPackage {
             if ([IO.File]::Exists($candidate)) { $license = $candidate; break }
         }
         if (-not $license) { throw "License file missing for $($package.name) $($package.version)." }
-        if ($package.license -eq 'MIT' -and [IO.Path]::GetFileName($license) -in @('LICENSE', 'LICENSE.md') -and
-            -not [IO.File]::ReadAllText($license).StartsWith('MIT License')) {
-            throw "Unexpected MIT license file for $($package.name) $($package.version)."
+        if ($package.license -eq 'MIT' -and [IO.Path]::GetFileName($license) -in @('LICENSE', 'LICENSE.md')) {
+            $licenseText = [IO.File]::ReadAllText($license)
+            if (-not $licenseText.StartsWith('MIT License') -and -not $licenseText.StartsWith('The MIT License (MIT)')) {
+                throw "Unexpected MIT license file for $($package.name) $($package.version)."
+            }
         }
         [void]$notice.AppendLine()
         [void]$notice.AppendLine("--- $($package.name) $($package.version) ---")
