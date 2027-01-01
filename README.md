@@ -87,9 +87,10 @@ that effect in a new copy. Saving animation uses the project's saved opacity,
 not an unsaved value in the opacity field. Loading layer settings restores both
 the opacity and animation selection. Opacity changes, image replacements, and
 layer swaps preserve the saved animation on the top layer.
-To save both values from the controls at once, choose **Save opacity and
-animation copy**. This uses the current opacity field and animation selection
-and leaves the selected scene unchanged.
+To save the current opacity, animation, and **Scene image fit** together,
+choose **Save layer settings copy**. Fit applies to both images: Fill crops
+edges, Fit shows whole images over black, and Stretch can distort the images.
+The selected scene remains unchanged. Loading layer settings restores all three.
 Earlier builds can open the generated HTML, but their layer controls may not
 recognize newer animation speeds for editing.
 
@@ -106,7 +107,7 @@ last argument sets overlay opacity from 0 to 100. The command copies both
 images into that folder and creates `project.rlwp` and `scene.html`. Select the
 project in the control window to preview or start it, or import the folder into
 the library. The source images are not changed. Both layers fill the display
-with `cover` scaling, which can crop their edges. Supported filename extensions
+with Fill scaling by default, which can crop their edges. Supported filename extensions
 are PNG, JPEG, GIF, WebP and BMP, with a 256 MiB file limit per image. New and
 replacement images must decode in the selected format, with dimensions at most
 16,384 pixels in each direction. The decoder also applies a best-effort 256 MiB

@@ -430,6 +430,7 @@ public static class WallpaperWindowProbe {
                 SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
                 bottom = IsControlInside(hwnd, 154) && IsAboveStatus(hwnd, 154) && bottom;
                 bottom = IsControlInside(hwnd, 156) && IsAboveStatus(hwnd, 156) && bottom;
+                bottom = IsControlInside(hwnd, 157) && IsAboveStatus(hwnd, 157) && bottom;
                 statusPinned = StatusPinned(hwnd, initialStatus) && statusPinned;
                 if (i == 0) afterBottom = ControlGeometry(hwnd, 101);
                 SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);

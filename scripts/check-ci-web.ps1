@@ -133,6 +133,13 @@ public static class WebPreviewProbe {
         if (!ClientToScreen(hwnd, ref point)) return null;
         return new int[] { point.X, point.Y };
     }
+    public static int[] AtFraction(IntPtr hwnd, int xPercent, int yPercent) {
+        Rect rect; var point = new Point();
+        if (!GetClientRect(hwnd, out rect)) return null;
+        point.X = rect.Right * xPercent / 100; point.Y = rect.Bottom * yPercent / 100;
+        if (!ClientToScreen(hwnd, ref point)) return null;
+        return new int[] { point.X, point.Y };
+    }
     public static bool Activate(IntPtr hwnd) {
         SetForegroundWindow(hwnd);
         if (GetForegroundWindow() == hwnd) return true;
@@ -972,6 +979,7 @@ try {
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $fadeProject) -or
         -not [WebPreviewProbe]::SetControlText($controlWindow, 148, '42') -or
         -not [WebPreviewProbe]::SelectCombo($controlWindow, 154, 3) -or
+        -not [WebPreviewProbe]::SelectCombo($controlWindow, 157, 1) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 156)) { throw 'Could not save both layer settings.' }
     $combinedReady = $false
     for ($i = 0; $i -lt 120 -and -not $combinedReady; $i++) {
@@ -979,17 +987,19 @@ try {
         $combinedReady = [IO.File]::Exists($combinedProject) -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Created project '
     }
     if (-not $combinedReady -or (Get-FileHash -LiteralPath $fadeHtml -Algorithm SHA256).Hash -ne $fadeSourceHash) { throw 'Combined settings copy failed or changed its source.' }
+    if (-not [IO.File]::ReadAllText((Join-Path (Split-Path $combinedProject) 'scene.html')).Contains('object-fit:contain')) { throw 'Scene fit was not saved.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $combinedProject) -or
         -not [WebPreviewProbe]::SetControlText($controlWindow, 148, '5') -or
         -not [WebPreviewProbe]::SelectCombo($controlWindow, 154, 0) -or
+        -not [WebPreviewProbe]::SelectCombo($controlWindow, 157, 0) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 149)) { throw 'Could not reload combined settings.' }
     $combinedLoaded = $false
     for ($i = 0; $i -lt 80 -and -not $combinedLoaded; $i++) {
         Start-Sleep -Milliseconds 250
-        $combinedLoaded = [WebPreviewProbe]::ComboIndex($controlWindow, 154) -eq 3 -and [WebPreviewProbe]::ControlText($controlWindow, 148) -eq '42' -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Layer settings loaded'
+        $combinedLoaded = [WebPreviewProbe]::ComboIndex($controlWindow, 154) -eq 3 -and [WebPreviewProbe]::ComboIndex($controlWindow, 157) -eq 1 -and [WebPreviewProbe]::ControlText($controlWindow, 148) -eq '42' -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Layer settings loaded'
     }
     if (-not $combinedLoaded) { throw 'Combined layer settings did not round trip.' }
-    Write-Output 'Combined layer settings: opacity=42; animation=8s; originalKept=True; loaded=True'
+    Write-Output 'Combined layer settings: opacity=42; animation=8s; fit=contain; originalKept=True; loaded=True'
     # Compare a compositing hint with the existing animation on the same runner.
     # ABBA order reduces, but cannot eliminate, effects of changing host load.
     # Each trial uses a fresh browser process/profile and the same page and assets.
@@ -1062,6 +1072,53 @@ try {
             Start-Sleep -Milliseconds 250
         }
         if ($abRemaining.Count -ne 0) { throw 'AB preview browser processes did not exit.' }
+    }
+    # Check fit geometry with identical wide red layers and a contrasting black background.
+    $fitDirectory = Join-Path $work 'fit-geometry'
+    [IO.Directory]::CreateDirectory($fitDirectory) | Out-Null
+    $strip = [Drawing.Bitmap]::new(16, 2)
+    $stripGraphics = [Drawing.Graphics]::FromImage($strip)
+    try {
+        $stripGraphics.Clear([Drawing.Color]::Red)
+        $strip.Save((Join-Path $fitDirectory 'base.png'), [Drawing.Imaging.ImageFormat]::Png)
+        $strip.Save((Join-Path $fitDirectory 'overlay.png'), [Drawing.Imaging.ImageFormat]::Png)
+    } finally { $stripGraphics.Dispose(); $strip.Dispose() }
+    $fitHtml = [IO.File]::ReadAllText((Join-Path (Split-Path $combinedProject) 'scene.html'))
+    foreach ($mode in @('contain', 'cover', 'fill')) {
+        $fitPage = Join-Path $fitDirectory 'scene.html'
+        [IO.File]::WriteAllText($fitPage, $fitHtml.Replace('object-fit:contain', ('object-fit:' + $mode)))
+        $fitStart = [System.Diagnostics.ProcessStartInfo]::new()
+        $fitStart.FileName = $exe; $fitStart.UseShellExecute = $false; $fitStart.CreateNoWindow = $true
+        $fitStart.RedirectStandardInput = $true; $fitStart.RedirectStandardOutput = $true; $fitStart.RedirectStandardError = $true
+        foreach ($argument in @($fitPage, (Join-Path $work ('fit-profile-' + $mode)), '--stay')) { [void]$fitStart.ArgumentList.Add($argument) }
+        $fitProcess = [System.Diagnostics.Process]::Start($fitStart)
+        $fitReady = $fitProcess.StandardOutput.ReadLineAsync()
+        $fitErrors = $fitProcess.StandardError.ReadToEndAsync()
+        try {
+            $fitWindow = [IntPtr]::Zero
+            for ($i = 0; $i -lt 120 -and $fitWindow -eq [IntPtr]::Zero -and -not $fitProcess.HasExited; $i++) { Start-Sleep -Milliseconds 250; $fitWindow = [WebPreviewProbe]::Find([uint32]$fitProcess.Id) }
+            if ($fitWindow -eq [IntPtr]::Zero -or -not $fitReady.Wait(30000) -or $fitReady.GetAwaiter().GetResult() -ne 'HTML navigation completed; preview running.' -or -not [WebPreviewProbe]::Activate($fitWindow)) { throw 'Fit geometry preview did not become ready.' }
+            $fitMatches = $false
+            for ($i = 0; $i -lt 40 -and -not $fitMatches; $i++) {
+                Start-Sleep -Milliseconds 250
+                $centerPoint = [WebPreviewProbe]::AtFraction($fitWindow, 50, 50)
+                $edgePoint = [WebPreviewProbe]::AtFraction($fitWindow, 50, 10)
+                if ($null -eq $centerPoint -or $null -eq $edgePoint) { continue }
+                $centerPixel = Get-TestPixel $centerPoint[0] $centerPoint[1]
+                $edgePixel = Get-TestPixel $edgePoint[0] $edgePoint[1]
+                $centerRed = $centerPixel.R -gt 220 -and $centerPixel.G -lt 40 -and $centerPixel.B -lt 40
+                $edgeRed = $edgePixel.R -gt 220 -and $edgePixel.G -lt 40 -and $edgePixel.B -lt 40
+                $edgeBlack = $edgePixel.R -lt 30 -and $edgePixel.G -lt 30 -and $edgePixel.B -lt 30
+                $fitMatches = $centerRed -and $(if ($mode -eq 'contain') { $edgeBlack } else { $edgeRed })
+            }
+            Write-Output ('Scene fit geometry: mode=' + $mode + '; matched=' + $fitMatches)
+            if (-not $fitMatches) { throw ('Scene fit geometry did not match: ' + $mode) }
+        } finally {
+            $fitProcess.StandardInput.Close()
+            if (-not $fitProcess.WaitForExit(10000)) { $fitProcess.Kill(); $fitProcess.WaitForExit() }
+            if ($fitErrors.IsCompleted -and $fitErrors.GetAwaiter().GetResult()) { Write-Output ('Fit geometry stderr: ' + $fitErrors.GetAwaiter().GetResult()) }
+            $fitProcess.Dispose()
+        }
     }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 116)) { throw 'Could not add HTML page to the library.' }
