@@ -3895,7 +3895,12 @@ mod ui {
                 {
                     return -1;
                 }
-                for label in ["Still", "Fade pulse (4 seconds)"] {
+                for label in [
+                    "Still",
+                    "Fade pulse (4 seconds)",
+                    "Fade pulse (2 seconds)",
+                    "Fade pulse (8 seconds)",
+                ] {
                     if SendMessageW(
                         layer_effect,
                         CB_ADDSTRING,

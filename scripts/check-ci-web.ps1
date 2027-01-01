@@ -929,6 +929,31 @@ try {
     for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($fadeWindow); $i++) { Start-Sleep -Milliseconds 250 }
     Write-Output ('Fade scene preview: loaded=' + $fadeLoaded + '; sequence=' + $fadeSequence + '; originalKept=True; samples=' + ($fadeSamples -join '|'))
     if ($fadeSequence -notmatch 'HGH|GHG' -or [WebPreviewProbe]::Exists($fadeWindow)) { throw 'Fade scene preview did not animate or close.' }
+    $fastFadeProject = Join-Path $work 'Layered scene 5/project.rlwp'
+    $slowFadeProject = Join-Path $work 'Layered scene 6/project.rlwp'
+    foreach ($speed in @(@(2, 2, $fastFadeProject), @(3, 8, $slowFadeProject))) {
+        if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $fadeProject) -or
+            -not [WebPreviewProbe]::SelectCombo($controlWindow, 154, $speed[0]) -or
+            -not [WebPreviewProbe]::ClickControl($controlWindow, 155)) { throw 'Could not save fade speed.' }
+        $speedReady = $false
+        for ($i = 0; $i -lt 120 -and -not $speedReady; $i++) {
+            Start-Sleep -Milliseconds 250
+            $speedReady = [IO.File]::Exists($speed[2]) -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Created project '
+        }
+        if (-not $speedReady) { throw 'Fade speed copy was not created.' }
+        $speedHtml = [IO.File]::ReadAllText((Join-Path (Split-Path $speed[2]) 'scene.html'))
+        if (-not $speedHtml.Contains(('animation:rlwp-fade {0}s ease-in-out infinite' -f $speed[1]))) { throw 'Saved fade speed did not match the selection.' }
+        if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $speed[2]) -or
+            -not [WebPreviewProbe]::SelectCombo($controlWindow, 154, 0) -or
+            -not [WebPreviewProbe]::ClickControl($controlWindow, 149)) { throw 'Could not load fade speed settings.' }
+        $speedLoaded = $false
+        for ($i = 0; $i -lt 80 -and -not $speedLoaded; $i++) {
+            Start-Sleep -Milliseconds 250
+            $speedLoaded = [WebPreviewProbe]::ComboIndex($controlWindow, 154) -eq $speed[0] -and [WebPreviewProbe]::ControlText($controlWindow, 148) -eq '70' -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Layer settings loaded'
+        }
+        if (-not $speedLoaded) { throw 'Fade speed did not round trip through the controls.' }
+        Write-Output ('Fade speed settings: seconds=' + $speed[1] + '; loaded=True')
+    }
     # Compare a compositing hint with the existing animation on the same runner.
     # ABBA order reduces, but cannot eliminate, effects of changing host load.
     # Each trial uses a fresh browser process/profile and the same page and assets.
@@ -941,10 +966,16 @@ try {
     $needle = ';animation:rlwp-fade 4s ease-in-out infinite'
     if (-not $unhinted.Contains($needle) -or $unhinted.Contains('will-change:opacity')) { throw 'Unexpected fade fixture for AB comparison.' }
     $hinted = $unhinted.Replace($needle, ';will-change:opacity' + $needle)
-    $variants = @('unhinted', 'hinted', 'hinted', 'unhinted')
+    $variants = @('unhinted', 'hinted', 'hinted', 'unhinted', 'fast', 'slow')
     for ($trial = 0; $trial -lt $variants.Count; $trial++) {
         $variant = $variants[$trial]
-        [IO.File]::WriteAllText($abPage, $(if ($variant -eq 'hinted') { $hinted } else { $unhinted }))
+        $abContent = switch ($variant) {
+            'hinted' { $hinted }
+            'fast' { [IO.File]::ReadAllText((Join-Path (Split-Path $fastFadeProject) 'scene.html')) }
+            'slow' { [IO.File]::ReadAllText((Join-Path (Split-Path $slowFadeProject) 'scene.html')) }
+            default { $unhinted }
+        }
+        [IO.File]::WriteAllText($abPage, $abContent)
         $abProfile = Join-Path $work ('fade-ab-profile-' + $trial)
         $abStart = [System.Diagnostics.ProcessStartInfo]::new()
         $abStart.FileName = $exe

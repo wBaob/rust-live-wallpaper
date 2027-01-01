@@ -32,6 +32,8 @@ pub struct Scene {
 pub enum Effect {
     Still,
     FadePulse,
+    FadePulseFast,
+    FadePulseSlow,
 }
 
 impl Effect {
@@ -39,6 +41,8 @@ impl Effect {
         match index {
             0 => Some(Self::Still),
             1 => Some(Self::FadePulse),
+            2 => Some(Self::FadePulseFast),
+            3 => Some(Self::FadePulseSlow),
             _ => None,
         }
     }
@@ -46,15 +50,23 @@ impl Effect {
         match self {
             Self::Still => 0,
             Self::FadePulse => 1,
+            Self::FadePulseFast => 2,
+            Self::FadePulseSlow => 3,
         }
     }
 }
 
 fn render_html(base_name: &str, overlay_name: &str, opacity: u8, effect: Effect) -> String {
-    let (animation, keyframes) = match effect {
-        Effect::Still => ("", String::new()),
-        Effect::FadePulse => (
-            ";animation:rlwp-fade 4s ease-in-out infinite",
+    let seconds = match effect {
+        Effect::Still => None,
+        Effect::FadePulse => Some(4),
+        Effect::FadePulseFast => Some(2),
+        Effect::FadePulseSlow => Some(8),
+    };
+    let (animation, keyframes) = match seconds {
+        None => (String::new(), String::new()),
+        Some(seconds) => (
+            format!(";animation:rlwp-fade {seconds}s ease-in-out infinite"),
             format!("@keyframes rlwp-fade{{0%,100%{{opacity:{opacity}%}}50%{{opacity:0}}}}"),
         ),
     };
@@ -116,13 +128,18 @@ pub fn read_scene(project: &Path) -> Result<Scene, String> {
         }
     }
     let html = read_bounded(&inside_file(&root, &root.join("scene.html"))?)?;
-    let (opacity, effect) = [Effect::Still, Effect::FadePulse]
-        .into_iter()
-        .flat_map(|effect| (0..=100).map(move |opacity| (opacity, effect)))
-        .find(|&(opacity, effect)| {
-            render_html(base_name, overlay_name, opacity, effect).as_bytes() == html
-        })
-        .ok_or("Scene HTML was changed; it cannot be edited with these controls.")?;
+    let (opacity, effect) = [
+        Effect::Still,
+        Effect::FadePulse,
+        Effect::FadePulseFast,
+        Effect::FadePulseSlow,
+    ]
+    .into_iter()
+    .flat_map(|effect| (0..=100).map(move |opacity| (opacity, effect)))
+    .find(|&(opacity, effect)| {
+        render_html(base_name, overlay_name, opacity, effect).as_bytes() == html
+    })
+    .ok_or("Scene HTML was changed; it cannot be edited with these controls.")?;
     let base = inside_file(&root, &root.join(base_name))?;
     let overlay = inside_file(&root, &root.join(overlay_name))?;
     let output_parent = root
@@ -643,7 +660,39 @@ mod tests {
         assert_eq!(Effect::from_index(0), Some(Effect::Still));
         assert_eq!(Effect::from_index(1), Some(Effect::FadePulse));
         assert_eq!(Effect::from_index(-1), None);
-        assert_eq!(Effect::from_index(2), None);
+        assert_eq!(Effect::from_index(4), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fade_speeds_round_trip_and_survive_scene_edits() {
+        let root = fixture();
+        let base = root.join("base.png");
+        let overlay = root.join("overlay.png");
+        fs::write(&base, b"base").unwrap();
+        fs::write(&overlay, b"overlay").unwrap();
+        let source = create_in_parent(&root, &base, &overlay, 35).unwrap();
+        for (effect, seconds, index) in [
+            (Effect::FadePulse, 4, 1),
+            (Effect::FadePulseFast, 2, 2),
+            (Effect::FadePulseSlow, 8, 3),
+        ] {
+            assert_eq!(Effect::from_index(index), Some(effect));
+            assert_eq!(effect.index(), index as usize);
+            let animated = copy_with_effect(&source, effect).unwrap();
+            let html = fs::read_to_string(animated.parent().unwrap().join("scene.html")).unwrap();
+            assert!(html.contains(&format!(
+                "animation:rlwp-fade {seconds}s ease-in-out infinite"
+            )));
+            let scene = read_scene(&animated).unwrap();
+            assert_eq!((scene.opacity, scene.effect), (35, effect));
+            let changed = copy_with_opacity(&animated, 73).unwrap();
+            let swapped = copy_with_swapped_layers(&changed).unwrap();
+            let replaced = copy_with_replacement(&swapped, &base, Layer::Overlay).unwrap();
+            let scene = read_scene(&replaced).unwrap();
+            assert_eq!((scene.opacity, scene.effect), (73, effect));
+        }
+        assert_eq!(read_scene(&source).unwrap().effect, Effect::Still);
         fs::remove_dir_all(root).unwrap();
     }
 }

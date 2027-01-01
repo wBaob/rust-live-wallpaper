@@ -80,15 +80,15 @@ selected project, even if the opacity field has an unsaved value. Both original
 scene images must be available when making the copy.
 Choose **Swap layers in copy** to exchange their order in another scene. The
 saved opacity applies to the new top layer; the original is kept.
-To animate the top layer, select **Fade pulse (4 seconds)** under **Top
-animation** and choose **Save animation copy**. The top layer fades between its
-saved opacity and transparent every four seconds. Choosing **Still** removes
+To animate the top layer, select a **Fade pulse** speed under **Top animation**
+and choose **Save animation copy**. The top layer fades between its saved
+opacity and transparent in a two, four, or eight second cycle. Choosing **Still** removes
 that effect in a new copy. Saving animation uses the project's saved opacity,
 not an unsaved value in the opacity field. Loading layer settings restores both
 the opacity and animation selection. Opacity changes, image replacements, and
 layer swaps preserve the saved animation on the top layer.
-Earlier builds can open the generated HTML but their layer controls do not
-recognize the fade template for editing.
+Earlier builds can open the generated HTML, but their layer controls may not
+recognize newer animation speeds for editing.
 
 The experimental `layered-scene.exe` command also creates a project with a
 base image and an overlay. In PowerShell, run it from the extracted application
