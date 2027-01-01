@@ -704,6 +704,44 @@ try {
     $layerClosed = -not [WebPreviewProbe]::Exists($layerWindow)
     Write-Output ('Layered project control preview: mixed=' + $layerMixed + '; closed=' + $layerClosed)
     if (-not $layerMixed -or -not $layerClosed) { throw 'Layered project preview did not render or close.' }
+    $originalLayerHtmlHash = (Get-FileHash -LiteralPath (Join-Path $layerFolder 'scene.html') -Algorithm SHA256).Hash
+    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 148, '5') -or -not [WebPreviewProbe]::ClickControl($controlWindow, 149)) { throw 'Could not load layered project opacity.' }
+    $layerOpacityLoaded = $false
+    for ($i = 0; $i -lt 80 -and -not $layerOpacityLoaded; $i++) {
+        Start-Sleep -Milliseconds 250
+        $layerOpacityLoaded = [WebPreviewProbe]::ControlText($controlWindow, 148) -eq '50' -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Layered scene opacity loaded'
+    }
+    if (-not $layerOpacityLoaded -or -not [WebPreviewProbe]::SetControlText($controlWindow, 148, '70') -or -not [WebPreviewProbe]::ClickControl($controlWindow, 150)) { throw 'Could not edit layered project opacity.' }
+    $editedLayerProject = Join-Path $work 'Layered scene 1/project.rlwp'
+    $editedLayerHtml = Join-Path $work 'Layered scene 1/scene.html'
+    $layerCopyReady = $false
+    for ($i = 0; $i -lt 120 -and -not $layerCopyReady; $i++) {
+        Start-Sleep -Milliseconds 250
+        $layerCopyReady = [IO.File]::Exists($editedLayerProject) -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Created project '
+    }
+    if (-not $layerCopyReady -or (Get-FileHash -LiteralPath (Join-Path $layerFolder 'scene.html') -Algorithm SHA256).Hash -ne $originalLayerHtmlHash) { throw 'Layered project copy failed or changed the original.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not preview edited layered project.' }
+    $editedLayerChild = $null
+    for ($i = 0; $i -lt 100 -and $null -eq $editedLayerChild; $i++) {
+        Start-Sleep -Milliseconds 250
+        $editedLayerChild = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($editedLayerHtml) }) | Select-Object -First 1
+    }
+    if ($null -eq $editedLayerChild) { throw 'Edited layered project did not start preview.' }
+    $editedLayerWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 100 -and $editedLayerWindow -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $editedLayerWindow = [WebPreviewProbe]::Find([uint32]$editedLayerChild.ProcessId) }
+    if ($editedLayerWindow -eq [IntPtr]::Zero -or -not [WebPreviewProbe]::Activate($editedLayerWindow)) { throw 'Could not foreground edited layered project preview.' }
+    $editedLayerMixed = $false
+    for ($i = 0; $i -lt 40 -and -not $editedLayerMixed; $i++) {
+        Start-Sleep -Milliseconds 250
+        $point = [WebPreviewProbe]::Center($editedLayerWindow)
+        if ($null -eq $point) { continue }
+        $pixel = Get-TestPixel $point[0] $point[1]
+        $editedLayerMixed = $pixel.R -ge 55 -and $pixel.R -le 100 -and $pixel.G -lt 40 -and $pixel.B -ge 155 -and $pixel.B -le 200
+    }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not close edited layered project preview.' }
+    for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($editedLayerWindow); $i++) { Start-Sleep -Milliseconds 250 }
+    Write-Output ('Edited layered project preview: loaded=' + $layerOpacityLoaded + '; mixed=' + $editedLayerMixed + '; originalKept=True')
+    if (-not $editedLayerMixed -or [WebPreviewProbe]::Exists($editedLayerWindow)) { throw 'Edited layered project preview did not render or close.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 116)) { throw 'Could not add HTML page to the library.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $webProject)) { throw 'Could not select HTML project.' }
@@ -1033,6 +1071,7 @@ try {
     }
     $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
     $layerPreviewProfile = $null
+    $editedLayerProfile = $null
     $previewProfile = $null
     $editedPreviewProfile = $null
     $assignmentProfile = $null
@@ -1040,6 +1079,8 @@ try {
         $identity = Get-Content -Raw -LiteralPath $marker.FullName | ConvertFrom-Json
         if ($identity.preview -eq $true -and $layerChild.CommandLine.Contains($marker.DirectoryName)) {
             $layerPreviewProfile = $marker.DirectoryName
+        } elseif ($identity.preview -eq $true -and $editedLayerChild.CommandLine.Contains($marker.DirectoryName)) {
+            $editedLayerProfile = $marker.DirectoryName
         } elseif ($identity.preview -eq $true -and $previewChild.CommandLine.Contains($marker.DirectoryName)) {
             $previewProfile = $marker.DirectoryName
         } elseif ($identity.preview -eq $true -and $editedWebPreview.CommandLine.Contains($marker.DirectoryName)) {
@@ -1049,7 +1090,7 @@ try {
         }
     }
     $restoreHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
-    if ($markers.Count -ne 4 -or $null -eq $layerPreviewProfile -or $null -eq $previewProfile -or $null -eq $editedPreviewProfile -or $null -eq $assignmentProfile -or
+    if ($markers.Count -ne 5 -or $null -eq $layerPreviewProfile -or $null -eq $editedLayerProfile -or $null -eq $previewProfile -or $null -eq $editedPreviewProfile -or $null -eq $assignmentProfile -or
         $restoreHosts.Count -ne 1 -or -not $previewChild.CommandLine.Contains($previewProfile) -or
         -not $editedWebPreview.CommandLine.Contains($editedPreviewProfile) -or
         -not $beforeForget[0].CommandLine.Contains($assignmentProfile) -or
@@ -1070,8 +1111,8 @@ try {
     }
     if ($rotated -ne $secondPage) { throw 'HTML auto-change did not select the second page.' }
     $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
-    if ($markers.Count -ne 5) { throw 'Distinct HTML pages and previews did not receive separate profiles.' }
-    $otherProfiles = @($markers | Where-Object { $_.DirectoryName -ne $layerPreviewProfile -and $_.DirectoryName -ne $previewProfile -and $_.DirectoryName -ne $editedPreviewProfile -and $_.DirectoryName -ne $assignmentProfile })
+    if ($markers.Count -ne 6) { throw 'Distinct HTML pages and previews did not receive separate profiles.' }
+    $otherProfiles = @($markers | Where-Object { $_.DirectoryName -ne $layerPreviewProfile -and $_.DirectoryName -ne $editedLayerProfile -and $_.DirectoryName -ne $previewProfile -and $_.DirectoryName -ne $editedPreviewProfile -and $_.DirectoryName -ne $assignmentProfile })
     if ($otherProfiles.Count -ne 1) { throw 'The rotated HTML profile could not be identified.' }
     $rotatedProfileReady = $false
     for ($i = 0; $i -lt 80 -and -not $rotatedProfileReady; $i++) {

@@ -194,6 +194,8 @@ mod ui {
     const EDITOR_PREVIEW: usize = 146;
     const LAYER_CREATE: usize = 147;
     const LAYER_OPACITY: usize = 148;
+    const LAYER_LOAD: usize = 149;
+    const LAYER_SAVE_COPY: usize = 150;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -204,6 +206,11 @@ mod ui {
     const TRAY_EXIT: u32 = 203;
     const TRAY_PAUSE: u32 = 204;
     enum EditorOutcome {
+        LayerLoaded {
+            field_snapshot: OsString,
+            opacity_snapshot: OsString,
+            result: Result<u8, String>,
+        },
         PreviewSource {
             base: PathBuf,
             source_snapshot: OsString,
@@ -394,6 +401,8 @@ mod ui {
         editor_preview: HWND,
         layer_create: HWND,
         layer_opacity: HWND,
+        layer_load: HWND,
+        layer_save_copy: HWND,
         editor_base: Option<PathBuf>,
         editor_task: Option<EditorTask>,
         editor_preview_pending: bool,
@@ -2026,6 +2035,8 @@ mod ui {
                 state.editor_preview,
                 state.layer_create,
                 state.layer_opacity,
+                state.layer_load,
+                state.layer_save_copy,
             ] {
                 EnableWindow(control, if busy { 0 } else { 1 });
             }
@@ -2098,6 +2109,67 @@ mod ui {
                 "Creating layered project...".into()
             }
             Err(error) => format!("Could not start layered project creation: {error}"),
+        }
+    }
+    fn layer_opacity(state: &State) -> Result<u8, &'static str> {
+        let value = unsafe { text(state.layer_opacity) };
+        value
+            .to_str()
+            .and_then(|s| s.parse::<u8>().ok())
+            .filter(|n| *n <= 100)
+            .ok_or("Overlay opacity must be an integer from 0 to 100.")
+    }
+    fn start_layered_edit(state: &mut State, save: bool) -> String {
+        if state.editor_task.is_some() {
+            return "A project operation is already running.".into();
+        }
+        let field_snapshot = unsafe { text(state.video) };
+        let opacity_snapshot = unsafe { text(state.layer_opacity) };
+        let opacity = if save {
+            match layer_opacity(state) {
+                Ok(value) => Some(value),
+                Err(error) => return error.into(),
+            }
+        } else {
+            None
+        };
+        let project = match paths::absolute_input(&PathBuf::from(&field_snapshot)) {
+            Ok(path) => path,
+            Err(error) => return format!("Could not resolve project path: {error}"),
+        };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("wallpaper-layered-edit".into())
+            .spawn(move || {
+                let result = if let Some(opacity) = opacity {
+                    EditorOutcome::Created {
+                        field_snapshot,
+                        result: layered_scene::copy_with_opacity(&project, opacity),
+                    }
+                } else {
+                    EditorOutcome::LayerLoaded {
+                        field_snapshot,
+                        opacity_snapshot,
+                        result: layered_scene::read_scene(&project).map(|scene| scene.opacity),
+                    }
+                };
+                let _ = sender.send(result);
+            }) {
+            Ok(_) => {
+                state.editor_task = Some(EditorTask {
+                    receiver,
+                    cancel_export: None,
+                    cancel_check: None,
+                    cancel_import: None,
+                });
+                set_editor_busy(state, true);
+                if save {
+                    "Saving layered scene copy...".into()
+                } else {
+                    "Loading layered scene...".into()
+                }
+            }
+            Err(error) => format!("Could not start layered scene operation: {error}"),
         }
     }
     fn start_editor_load(state: &mut State) -> String {
@@ -2444,6 +2516,31 @@ mod ui {
         }
         set_editor_busy(state, false);
         match result {
+            Ok(EditorOutcome::LayerLoaded {
+                field_snapshot,
+                opacity_snapshot,
+                result,
+            }) => {
+                if unsafe { text(state.video) } != field_snapshot
+                    || unsafe { text(state.layer_opacity) } != opacity_snapshot
+                {
+                    return "Selection or opacity changed; layered scene was not loaded.".into();
+                }
+                match result {
+                    Ok(opacity) => {
+                        if unsafe {
+                            SetWindowTextW(state.layer_opacity, wide(&opacity.to_string()).as_ptr())
+                        } != 0
+                        {
+                            "Layered scene opacity loaded. Change it and choose Save opacity copy."
+                                .into()
+                        } else {
+                            "Could not update the opacity field.".into()
+                        }
+                    }
+                    Err(error) => error,
+                }
+            }
             Ok(EditorOutcome::PreviewSource {
                 base,
                 source_snapshot,
@@ -3523,6 +3620,39 @@ mod ui {
                     30,
                     LAYER_CREATE,
                 );
+                control(
+                    hwnd,
+                    "STATIC",
+                    "For the selected layered project",
+                    0,
+                    18,
+                    1212,
+                    540,
+                    20,
+                    0,
+                );
+                let layer_load = control(
+                    hwnd,
+                    "BUTTON",
+                    "Load opacity",
+                    WS_TABSTOP,
+                    18,
+                    1235,
+                    190,
+                    30,
+                    LAYER_LOAD,
+                );
+                let layer_save_copy = control(
+                    hwnd,
+                    "BUTTON",
+                    "Save opacity copy",
+                    WS_TABSTOP,
+                    220,
+                    1235,
+                    250,
+                    30,
+                    LAYER_SAVE_COPY,
+                );
                 if monitor.is_null()
                     || battery.is_null()
                     || maximized.is_null()
@@ -3562,6 +3692,8 @@ mod ui {
                     || editor_preview.is_null()
                     || layer_opacity.is_null()
                     || layer_create.is_null()
+                    || layer_load.is_null()
+                    || layer_save_copy.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -3802,6 +3934,8 @@ mod ui {
                         editor_preview,
                         layer_create,
                         layer_opacity,
+                        layer_load,
+                        layer_save_copy,
                         editor_base: None,
                         editor_task: None,
                         editor_preview_pending: false,
@@ -4111,12 +4245,7 @@ mod ui {
                                     "Select a PNG, JPEG, GIF, WebP, or BMP base image first.",
                                 );
                             }
-                            let opacity_text = text(state.layer_opacity);
-                            let opacity = opacity_text
-                                .to_str()
-                                .and_then(|s| s.parse::<u8>().ok())
-                                .filter(|n| *n <= 100)
-                                .ok_or("Overlay opacity must be an integer from 0 to 100.")?;
+                            let opacity = layer_opacity(state)?;
                             Ok((base, opacity))
                         });
                         let (base, opacity) = match request {
@@ -4187,6 +4316,14 @@ mod ui {
                                 }
                             }),
                         }
+                    }
+                    LAYER_LOAD | LAYER_SAVE_COPY if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                        STATE.with(|slot| {
+                            if let Some(state) = slot.borrow_mut().as_mut() {
+                                let message = start_layered_edit(state, id == LAYER_SAVE_COPY);
+                                set_text(state.status, &message);
+                            }
+                        });
                     }
                     CREATE_PROJECT if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
                         STATE.with(|slot| {
@@ -5106,6 +5243,28 @@ mod ui {
                 assert_eq!(std::fs::read(settings_path).unwrap(), settings_before);
                 std::fs::remove_dir_all(fixture).unwrap();
                 println!("Queued project import cancellation check: commandHandled=true; libraryUnchanged=true; selectionUnchanged=true; settingsUnchanged=true");
+                STATE.with(|slot| {
+                    let mut state = slot.borrow_mut();
+                    let state = state.as_mut().unwrap();
+                    let field_snapshot = text(state.video);
+                    let opacity_snapshot = text(state.layer_opacity);
+                    set_text(state.video, r"C:\different-project.rlwp");
+                    assert_eq!(
+                        finish_editor_task(
+                            state,
+                            Ok(EditorOutcome::LayerLoaded {
+                                field_snapshot,
+                                opacity_snapshot: opacity_snapshot.clone(),
+                                result: Ok(73),
+                            })
+                        ),
+                        "Selection or opacity changed; layered scene was not loaded."
+                    );
+                    assert_eq!(text(state.layer_opacity), opacity_snapshot);
+                });
+                println!(
+                    "Stale layered scene load check: selectionChanged=true; opacityUnchanged=true"
+                );
                 assert_ne!(DestroyWindow(hwnd), 0);
                 assert_ne!(UnregisterClassW(class_name.as_ptr(), instance), 0);
                 println!("Drop message check: unicodePath=true; multipleRejected=true; folderPath=true; libraryUnchanged=true; noPlayerStarted=true");

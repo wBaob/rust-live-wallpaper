@@ -65,6 +65,15 @@ folder. The app creates a numbered scene folder in the background and selects
 its project if the wallpaper field has not changed. The existing wallpaper
 keeps playing. Cancel either picker to leave the selection unchanged.
 
+To change the opacity of a scene created by this tool, select its `.rlwp` file,
+choose **Load opacity**, change the value, and choose **Save opacity copy**.
+The app creates another numbered folder beside the original and selects the
+copy if the wallpaper field has not changed. The original and the current
+wallpaper remain unchanged. Loading and copying run in the background. These
+controls accept the unmodified generated descriptor and HTML, including
+projects created by earlier builds. They reject changed HTML, renamed project
+titles, changed source paths, and added assets rather than discard those edits.
+
 The experimental `layered-scene.exe` command also creates a project with a
 base image and an overlay. In PowerShell, run it from the extracted application
 folder, replacing the example paths:
@@ -86,8 +95,9 @@ animate if supported by WebView2; no other animation controls are provided.
 The resulting project uses the existing version 2 format and lists both images
 for export. It requires WebView2, like other HTML projects. Its generated HTML
 contains no scripts or external resources, but treat later changes to that HTML
-as trusted content. The overlay opacity is fixed in the generated HTML; there
-is no graphical layer editor for changing existing scenes yet. Files are prepared in a temporary sibling
+as trusted content. Opacity is stored in the generated HTML. The controls do
+not yet edit image order, image choice, animation, or other layer properties.
+Files are prepared in a temporary sibling
 folder and published without replacing an existing destination. A failed
 cleanup or interruption can leave a `.rlwp-scene-*.tmp` folder. Source-change
 detection is best effort and cannot detect every concurrent modification.

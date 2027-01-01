@@ -8,7 +8,106 @@ use std::{
 use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
 
 const MAX_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_PROJECT_BYTES: u64 = 32768;
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayerDescriptor {
+    version: u64,
+    title: String,
+    source: String,
+    assets: Vec<String>,
+}
+
+pub struct Scene {
+    base: PathBuf,
+    overlay: PathBuf,
+    pub opacity: u8,
+    output_parent: PathBuf,
+}
+
+fn render_html(base_name: &str, overlay_name: &str, opacity: u8) -> String {
+    format!("<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#000}}img{{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}}.overlay{{opacity:{opacity}%}}</style></head><body><img src=\"{base_name}\" alt=\"\"><img class=\"overlay\" src=\"{overlay_name}\" alt=\"\"></body></html>\n")
+}
+
+fn inside_file(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let resolved = path
+        .canonicalize()
+        .map_err(|error| format!("Could not open scene file: {error}"))?;
+    if !resolved.starts_with(root) || !resolved.is_file() {
+        return Err("Scene files must be regular files inside the scene folder.".into());
+    }
+    Ok(resolved)
+}
+
+fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(MAX_PROJECT_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| format!("Could not read scene file: {error}"))?;
+    if bytes.len() as u64 > MAX_PROJECT_BYTES {
+        return Err("Scene descriptor or HTML is too large.".into());
+    }
+    Ok(bytes)
+}
+
+/// Read only scenes produced by this builder without accepting custom HTML.
+pub fn read_scene(project: &Path) -> Result<Scene, String> {
+    if !project.is_absolute()
+        || !project
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("rlwp"))
+    {
+        return Err("Select a layered .rlwp project first.".into());
+    }
+    let folder = project.parent().ok_or("Scene folder is unavailable.")?;
+    let root = folder
+        .canonicalize()
+        .map_err(|error| format!("Could not open scene folder: {error}"))?;
+    let descriptor: LayerDescriptor =
+        serde_json::from_slice(&read_bounded(&inside_file(&root, project)?)?)
+            .map_err(|_| "This is not an unmodified layered scene project.")?;
+    if descriptor.version != 2
+        || descriptor.title != "Layered scene"
+        || descriptor.source != "scene.html"
+        || descriptor.assets.len() != 2
+    {
+        return Err("This is not an unmodified layered scene project.".into());
+    }
+    let base_name = &descriptor.assets[0];
+    let overlay_name = &descriptor.assets[1];
+    for (name, prefix) in [(base_name, "base"), (overlay_name, "overlay")] {
+        let extension = image_extension(Path::new(name))
+            .map_err(|_| "This is not an unmodified layered scene project.")?;
+        if *name != format!("{prefix}.{extension}") {
+            return Err("This is not an unmodified layered scene project.".into());
+        }
+    }
+    let html = read_bounded(&inside_file(&root, &root.join("scene.html"))?)?;
+    let opacity = (0..=100)
+        .find(|&value| render_html(base_name, overlay_name, value).as_bytes() == html)
+        .ok_or("Scene HTML was changed; it cannot be edited with these controls.")?;
+    let base = inside_file(&root, &root.join(base_name))?;
+    let overlay = inside_file(&root, &root.join(overlay_name))?;
+    let output_parent = root
+        .parent()
+        .ok_or("Scene needs a parent folder for the edited copy.")?
+        .to_path_buf();
+    Ok(Scene {
+        base,
+        overlay,
+        opacity,
+        output_parent,
+    })
+}
+
+/// Save a new sibling scene without changing the selected project.
+pub fn copy_with_opacity(project: &Path, opacity: u8) -> Result<PathBuf, String> {
+    let scene = read_scene(project)?;
+    create_in_parent(&scene.output_parent, &scene.base, &scene.overlay, opacity)
+}
 
 struct Stage {
     root: PathBuf,
@@ -136,7 +235,7 @@ pub fn create(
         Stage::create(&parent).map_err(|error| format!("Could not prepare scene: {error}"))?;
     copy_image(&mut stage, base, &base_name)?;
     copy_image(&mut stage, overlay, &overlay_name)?;
-    let html = format!("<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#000}}img{{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}}.overlay{{opacity:{opacity}%}}</style></head><body><img src=\"{base_name}\" alt=\"\"><img class=\"overlay\" src=\"{overlay_name}\" alt=\"\"></body></html>\n");
+    let html = render_html(&base_name, &overlay_name, opacity);
     stage
         .write("scene.html", html.as_bytes())
         .map_err(|error| format!("Could not write scene: {error}"))?;
@@ -273,6 +372,73 @@ mod tests {
                 .join("project.rlwp")
         );
         assert_eq!(fs::read(existing.join("keep.txt")).unwrap(), b"keep");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn edits_existing_generated_scene_without_modifying_it() {
+        let root = fixture();
+        let base = root.join("input.png");
+        let overlay = root.join("overlay.gif");
+        fs::write(&base, b"base").unwrap();
+        fs::write(&overlay, b"overlay").unwrap();
+        let original = create_in_parent(&root, &base, &overlay, 35).unwrap();
+        let html_path = original.parent().unwrap().join("scene.html");
+        let before_project = fs::read(&original).unwrap();
+        let before_html = fs::read(&html_path).unwrap();
+        assert_eq!(read_scene(&original).unwrap().opacity, 35);
+        let edited = copy_with_opacity(&original, 75).unwrap();
+        assert_ne!(edited, original);
+        assert_eq!(read_scene(&edited).unwrap().opacity, 75);
+        assert_eq!(fs::read(&original).unwrap(), before_project);
+        assert_eq!(fs::read(&html_path).unwrap(), before_html);
+        assert_eq!(
+            fs::read(edited.parent().unwrap().join("base.png")).unwrap(),
+            b"base"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_modified_html_and_unsafe_or_extra_assets() {
+        let root = fixture();
+        let input = root.join("input.png");
+        fs::write(&input, b"image").unwrap();
+        let project = create_in_parent(&root, &input, &input, 50).unwrap();
+        let folder = project.parent().unwrap();
+        let html = folder.join("scene.html");
+        let original_html = fs::read(&html).unwrap();
+        fs::write(&html, b"<script>changed</script>").unwrap();
+        assert!(copy_with_opacity(&project, 20).is_err());
+        fs::write(&html, original_html).unwrap();
+        fs::write(&project, br#"{"version":2,"title":"Layered scene","source":"scene.html","assets":["../outside.png","overlay.png"]}"#).unwrap();
+        assert!(read_scene(&project).is_err());
+        fs::write(&project, br#"{"version":2,"title":"Layered scene","source":"scene.html","assets":["base.png","overlay.png","extra.txt"]}"#).unwrap();
+        assert!(read_scene(&project).is_err());
+        assert!(!root.join("Layered scene 2").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_scene_created_by_the_original_layer_builder() {
+        let root = fixture();
+        let folder = root.join("old scene");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("base.png"), b"base").unwrap();
+        fs::write(folder.join("overlay.gif"), b"overlay").unwrap();
+        fs::write(folder.join("project.rlwp"), br#"{"version":2,"title":"Layered scene","source":"scene.html","assets":["base.png","overlay.gif"]}"#).unwrap();
+        fs::write(folder.join("scene.html"), concat!(
+            "<!doctype html>\n",
+            "<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+            "<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}",
+            "img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}",
+            ".overlay{opacity:37%}</style></head><body><img src=\"base.png\" alt=\"\">",
+            "<img class=\"overlay\" src=\"overlay.gif\" alt=\"\"></body></html>\n"
+        )).unwrap();
+        let project = folder.join("project.rlwp");
+        assert_eq!(read_scene(&project).unwrap().opacity, 37);
+        let edited = copy_with_opacity(&project, 80).unwrap();
+        assert_eq!(read_scene(&edited).unwrap().opacity, 80);
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -414,7 +414,9 @@ public static class WallpaperWindowProbe {
             for (int i=0; i<3; i++) {
                 SendMessageW(hwnd, 0x0115, new UIntPtr(7), IntPtr.Zero);
                 SendMessageW(hwnd, 0x0114, new UIntPtr(7), IntPtr.Zero);
-                bottom = IsControlInside(hwnd, 147) && IsControlInside(hwnd, 148) && bottom;
+                bottom = IsControlInside(hwnd, 150) && bottom;
+                SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
+                bottom = IsControlInside(hwnd, 149) && bottom;
                 if (i == 0) afterBottom = ControlGeometry(hwnd, 101);
                 SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);
                 SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
@@ -660,6 +662,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not ($dropOutput -match 'Drop message check: unicodePath=true; multipleRejected=true; folderPath=true; libraryUnchanged=true; noPlayerStarted=true')) { throw 'In-process drop message check did not complete successfully.' }
     if (-not ($dropOutput -match 'Queued preview cancellation check: commandHandled=true; resultIgnored=true; noPlayerStarted=true')) { throw 'Queued preview cancellation check did not complete successfully.' }
     if (-not ($dropOutput -match 'Queued project import cancellation check: commandHandled=true; libraryUnchanged=true; selectionUnchanged=true; settingsUnchanged=true')) { throw 'Queued project import cancellation check did not complete successfully.' }
+    if (-not ($dropOutput -match 'Stale layered scene load check: selectionChanged=true; opacityUnchanged=true')) { throw 'Stale layered scene load check did not complete successfully.' }
 } finally {
     $env:LOCALAPPDATA = $dropLocalAppData
     $env:RUST_WALLPAPER_CI_DROP_TEST = $dropFlag
@@ -2060,6 +2063,32 @@ try {
     $layerKeptPlayback = $layerHostsBefore -eq $layerHostsAfter -and (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $layerSettingsBefore
     Write-Output ('Layered scene control creation: selected=' + $layerSelected + '; opacity=' + ($layerHtml -match 'opacity:35%') + '; assets=' + @($layerDescriptor.assets).Count + '; playbackAndSettingsKept=' + $layerKeptPlayback)
     if (-not $layerSelected -or $layerHtml -notmatch 'opacity:35%' -or @($layerDescriptor.assets).Count -ne 2 -or -not $layerKeptPlayback) { throw 'Layered scene creation changed playback or produced an invalid project.' }
+    $originalLayerHash = (Get-FileHash -LiteralPath $createdLayerProject -Algorithm SHA256).Hash
+    $originalLayerHtmlHash = (Get-FileHash -LiteralPath (Join-Path (Split-Path $createdLayerProject) 'scene.html') -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 148, '88') -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 149)) { throw 'Could not load layered scene opacity.' }
+    $opacityLoaded = $false
+    for ($i = 0; $i -lt 80 -and -not $opacityLoaded; $i++) {
+        Start-Sleep -Milliseconds 250
+        $opacityLoaded = [WallpaperWindowProbe]::ControlEnabled($appWindow, 149) -and [WallpaperWindowProbe]::ControlText($appWindow, 148) -eq '35' -and
+            [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Layered scene opacity loaded'
+    }
+    if (-not $opacityLoaded -or -not [WallpaperWindowProbe]::SetControlText($appWindow, 148, '70') -or -not [WallpaperWindowProbe]::ClickControl($appWindow, 150)) { throw 'Could not save an edited layered scene.' }
+    $editedLayerProject = Join-Path $layerOutputParent 'Layered scene 2/project.rlwp'
+    $layerEdited = $false
+    for ($i = 0; $i -lt 120 -and -not $layerEdited; $i++) {
+        Start-Sleep -Milliseconds 250
+        $layerEdited = [IO.File]::Exists($editedLayerProject) -and [WallpaperWindowProbe]::ControlEnabled($appWindow, 150) -and
+            [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Created project '
+    }
+    if (-not $layerEdited) { throw ('Layered scene copy did not complete: ' + [WallpaperWindowProbe]::ControlStatus($appWindow)) }
+    $editedLayerHtml = Get-Content -Raw -LiteralPath (Join-Path (Split-Path $editedLayerProject) 'scene.html')
+    $editedLayerSelected = [IO.Path]::GetFullPath([WallpaperWindowProbe]::ControlText($appWindow, 102).Replace('\\?\', '')) -eq [IO.Path]::GetFullPath($editedLayerProject)
+    $originalLayerKept = (Get-FileHash -LiteralPath $createdLayerProject -Algorithm SHA256).Hash -eq $originalLayerHash -and
+        (Get-FileHash -LiteralPath (Join-Path (Split-Path $createdLayerProject) 'scene.html') -Algorithm SHA256).Hash -eq $originalLayerHtmlHash
+    $layerHostsAfterEdit = @((Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'").ProcessId | Sort-Object) -join ','
+    $layerEditKeptPlayback = $layerHostsBefore -eq $layerHostsAfterEdit -and (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $layerSettingsBefore
+    Write-Output ('Layered scene opacity edit: loaded=' + $opacityLoaded + '; updated=' + ($editedLayerHtml -match 'opacity:70%') + '; selected=' + $editedLayerSelected + '; originalKept=' + $originalLayerKept + '; playbackAndSettingsKept=' + $layerEditKeptPlayback)
+    if ($editedLayerHtml -notmatch 'opacity:70%' -or -not $editedLayerSelected -or -not $originalLayerKept -or -not $layerEditKeptPlayback) { throw 'Editing layered scene opacity changed the original or playback.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoProject) -or -not [WallpaperWindowProbe]::SetControlText($appWindow, 148, '50')) { throw 'Could not restore fields after layered scene test.' }
     $beforeEditPreviewSettings = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
     $beforeEditPreviewHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")
