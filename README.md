@@ -78,6 +78,8 @@ copy...** or **Replace overlay in copy...**, then select the new image. This
 also creates a separate numbered scene and keeps the opacity saved in the
 selected project, even if the opacity field has an unsaved value. Both original
 scene images must be available when making the copy.
+Choose **Swap layers in copy** to exchange their order in another scene. The
+saved opacity applies to the new top layer; the original is kept.
 
 The experimental `layered-scene.exe` command also creates a project with a
 base image and an overlay. In PowerShell, run it from the extracted application
@@ -101,7 +103,7 @@ The resulting project uses the existing version 2 format and lists both images
 for export. It requires WebView2, like other HTML projects. Its generated HTML
 contains no scripts or external resources, but treat later changes to that HTML
 as trusted content. Opacity is stored in the generated HTML. The controls do
-not yet edit image order, animation, or other layer properties.
+not yet edit animation or other layer properties.
 Files are prepared in a temporary sibling
 folder and published without replacing an existing destination. A failed
 cleanup or interruption can leave a `.rlwp-scene-*.tmp` folder. Source-change

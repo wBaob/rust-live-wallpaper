@@ -420,7 +420,7 @@ public static class WallpaperWindowProbe {
                 bottom = IsControlInside(hwnd, 152) && IsAboveStatus(hwnd, 152) && bottom;
                 statusPinned = StatusPinned(hwnd, initialStatus) && statusPinned;
                 SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
-                bottom = IsControlInside(hwnd, 151) && IsAboveStatus(hwnd, 151) && bottom;
+                bottom = IsControlInside(hwnd, 153) && IsAboveStatus(hwnd, 153) && bottom;
                 statusPinned = StatusPinned(hwnd, initialStatus) && statusPinned;
                 if (i == 0) afterBottom = ControlGeometry(hwnd, 101);
                 SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);
@@ -2146,6 +2146,26 @@ try {
     $replacementKeptPlayback = $replaceHostsAfter -eq $layerHostsBefore -and (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $layerSettingsBefore
     Write-Output ('Layer replacements: base=True; overlay=True; opacityKept=True; cancelKeptSelection=True; originalKept=' + $replacementKeptOriginal + '; playbackAndSettingsKept=' + $replacementKeptPlayback)
     if (-not $replacementKeptOriginal -or -not $replacementKeptPlayback) { throw 'Layer replacement changed original, playback, or settings.' }
+    $swapSource = Join-Path $layerOutputParent 'Layered scene 4/project.rlwp'
+    $swapSourceHash = (Get-FileHash -LiteralPath $swapSource -Algorithm SHA256).Hash
+    if (-not [WallpaperWindowProbe]::ClickControl($appWindow, 153)) { throw 'Could not request a swapped layer copy.' }
+    $swapFolder = Join-Path $layerOutputParent 'Layered scene 5'
+    $swapProject = Join-Path $swapFolder 'project.rlwp'
+    $swapReady = $false
+    for ($i = 0; $i -lt 120 -and -not $swapReady; $i++) {
+        Start-Sleep -Milliseconds 250
+        $swapReady = [IO.File]::Exists($swapProject) -and [WallpaperWindowProbe]::ControlEnabled($appWindow, 153) -and [WallpaperWindowProbe]::ControlStatus($appWindow) -match '^Created project '
+    }
+    if (-not $swapReady) { throw ('Layer swap did not complete: ' + [WallpaperWindowProbe]::ControlStatus($appWindow)) }
+    $swapHtml = Get-Content -Raw -LiteralPath (Join-Path $swapFolder 'scene.html')
+    $swapSelected = [IO.Path]::GetFullPath([WallpaperWindowProbe]::ControlText($appWindow, 102).Replace('\\?\', '')) -eq [IO.Path]::GetFullPath($swapProject)
+    $swapFiles = (Get-FileHash -LiteralPath (Join-Path $swapFolder 'base.png') -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $scalingFixture -Algorithm SHA256).Hash -and
+        (Get-FileHash -LiteralPath (Join-Path $swapFolder 'overlay.gif') -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash
+    $swapSourceKept = (Get-FileHash -LiteralPath $swapSource -Algorithm SHA256).Hash -eq $swapSourceHash
+    $swapHostsAfter = @((Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'").ProcessId | Sort-Object) -join ','
+    $swapKeptPlayback = $swapHostsAfter -eq $layerHostsBefore -and (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $layerSettingsBefore
+    Write-Output ('Layer swap: selected=' + $swapSelected + '; filesSwapped=' + $swapFiles + '; opacityKept=' + ($swapHtml -match 'opacity:70%') + '; originalKept=' + $swapSourceKept + '; playbackAndSettingsKept=' + $swapKeptPlayback)
+    if (-not $swapSelected -or -not $swapFiles -or $swapHtml -notmatch 'opacity:70%' -or -not $swapSourceKept -or -not $swapKeptPlayback) { throw 'Layer swap changed the original or produced an invalid copy.' }
     if (-not [WallpaperWindowProbe]::SetControlText($appWindow, 102, $videoProject) -or -not [WallpaperWindowProbe]::SetControlText($appWindow, 148, '50')) { throw 'Could not restore fields after layered scene test.' }
     $beforeEditPreviewSettings = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
     $beforeEditPreviewHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='video-experiment.exe'")

@@ -822,6 +822,40 @@ try {
     for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($replacementWindow); $i++) { Start-Sleep -Milliseconds 250 }
     Write-Output ('Replacement scene preview: mixed=' + $replacementMixed + '; originalKept=True; samples=' + ($replacementSamples -join '|'))
     if (-not $replacementMixed -or [WebPreviewProbe]::Exists($replacementWindow)) { throw 'Replacement scene preview did not render or close.' }
+    $swapSourceHash = (Get-FileHash -LiteralPath $replacementHtml -Algorithm SHA256).Hash
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 153)) { throw 'Could not request a swapped layer copy.' }
+    $swapProject = Join-Path $work 'Layered scene 3/project.rlwp'
+    $swapHtml = Join-Path $work 'Layered scene 3/scene.html'
+    $swapReady = $false
+    for ($i = 0; $i -lt 120 -and -not $swapReady; $i++) {
+        Start-Sleep -Milliseconds 250
+        $swapReady = [IO.File]::Exists($swapProject) -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Created project '
+    }
+    if (-not $swapReady -or (Get-FileHash -LiteralPath $replacementHtml -Algorithm SHA256).Hash -ne $swapSourceHash) { throw 'Layer swap failed or changed its source.' }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not preview swapped scene.' }
+    $swapChild = $null
+    for ($i = 0; $i -lt 100 -and $null -eq $swapChild; $i++) {
+        Start-Sleep -Milliseconds 250
+        $swapChild = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($swapHtml) }) | Select-Object -First 1
+    }
+    if ($null -eq $swapChild) { throw 'Swapped scene did not start preview.' }
+    $swapWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 100 -and $swapWindow -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $swapWindow = [WebPreviewProbe]::Find([uint32]$swapChild.ProcessId) }
+    if ($swapWindow -eq [IntPtr]::Zero -or -not [WebPreviewProbe]::Activate($swapWindow)) { throw 'Could not foreground swapped scene preview.' }
+    $swapMixed = $false
+    $swapSamples = [System.Collections.Generic.List[string]]::new()
+    for ($i = 0; $i -lt 40 -and -not $swapMixed; $i++) {
+        Start-Sleep -Milliseconds 250
+        $point = [WebPreviewProbe]::Center($swapWindow)
+        if ($null -eq $point) { continue }
+        $pixel = Get-TestPixel $point[0] $point[1]
+        if ($swapSamples.Count -lt 6) { $swapSamples.Add(('{0},{1},{2}' -f $pixel.R, $pixel.G, $pixel.B)) }
+        $swapMixed = $pixel.R -ge 155 -and $pixel.R -le 200 -and $pixel.G -ge 55 -and $pixel.G -le 100 -and $pixel.B -lt 40
+    }
+    if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not close swapped scene preview.' }
+    for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($swapWindow); $i++) { Start-Sleep -Milliseconds 250 }
+    Write-Output ('Swapped scene preview: mixed=' + $swapMixed + '; originalKept=True; samples=' + ($swapSamples -join '|'))
+    if (-not $swapMixed -or [WebPreviewProbe]::Exists($swapWindow)) { throw 'Swapped scene preview did not render or close.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 116)) { throw 'Could not add HTML page to the library.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $webProject)) { throw 'Could not select HTML project.' }
@@ -1153,6 +1187,7 @@ try {
     $layerPreviewProfile = $null
     $editedLayerProfile = $null
     $replacementLayerProfile = $null
+    $swapLayerProfile = $null
     $previewProfile = $null
     $editedPreviewProfile = $null
     $assignmentProfile = $null
@@ -1164,6 +1199,8 @@ try {
             $editedLayerProfile = $marker.DirectoryName
         } elseif ($identity.preview -eq $true -and $replacementChild.CommandLine.Contains($marker.DirectoryName)) {
             $replacementLayerProfile = $marker.DirectoryName
+        } elseif ($identity.preview -eq $true -and $swapChild.CommandLine.Contains($marker.DirectoryName)) {
+            $swapLayerProfile = $marker.DirectoryName
         } elseif ($identity.preview -eq $true -and $previewChild.CommandLine.Contains($marker.DirectoryName)) {
             $previewProfile = $marker.DirectoryName
         } elseif ($identity.preview -eq $true -and $editedWebPreview.CommandLine.Contains($marker.DirectoryName)) {
@@ -1173,7 +1210,7 @@ try {
         }
     }
     $restoreHosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($control.Id) AND Name='web-experiment.exe'")
-    if ($markers.Count -ne 6 -or $null -eq $layerPreviewProfile -or $null -eq $editedLayerProfile -or $null -eq $replacementLayerProfile -or $null -eq $previewProfile -or $null -eq $editedPreviewProfile -or $null -eq $assignmentProfile -or
+    if ($markers.Count -ne 7 -or $null -eq $layerPreviewProfile -or $null -eq $editedLayerProfile -or $null -eq $replacementLayerProfile -or $null -eq $swapLayerProfile -or $null -eq $previewProfile -or $null -eq $editedPreviewProfile -or $null -eq $assignmentProfile -or
         $restoreHosts.Count -ne 1 -or -not $previewChild.CommandLine.Contains($previewProfile) -or
         -not $editedWebPreview.CommandLine.Contains($editedPreviewProfile) -or
         -not $beforeForget[0].CommandLine.Contains($assignmentProfile) -or
@@ -1194,8 +1231,8 @@ try {
     }
     if ($rotated -ne $secondPage) { throw 'HTML auto-change did not select the second page.' }
     $markers = @(Get-ChildItem -LiteralPath (Join-Path $controlData 'RustLiveWallpaper/WebProfiles') -Filter 'wallpaper-identity.json' -File -Recurse)
-    if ($markers.Count -ne 7) { throw 'Distinct HTML pages and previews did not receive separate profiles.' }
-    $otherProfiles = @($markers | Where-Object { $_.DirectoryName -ne $layerPreviewProfile -and $_.DirectoryName -ne $editedLayerProfile -and $_.DirectoryName -ne $replacementLayerProfile -and $_.DirectoryName -ne $previewProfile -and $_.DirectoryName -ne $editedPreviewProfile -and $_.DirectoryName -ne $assignmentProfile })
+    if ($markers.Count -ne 8) { throw 'Distinct HTML pages and previews did not receive separate profiles.' }
+    $otherProfiles = @($markers | Where-Object { $_.DirectoryName -ne $layerPreviewProfile -and $_.DirectoryName -ne $editedLayerProfile -and $_.DirectoryName -ne $replacementLayerProfile -and $_.DirectoryName -ne $swapLayerProfile -and $_.DirectoryName -ne $previewProfile -and $_.DirectoryName -ne $editedPreviewProfile -and $_.DirectoryName -ne $assignmentProfile })
     if ($otherProfiles.Count -ne 1) { throw 'The rotated HTML profile could not be identified.' }
     $rotatedProfileReady = $false
     for ($i = 0; $i -lt 80 -and -not $rotatedProfileReady; $i++) {

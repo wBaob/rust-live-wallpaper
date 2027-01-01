@@ -198,6 +198,7 @@ mod ui {
     const LAYER_SAVE_COPY: usize = 150;
     const LAYER_REPLACE_BASE: usize = 151;
     const LAYER_REPLACE_OVERLAY: usize = 152;
+    const LAYER_SWAP: usize = 153;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -407,6 +408,7 @@ mod ui {
         layer_save_copy: HWND,
         layer_replace_base: HWND,
         layer_replace_overlay: HWND,
+        layer_swap: HWND,
         editor_base: Option<PathBuf>,
         editor_task: Option<EditorTask>,
         editor_preview_pending: bool,
@@ -2067,6 +2069,7 @@ mod ui {
                 state.layer_save_copy,
                 state.layer_replace_base,
                 state.layer_replace_overlay,
+                state.layer_swap,
             ] {
                 EnableWindow(control, if busy { 0 } else { 1 });
             }
@@ -2149,13 +2152,13 @@ mod ui {
             .filter(|n| *n <= 100)
             .ok_or("Overlay opacity must be an integer from 0 to 100.")
     }
-    fn start_layered_edit(state: &mut State, save: bool) -> String {
+    fn start_layered_edit(state: &mut State, operation: usize) -> String {
         if state.editor_task.is_some() {
             return "A project operation is already running.".into();
         }
         let field_snapshot = unsafe { text(state.video) };
         let opacity_snapshot = unsafe { text(state.layer_opacity) };
-        let opacity = if save {
+        let opacity = if operation == LAYER_SAVE_COPY {
             match layer_opacity(state) {
                 Ok(value) => Some(value),
                 Err(error) => return error.into(),
@@ -2176,6 +2179,11 @@ mod ui {
                         field_snapshot,
                         result: layered_scene::copy_with_opacity(&project, opacity),
                     }
+                } else if operation == LAYER_SWAP {
+                    EditorOutcome::Created {
+                        field_snapshot,
+                        result: layered_scene::copy_with_swapped_layers(&project),
+                    }
                 } else {
                     EditorOutcome::LayerLoaded {
                         field_snapshot,
@@ -2193,8 +2201,10 @@ mod ui {
                     cancel_import: None,
                 });
                 set_editor_busy(state, true);
-                if save {
+                if operation == LAYER_SAVE_COPY {
                     "Saving layered scene copy...".into()
+                } else if operation == LAYER_SWAP {
+                    "Creating scene copy with swapped layers...".into()
                 } else {
                     "Loading layered scene...".into()
                 }
@@ -3742,6 +3752,28 @@ mod ui {
                     30,
                     LAYER_REPLACE_OVERLAY,
                 );
+                let layer_swap = control(
+                    hwnd,
+                    "BUTTON",
+                    "Swap layers in copy",
+                    WS_TABSTOP,
+                    18,
+                    1318,
+                    250,
+                    30,
+                    LAYER_SWAP,
+                );
+                control(
+                    hwnd,
+                    "STATIC",
+                    "Opacity stays on top layer",
+                    0,
+                    280,
+                    1324,
+                    275,
+                    20,
+                    0,
+                );
                 if monitor.is_null()
                     || battery.is_null()
                     || maximized.is_null()
@@ -3785,6 +3817,7 @@ mod ui {
                     || layer_save_copy.is_null()
                     || layer_replace_base.is_null()
                     || layer_replace_overlay.is_null()
+                    || layer_swap.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -4029,6 +4062,7 @@ mod ui {
                         layer_save_copy,
                         layer_replace_base,
                         layer_replace_overlay,
+                        layer_swap,
                         editor_base: None,
                         editor_task: None,
                         editor_preview_pending: false,
@@ -4481,10 +4515,12 @@ mod ui {
                             }),
                         }
                     }
-                    LAYER_LOAD | LAYER_SAVE_COPY if ((w >> 16) & 0xffff) == BN_CLICKED as usize => {
+                    LAYER_LOAD | LAYER_SAVE_COPY | LAYER_SWAP
+                        if ((w >> 16) & 0xffff) == BN_CLICKED as usize =>
+                    {
                         STATE.with(|slot| {
                             if let Some(state) = slot.borrow_mut().as_mut() {
-                                let message = start_layered_edit(state, id == LAYER_SAVE_COPY);
+                                let message = start_layered_edit(state, id);
                                 set_text(state.status, &message);
                             }
                         });

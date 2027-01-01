@@ -132,6 +132,17 @@ pub fn copy_with_replacement(
     create_in_parent(&scene.output_parent, base, overlay, scene.opacity)
 }
 
+/// Exchange the images in a new scene; opacity remains on the top layer.
+pub fn copy_with_swapped_layers(project: &Path) -> Result<PathBuf, String> {
+    let scene = read_scene(project)?;
+    create_in_parent(
+        &scene.output_parent,
+        &scene.overlay,
+        &scene.base,
+        scene.opacity,
+    )
+}
+
 struct Stage {
     root: PathBuf,
     files: Vec<PathBuf>,
@@ -498,6 +509,27 @@ mod tests {
             copy_with_replacement(&original, &root.join("missing.png"), Layer::Overlay).is_err()
         );
         assert!(!root.join("Layered scene 4").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn swaps_layers_in_a_copy_and_keeps_the_top_opacity() {
+        let root = fixture();
+        let base = root.join("first.png");
+        let overlay = root.join("second.gif");
+        fs::write(&base, b"base").unwrap();
+        fs::write(&overlay, b"overlay").unwrap();
+        let original = create_in_parent(&root, &base, &overlay, 37).unwrap();
+        let original_html = fs::read(original.parent().unwrap().join("scene.html")).unwrap();
+        let swapped = copy_with_swapped_layers(&original).unwrap();
+        let folder = swapped.parent().unwrap();
+        assert_eq!(fs::read(folder.join("base.gif")).unwrap(), b"overlay");
+        assert_eq!(fs::read(folder.join("overlay.png")).unwrap(), b"base");
+        assert_eq!(read_scene(&swapped).unwrap().opacity, 37);
+        assert_eq!(
+            fs::read(original.parent().unwrap().join("scene.html")).unwrap(),
+            original_html
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

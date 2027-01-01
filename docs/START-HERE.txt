@@ -53,6 +53,8 @@ To replace an image, select the generated project, choose Replace base in copy
 or Replace overlay in copy, and select the new image. The app creates another
 numbered scene with the project's saved opacity; an unsaved value in the opacity
 field is not applied. Both images in the original scene must be available.
+Swap layers in copy exchanges the images in a new scene. The saved opacity
+applies to the new top layer and the original stays unchanged.
 
 The archive also contains layered-scene.exe for creating a two-image scene
 from PowerShell, for example:
@@ -63,7 +65,7 @@ scaling, and may be cropped. Select the generated project.rlwp in the app.
 It needs WebView2. PNG, JPEG, GIF, WebP and BMP filenames are accepted, up to
 256 MiB per image; image contents are not checked. A failed cleanup or an
 interruption may leave a .rlwp-scene-*.tmp folder. The generated HTML can be
-edited manually; image order and animation are not editable in the
+edited manually; animation is not editable in the
 layer controls yet. To change a
 project, choose Load selected project in the editor, edit the title or source,
 and choose Save edited copy. The original remains unchanged. The new numbered
