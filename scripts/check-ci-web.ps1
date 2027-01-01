@@ -380,7 +380,8 @@ $layerStart.UseShellExecute = $false
 $layerStart.CreateNoWindow = $true
 $layerStart.RedirectStandardOutput = $true
 $layerStart.RedirectStandardError = $true
-foreach ($argument in @((Join-Path $layerFolder 'scene.html'), (Join-Path $work 'layer-profile'), '12')) { [void]$layerStart.ArgumentList.Add($argument) }
+$layerProfile = Join-Path $work 'layer-profile'
+foreach ($argument in @((Join-Path $layerFolder 'scene.html'), $layerProfile, '25')) { [void]$layerStart.ArgumentList.Add($argument) }
 $layerProcess = [System.Diagnostics.Process]::Start($layerStart)
 $layerReady = $layerProcess.StandardOutput.ReadLineAsync()
 $layerErrors = $layerProcess.StandardError.ReadToEndAsync()
@@ -404,6 +405,10 @@ try {
     }
     Write-Output ('Layered scene preview: mixed=' + $mixed + '; pixel=' + $(if ($null -eq $pixel) { 'unavailable' } else { $pixel.ToString() }))
     if (-not $mixed) { throw 'Layered scene did not render both images at the requested opacity.' }
+    $layerSampleStart = Get-WebProcessSample $layerProcess.Id $layerProfile
+    Start-Sleep -Seconds 5
+    $layerSampleEnd = Get-WebProcessSample $layerProcess.Id $layerProfile
+    Write-WebMeasurement 'two-layer-preview' $layerSampleStart $layerSampleEnd
 } finally {
     if (-not $layerProcess.HasExited) { $layerProcess.Kill(); $layerProcess.WaitForExit() }
     if ($layerErrors.Wait(5000)) { $diagnostic = $layerErrors.GetAwaiter().GetResult(); if ($diagnostic) { Write-Output ('Layered scene stderr: ' + $diagnostic) } }
