@@ -51,10 +51,24 @@ impl Effect {
 }
 
 fn render_html(base_name: &str, overlay_name: &str, opacity: u8, effect: Effect) -> String {
+    render_html_with_hint(base_name, overlay_name, opacity, effect, true)
+}
+
+fn render_html_with_hint(
+    base_name: &str,
+    overlay_name: &str,
+    opacity: u8,
+    effect: Effect,
+    hint: bool,
+) -> String {
     let (animation, keyframes) = match effect {
         Effect::Still => ("", String::new()),
         Effect::FadePulse => (
-            ";animation:rlwp-fade 4s ease-in-out infinite",
+            if hint {
+                ";will-change:opacity;animation:rlwp-fade 4s ease-in-out infinite"
+            } else {
+                ";animation:rlwp-fade 4s ease-in-out infinite"
+            },
             format!("@keyframes rlwp-fade{{0%,100%{{opacity:{opacity}%}}50%{{opacity:0}}}}"),
         ),
     };
@@ -121,6 +135,10 @@ pub fn read_scene(project: &Path) -> Result<Scene, String> {
         .flat_map(|effect| (0..=100).map(move |opacity| (opacity, effect)))
         .find(|&(opacity, effect)| {
             render_html(base_name, overlay_name, opacity, effect).as_bytes() == html
+                || (effect == Effect::FadePulse
+                    && render_html_with_hint(base_name, overlay_name, opacity, effect, false)
+                        .as_bytes()
+                        == html)
         })
         .ok_or("Scene HTML was changed; it cannot be edited with these controls.")?;
     let base = inside_file(&root, &root.join(base_name))?;
@@ -644,6 +662,33 @@ mod tests {
         assert_eq!(Effect::from_index(1), Some(Effect::FadePulse));
         assert_eq!(Effect::from_index(-1), None);
         assert_eq!(Effect::from_index(2), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn edits_fade_scenes_created_before_compositing_hint() {
+        let root = fixture();
+        let image = root.join("input.png");
+        fs::write(&image, b"image").unwrap();
+        let project = create_in_parent(&root, &image, &image, 37).unwrap();
+        let html = project.parent().unwrap().join("scene.html");
+        let legacy = render_html_with_hint("base.png", "overlay.png", 37, Effect::FadePulse, false);
+        fs::write(&html, &legacy).unwrap();
+        assert_eq!(
+            (
+                read_scene(&project).unwrap().opacity,
+                read_scene(&project).unwrap().effect
+            ),
+            (37, Effect::FadePulse)
+        );
+        let edited = copy_with_opacity(&project, 80).unwrap();
+        assert_eq!(read_scene(&edited).unwrap().effect, Effect::FadePulse);
+        assert!(
+            fs::read_to_string(edited.parent().unwrap().join("scene.html"))
+                .unwrap()
+                .contains("will-change:opacity")
+        );
+        assert_eq!(fs::read_to_string(html).unwrap(), legacy);
         fs::remove_dir_all(root).unwrap();
     }
 }
