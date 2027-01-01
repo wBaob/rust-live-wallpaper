@@ -445,7 +445,7 @@ mod ui {
     }
     unsafe extern "system" fn shift_child(hwnd: HWND, data: LPARAM) -> i32 {
         let shift = &*(data as *const ScrollShift);
-        if GetParent(hwnd) != shift.parent {
+        if GetParent(hwnd) != shift.parent || GetDlgCtrlID(hwnd) == STATUS as i32 {
             return 1;
         }
         let mut rect = RECT::default();
@@ -501,7 +501,11 @@ mod ui {
         }
         for (bar, content, page) in [
             (SB_HORZ, scroll::CONTENT_WIDTH, client.right - client.left),
-            (SB_VERT, scroll::CONTENT_HEIGHT, client.bottom - client.top),
+            (
+                SB_VERT,
+                scroll::CONTENT_HEIGHT,
+                scroll::viewport_height(client.bottom - client.top),
+            ),
         ] {
             let old = scroll_info(hwnd, bar).nPos;
             let info = SCROLLINFO {
@@ -517,9 +521,24 @@ mod ui {
             move_scroll(hwnd, bar, old, actual);
         }
     }
+    unsafe fn dock_status(hwnd: HWND) {
+        let status = GetDlgItem(hwnd, STATUS as i32);
+        let mut client = RECT::default();
+        if status.is_null() || GetClientRect(hwnd, &mut client) == 0 {
+            return;
+        }
+        if let Some((x, y, width, height)) =
+            scroll::status_rect(client.right - client.left, client.bottom - client.top)
+        {
+            SetWindowPos(status, HWND_TOP, x, y, width, height, SWP_NOACTIVATE);
+        }
+    }
     unsafe fn reveal_focused_control(hwnd: HWND) {
         let focus = GetFocus();
-        if focus.is_null() || GetAncestor(focus, GA_ROOT) != hwnd {
+        if focus.is_null()
+            || GetAncestor(focus, GA_ROOT) != hwnd
+            || GetDlgCtrlID(focus) == STATUS as i32
+        {
             return;
         }
         let mut rect = RECT::default();
@@ -541,7 +560,12 @@ mod ui {
         }
         for (bar, start, end, limit) in [
             (SB_HORZ, top_left.x, bottom_right.x, client.right),
-            (SB_VERT, top_left.y, bottom_right.y, client.bottom),
+            (
+                SB_VERT,
+                top_left.y,
+                bottom_right.y,
+                scroll::viewport_height(client.bottom),
+            ),
         ] {
             let offset = if start < 0 {
                 start
@@ -2902,6 +2926,7 @@ mod ui {
             WM_SIZE => {
                 if w != SIZE_MINIMIZED as usize {
                     update_scrollbars(hwnd);
+                    dock_status(hwnd);
                 }
                 0
             }
@@ -3961,6 +3986,8 @@ mod ui {
                     }
                 });
                 DragAcceptFiles(hwnd, 1);
+                update_scrollbars(hwnd);
+                dock_status(hwnd);
                 SetTimer(hwnd, 1, 500, None);
                 if restore_on_launch && PostMessageW(hwnd, RESTORE_ON_OPEN, 0, 0) == 0 {
                     set_text(

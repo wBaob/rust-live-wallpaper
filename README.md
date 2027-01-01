@@ -303,7 +303,8 @@ On isolated Windows and Windows Server 2022 runners, Stop all returned and the
 test host and mpv processes exited; preview cleanup after abrupt app termination
 also passed. Pending kernel I/O and physical hardware were not tested.
 
-The status area at the bottom can be scrolled and its text selected and copied.
+The status area stays at the bottom of the control window while the controls
+scroll. Its text can be scrolled, selected, and copied.
 New status messages replace the previous message; it is not an error history.
 Messages can contain local file paths, so review them before sharing.
 On isolated Windows and Windows Server 2022 runners, a long test message could

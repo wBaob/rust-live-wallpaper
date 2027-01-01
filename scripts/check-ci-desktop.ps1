@@ -168,6 +168,7 @@ public static class WallpaperWindowProbe {
     delegate bool EnumChildProc(IntPtr hwnd, IntPtr data);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumChildProc callback, IntPtr data);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr ChildWindowFromPointEx(IntPtr parent, Point point, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
@@ -409,21 +410,26 @@ public static class WallpaperWindowProbe {
         Rect original; if (!GetWindowRect(hwnd, out original)) return "window unavailable";
         if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 500, 400, 0x0016)) return "resize failed";
         try {
-            bool top = true, bottom = true;
+            bool top = true, bottom = true, statusPinned = true;
+            Rect initialStatus;
+            if (!GetWindowRect(GetDlgItem(hwnd, 130), out initialStatus)) return "status unavailable";
             string before = ControlGeometry(hwnd, 101), afterBottom = "", afterTop = "";
             for (int i=0; i<3; i++) {
                 SendMessageW(hwnd, 0x0115, new UIntPtr(7), IntPtr.Zero);
                 SendMessageW(hwnd, 0x0114, new UIntPtr(7), IntPtr.Zero);
-                bottom = IsControlInside(hwnd, 150) && bottom;
+                bottom = IsControlInside(hwnd, 150) && IsAboveStatus(hwnd, 150) && bottom;
+                statusPinned = StatusPinned(hwnd, initialStatus) && statusPinned;
                 SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
-                bottom = IsControlInside(hwnd, 149) && bottom;
+                bottom = IsControlInside(hwnd, 149) && IsAboveStatus(hwnd, 149) && bottom;
+                statusPinned = StatusPinned(hwnd, initialStatus) && statusPinned;
                 if (i == 0) afterBottom = ControlGeometry(hwnd, 101);
                 SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);
                 SendMessageW(hwnd, 0x0114, new UIntPtr(6), IntPtr.Zero);
-                top = IsControlInside(hwnd, 101) && top;
+                top = IsControlInside(hwnd, 101) && IsAboveStatus(hwnd, 101) && top;
+                statusPinned = StatusPinned(hwnd, initialStatus) && statusPinned;
                 if (i == 0) afterTop = ControlGeometry(hwnd, 101);
             }
-            return "top=" + top + "; bottom=" + bottom + "; before=" + before + "; afterBottom=" + afterBottom + "; afterTop=" + afterTop;
+            return "top=" + top + "; bottom=" + bottom + "; statusPinned=" + statusPinned + "; before=" + before + "; afterBottom=" + afterBottom + "; afterTop=" + afterTop;
         } finally {
             SetWindowPos(hwnd, IntPtr.Zero, 0, 0, original.Right-original.Left, original.Bottom-original.Top, 0x0016);
         }
@@ -446,7 +452,7 @@ public static class WallpaperWindowProbe {
             System.Threading.Thread.Sleep(750);
             info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
             bool focused = GetGUIThreadInfo(thread, ref info) && info.Focus == to;
-            bool visible = IsControlInside(hwnd, 120);
+            bool visible = IsControlInside(hwnd, 120) && IsAboveStatus(hwnd, 120);
             return "focused=" + focused + "; visible=" + visible;
         } finally {
             SendMessageW(hwnd, 0x0115, new UIntPtr(6), IntPtr.Zero);
@@ -464,6 +470,17 @@ public static class WallpaperWindowProbe {
         Point origin = new Point();
         if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out item) || !GetClientRect(parent, out client) || !ClientToScreen(parent, ref origin)) return false;
         return item.Left >= origin.X && item.Top >= origin.Y && item.Right <= origin.X + client.Right && item.Bottom <= origin.Y + client.Bottom;
+    }
+    static bool IsAboveStatus(IntPtr parent, int id) {
+        Rect item, status;
+        return GetWindowRect(GetDlgItem(parent, id), out item) && GetWindowRect(GetDlgItem(parent, 130), out status) && item.Bottom <= status.Top;
+    }
+    static bool StatusPinned(IntPtr parent, Rect initial) {
+        var item = GetDlgItem(parent, 130); Rect current; Point origin = new Point();
+        if (!GetWindowRect(item, out current) || !ClientToScreen(parent, ref origin) || !IsControlInside(parent, 130)) return false;
+        var point = new Point { X=(current.Left + current.Right)/2-origin.X, Y=(current.Top + current.Bottom)/2-origin.Y };
+        return current.Left == initial.Left && current.Top == initial.Top && current.Right == initial.Right && current.Bottom == initial.Bottom &&
+            ChildWindowFromPointEx(parent, point, 1) == item;
     }
     public static bool CloseShellFolderAt(int x, int y, uint shellPid) {
         IntPtr root = GetAncestor(WindowFromPoint(new Point { X=x, Y=y }), 2);
@@ -938,7 +955,7 @@ try {
     if (-not $navigationLayout) { throw 'Library navigation controls overlap.' }
     $scrollResult = [WallpaperWindowProbe]::CheckScrolling($appWindow)
     Write-Output ('Control window scrolling check: ' + $scrollResult)
-    if ($scrollResult -notmatch '^top=True; bottom=True;') { throw 'Controls did not reach the viewport when scrolling.' }
+    if ($scrollResult -notmatch '^top=True; bottom=True; statusPinned=True;') { throw 'Controls or the pinned status were not visible while scrolling.' }
     $keyboardResult = [WallpaperWindowProbe]::CheckKeyboardScroll($appWindow)
     Write-Output ('Control window keyboard check: ' + $keyboardResult)
     if ($keyboardResult -notlike 'inconclusive:*' -and $keyboardResult -ne 'focused=True; visible=True') {
