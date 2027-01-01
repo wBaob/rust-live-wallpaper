@@ -736,16 +736,19 @@ try {
     for ($i = 0; $i -lt 100 -and $editedLayerWindow -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $editedLayerWindow = [WebPreviewProbe]::Find([uint32]$editedLayerChild.ProcessId) }
     if ($editedLayerWindow -eq [IntPtr]::Zero -or -not [WebPreviewProbe]::Activate($editedLayerWindow)) { throw 'Could not foreground edited layered project preview.' }
     $editedLayerMixed = $false
+    $editedLayerSamples = [System.Collections.Generic.List[string]]::new()
     for ($i = 0; $i -lt 40 -and -not $editedLayerMixed; $i++) {
         Start-Sleep -Milliseconds 250
         $point = [WebPreviewProbe]::Center($editedLayerWindow)
         if ($null -eq $point) { continue }
         $pixel = Get-TestPixel $point[0] $point[1]
+        if ($editedLayerSamples.Count -lt 6) { $editedLayerSamples.Add(('{0},{1},{2}' -f $pixel.R, $pixel.G, $pixel.B)) }
         $editedLayerMixed = $pixel.R -ge 55 -and $pixel.R -le 100 -and $pixel.G -lt 40 -and $pixel.B -ge 155 -and $pixel.B -le 200
     }
+    $editedLayerStatus = [WebPreviewProbe]::ControlText($controlWindow, 130)
     if (-not [WebPreviewProbe]::ClickControl($controlWindow, 128)) { throw 'Could not close edited layered project preview.' }
     for ($i = 0; $i -lt 80 -and [WebPreviewProbe]::Exists($editedLayerWindow); $i++) { Start-Sleep -Milliseconds 250 }
-    Write-Output ('Edited layered project preview: loaded=' + $layerOpacityLoaded + '; mixed=' + $editedLayerMixed + '; originalKept=True')
+    Write-Output ('Edited layered project preview: loaded=' + $layerOpacityLoaded + '; mixed=' + $editedLayerMixed + '; originalKept=True; samples=' + ($editedLayerSamples -join '|') + '; status=' + $editedLayerStatus)
     if (-not $editedLayerMixed -or [WebPreviewProbe]::Exists($editedLayerWindow)) { throw 'Edited layered project preview did not render or close.' }
     if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $page) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 116)) { throw 'Could not add HTML page to the library.' }

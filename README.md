@@ -223,6 +223,10 @@ and attempts to deny permissions, downloads, and new windows. These controls
 have not been independently security-audited; a page can still make network
 requests. Use only trusted HTML. Audio suppression and behavior on physical
 hardware have not been verified.
+For Windows verbatim drive and UNC paths, the host removes the verbatim prefix
+before mapping the folder when the path can be represented safely in ordinary
+Windows syntax. Verbatim-only names and other device paths are rejected; long
+paths and unusual network configurations have not been fully tested.
 
 For control-window use, keep `web-experiment.exe` and the loader beside
 `wallpaper-control.exe`. The experimental archive includes both; it does not

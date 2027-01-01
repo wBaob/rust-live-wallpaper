@@ -146,6 +146,77 @@ mod preview {
         result
     }
 
+    fn ordinary_component(component: &str, drive: bool) -> bool {
+        let name = component
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        let reserved = matches!(
+            name.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || ["COM", "LPT"].iter().any(|prefix| {
+            name.strip_prefix(prefix).is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        });
+        component != "."
+            && component != ".."
+            && !component.ends_with([' ', '.'])
+            && !component
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '/' | '*' | '?' | '"' | '<' | '>' | '|'))
+            && (drive || !component.contains(':'))
+            && !reserved
+    }
+
+    // WebView2 folder mapping does not reliably resolve Windows verbatim paths.
+    // Only remove the prefix when ordinary Win32 parsing preserves every component.
+    fn webview_folder(value: &str) -> Result<String, String> {
+        let Some(rest) = value.strip_prefix(r"\\?\") else {
+            return Ok(value.to_owned());
+        };
+        let bytes = rest.as_bytes();
+        let ordinary = if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            rest.to_owned()
+        } else if rest
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC\\"))
+        {
+            let mut parts = rest[4..].split('\\');
+            if parts.next().is_none_or(str::is_empty) || parts.next().is_none_or(str::is_empty) {
+                return Err("This HTML folder path is not supported by WebView2 mapping.".into());
+            }
+            format!(r"\\{}", &rest[4..])
+        } else {
+            return Err("This HTML folder path is not supported by WebView2 mapping.".into());
+        };
+        let components: Vec<_> = ordinary.split('\\').collect();
+        for (index, component) in components.iter().enumerate() {
+            if component.is_empty() {
+                if index != components.len() - 1 && !(ordinary.starts_with(r"\\") && index < 2) {
+                    return Err("This HTML folder needs a Windows verbatim path that WebView2 cannot safely map.".into());
+                }
+                continue;
+            }
+            let drive = index == 0
+                && component.len() == 2
+                && component.as_bytes()[0].is_ascii_alphabetic()
+                && component.as_bytes()[1] == b':';
+            if !ordinary_component(component, drive) {
+                return Err("This HTML folder needs a Windows verbatim path that WebView2 cannot safely map.".into());
+            }
+        }
+        Ok(ordinary)
+    }
+
     fn local_page(path: &Path) -> Result<(String, String), String> {
         let path =
             std::path::absolute(path).map_err(|e| format!("Cannot resolve HTML path: {e}"))?;
@@ -167,8 +238,14 @@ mod preview {
             .file_name()
             .and_then(|value| value.to_str())
             .ok_or("HTML filename must be Unicode.")?;
+        if parent.starts_with(r"\\?\") && !ordinary_component(name, false) {
+            return Err(
+                "This HTML filename needs a Windows verbatim path that WebView2 cannot safely map."
+                    .into(),
+            );
+        }
         Ok((
-            parent.to_string(),
+            webview_folder(parent)?,
             format!("{ORIGIN}{}", encode_segment(name)),
         ))
     }
@@ -1337,6 +1414,59 @@ mod preview {
                 "%D0%B4%D0%BE%D0%B6%D0%B4%D1%8C.html"
             );
             assert_eq!(encode_segment("x/y?z"), "x%2Fy%3Fz");
+        }
+        #[test]
+        fn webview_folder_converts_only_safe_verbatim_paths() {
+            assert_eq!(
+                webview_folder(r"C:\scenes\rain").unwrap(),
+                r"C:\scenes\rain"
+            );
+            assert_eq!(
+                webview_folder(r"\\?\C:\scenes\rain").unwrap(),
+                r"C:\scenes\rain"
+            );
+            assert_eq!(
+                webview_folder(r"\\?\UNC\server\share\scene").unwrap(),
+                r"\\server\share\scene"
+            );
+            for path in [
+                r"\\?\C:\scene.",
+                r"\\?\C:\scene ",
+                r"\\?\C:\CON\scene",
+                r"\\?\C:\a\..\b",
+                r"\\?\C:\a\\b",
+                r"\\?\UNC\server",
+                r"\\?\Volume{123}\scene",
+            ] {
+                assert!(webview_folder(path).is_err(), "{path}");
+            }
+            assert!(ordinary_component("scene #1.html", false));
+            assert!(!ordinary_component("CON.html", false));
+            assert!(!ordinary_component("scene.html ", false));
+        }
+        #[test]
+        fn canonical_html_path_uses_an_ordinary_mapping_folder() {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "wallpaper-web-path-{}-{unique}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            let page = root.join("scene #1.html");
+            std::fs::write(&page, b"<!doctype html>").unwrap();
+            let canonical = page.canonicalize().unwrap();
+            let (folder, url) = local_page(&canonical).unwrap();
+            assert!(!folder.starts_with(r"\\?\"));
+            assert_eq!(
+                PathBuf::from(folder).canonicalize().unwrap(),
+                root.canonicalize().unwrap()
+            );
+            assert_eq!(url, "https://wallpaper.invalid/scene%20%231.html");
+            std::fs::remove_file(page).unwrap();
+            std::fs::remove_dir(root).unwrap();
         }
         #[test]
         fn desktop_mode_and_duration_are_explicit_and_bounded() {
