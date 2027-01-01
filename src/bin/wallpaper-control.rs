@@ -203,6 +203,7 @@ mod ui {
     const LAYER_SAVE_EFFECT: usize = 155;
     const LAYER_SAVE_SETTINGS: usize = 156;
     const LAYER_FIT: usize = 157;
+    const LAYER_OVERLAY_FIT: usize = 158;
     const TRAY_MESSAGE: u32 = WM_APP + 10;
     const SHOW_CONTROLS: u32 = WM_APP + 11;
     const RESTORE_ON_OPEN: u32 = WM_APP + 12;
@@ -218,7 +219,8 @@ mod ui {
             opacity_snapshot: OsString,
             effect_snapshot: isize,
             fit_snapshot: isize,
-            result: Result<(u8, layered_scene::Effect, layered_scene::Fit), String>,
+            overlay_fit_snapshot: isize,
+            result: Result<(u8, layered_scene::Effect, layered_scene::Fits), String>,
         },
         PreviewSource {
             base: PathBuf,
@@ -419,6 +421,7 @@ mod ui {
         layer_save_effect: HWND,
         layer_save_settings: HWND,
         layer_fit: HWND,
+        layer_overlay_fit: HWND,
         editor_base: Option<PathBuf>,
         editor_task: Option<EditorTask>,
         editor_preview_pending: bool,
@@ -2084,6 +2087,7 @@ mod ui {
                 state.layer_save_effect,
                 state.layer_save_settings,
                 state.layer_fit,
+                state.layer_overlay_fit,
             ] {
                 EnableWindow(control, if busy { 0 } else { 1 });
             }
@@ -2174,6 +2178,8 @@ mod ui {
         let opacity_snapshot = unsafe { text(state.layer_opacity) };
         let effect_snapshot = unsafe { SendMessageW(state.layer_effect, CB_GETCURSEL, 0, 0) };
         let fit_snapshot = unsafe { SendMessageW(state.layer_fit, CB_GETCURSEL, 0, 0) };
+        let overlay_fit_snapshot =
+            unsafe { SendMessageW(state.layer_overlay_fit, CB_GETCURSEL, 0, 0) };
         let opacity = if operation == LAYER_SAVE_COPY || operation == LAYER_SAVE_SETTINGS {
             match layer_opacity(state) {
                 Ok(value) => Some(value),
@@ -2183,9 +2189,12 @@ mod ui {
             None
         };
         let fit = if operation == LAYER_SAVE_SETTINGS {
-            match layered_scene::Fit::from_index(fit_snapshot) {
-                Some(value) => Some(value),
-                None => return "Choose how the scene images fit.".into(),
+            match (
+                layered_scene::Fit::from_index(fit_snapshot),
+                layered_scene::Fit::from_index(overlay_fit_snapshot),
+            ) {
+                (Some(base), Some(overlay)) => Some(layered_scene::Fits { base, overlay }),
+                _ => return "Choose how both scene layers fit.".into(),
             }
         } else {
             None
@@ -2234,8 +2243,9 @@ mod ui {
                         opacity_snapshot,
                         effect_snapshot,
                         fit_snapshot,
+                        overlay_fit_snapshot,
                         result: layered_scene::read_scene(&project)
-                            .map(|scene| (scene.opacity, scene.effect, scene.fit)),
+                            .map(|scene| (scene.opacity, scene.effect, scene.fits)),
                     }
                 };
                 let _ = sender.send(result);
@@ -2648,6 +2658,7 @@ mod ui {
                 opacity_snapshot,
                 effect_snapshot,
                 fit_snapshot,
+                overlay_fit_snapshot,
                 result,
             }) => {
                 if unsafe { text(state.video) } != field_snapshot
@@ -2655,19 +2666,30 @@ mod ui {
                     || unsafe { SendMessageW(state.layer_effect, CB_GETCURSEL, 0, 0) }
                         != effect_snapshot
                     || unsafe { SendMessageW(state.layer_fit, CB_GETCURSEL, 0, 0) } != fit_snapshot
+                    || unsafe { SendMessageW(state.layer_overlay_fit, CB_GETCURSEL, 0, 0) }
+                        != overlay_fit_snapshot
                 {
                     return "Selection or layer settings changed; scene was not loaded.".into();
                 }
                 match result {
-                    Ok((opacity, effect, fit)) => {
+                    Ok((opacity, effect, fits)) => {
                         let effect_set = unsafe {
                             SendMessageW(state.layer_effect, CB_SETCURSEL, effect.index(), 0)
                         } >= 0;
                         let fit_set = effect_set
                             && unsafe {
-                                SendMessageW(state.layer_fit, CB_SETCURSEL, fit.index(), 0)
+                                SendMessageW(state.layer_fit, CB_SETCURSEL, fits.base.index(), 0)
                             } >= 0;
-                        if fit_set
+                        let overlay_fit_set = fit_set
+                            && unsafe {
+                                SendMessageW(
+                                    state.layer_overlay_fit,
+                                    CB_SETCURSEL,
+                                    fits.overlay.index(),
+                                    0,
+                                )
+                            } >= 0;
+                        if overlay_fit_set
                             && unsafe {
                                 SetWindowTextW(
                                     state.layer_opacity,
@@ -2677,6 +2699,16 @@ mod ui {
                         {
                             "Layer settings loaded. Change settings, then save a copy.".into()
                         } else {
+                            if overlay_fit_set && overlay_fit_snapshot >= 0 {
+                                unsafe {
+                                    SendMessageW(
+                                        state.layer_overlay_fit,
+                                        CB_SETCURSEL,
+                                        overlay_fit_snapshot as usize,
+                                        0,
+                                    );
+                                }
+                            }
                             if fit_set && fit_snapshot >= 0 {
                                 unsafe {
                                     SendMessageW(
@@ -3883,7 +3915,7 @@ mod ui {
                     30,
                     LAYER_SAVE_EFFECT,
                 );
-                control(hwnd, "STATIC", "Scene image fit", 0, 18, 1406, 105, 20, 0);
+                control(hwnd, "STATIC", "Base image fit", 0, 18, 1406, 105, 20, 0);
                 let layer_fit = control(
                     hwnd,
                     "COMBOBOX",
@@ -3895,13 +3927,25 @@ mod ui {
                     150,
                     LAYER_FIT,
                 );
+                control(hwnd, "STATIC", "Top image fit", 0, 18, 1446, 105, 20, 0);
+                let layer_overlay_fit = control(
+                    hwnd,
+                    "COMBOBOX",
+                    "",
+                    WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+                    126,
+                    1440,
+                    190,
+                    150,
+                    LAYER_OVERLAY_FIT,
+                );
                 let layer_save_settings = control(
                     hwnd,
                     "BUTTON",
                     "Save layer settings copy",
                     WS_TABSTOP,
                     18,
-                    1440,
+                    1480,
                     300,
                     30,
                     LAYER_SAVE_SETTINGS,
@@ -3954,6 +3998,7 @@ mod ui {
                     || layer_save_effect.is_null()
                     || layer_save_settings.is_null()
                     || layer_fit.is_null()
+                    || layer_overlay_fit.is_null()
                     || library_add.is_null()
                     || library_remove.is_null()
                     || move_up.is_null()
@@ -3982,11 +4027,20 @@ mod ui {
                 }
                 for label in ["Fill (crop edges)", "Fit (whole images)", "Stretch"] {
                     if SendMessageW(layer_fit, CB_ADDSTRING, 0, wide(label).as_ptr() as LPARAM) < 0
+                        || SendMessageW(
+                            layer_overlay_fit,
+                            CB_ADDSTRING,
+                            0,
+                            wide(label).as_ptr() as LPARAM,
+                        ) < 0
                     {
                         return -1;
                     }
                 }
                 if SendMessageW(layer_fit, CB_SETCURSEL, 0, 0) < 0 {
+                    return -1;
+                }
+                if SendMessageW(layer_overlay_fit, CB_SETCURSEL, 0, 0) < 0 {
                     return -1;
                 }
                 for label in ["Fit (whole video)", "Fill (crop edges)", "Stretch"] {
@@ -4231,6 +4285,7 @@ mod ui {
                         layer_save_effect,
                         layer_save_settings,
                         layer_fit,
+                        layer_overlay_fit,
                         editor_base: None,
                         editor_task: None,
                         editor_preview_pending: false,
@@ -5631,10 +5686,19 @@ mod ui {
                                     0
                                 ),
                                 fit_snapshot: SendMessageW(state.layer_fit, CB_GETCURSEL, 0, 0),
+                                overlay_fit_snapshot: SendMessageW(
+                                    state.layer_overlay_fit,
+                                    CB_GETCURSEL,
+                                    0,
+                                    0
+                                ),
                                 result: Ok((
                                     73,
                                     layered_scene::Effect::Still,
-                                    layered_scene::Fit::Cover
+                                    layered_scene::Fits {
+                                        base: layered_scene::Fit::Cover,
+                                        overlay: layered_scene::Fit::Cover
+                                    }
                                 )),
                             })
                         ),
@@ -5657,16 +5721,55 @@ mod ui {
                                     0
                                 ),
                                 fit_snapshot,
+                                overlay_fit_snapshot: SendMessageW(
+                                    state.layer_overlay_fit,
+                                    CB_GETCURSEL,
+                                    0,
+                                    0
+                                ),
                                 result: Ok((
                                     73,
                                     layered_scene::Effect::Still,
-                                    layered_scene::Fit::Cover
+                                    layered_scene::Fits {
+                                        base: layered_scene::Fit::Cover,
+                                        overlay: layered_scene::Fit::Cover
+                                    }
                                 )),
                             })
                         ),
                         "Selection or layer settings changed; scene was not loaded."
                     );
                     assert_eq!(SendMessageW(state.layer_fit, CB_GETCURSEL, 0, 0), 1);
+                    let overlay_fit_snapshot =
+                        SendMessageW(state.layer_overlay_fit, CB_GETCURSEL, 0, 0);
+                    assert!(SendMessageW(state.layer_overlay_fit, CB_SETCURSEL, 2, 0) >= 0);
+                    assert_eq!(
+                        finish_editor_task(
+                            state,
+                            Ok(EditorOutcome::LayerLoaded {
+                                field_snapshot: text(state.video),
+                                opacity_snapshot: opacity_snapshot.clone(),
+                                effect_snapshot: SendMessageW(
+                                    state.layer_effect,
+                                    CB_GETCURSEL,
+                                    0,
+                                    0
+                                ),
+                                fit_snapshot: SendMessageW(state.layer_fit, CB_GETCURSEL, 0, 0),
+                                overlay_fit_snapshot,
+                                result: Ok((
+                                    73,
+                                    layered_scene::Effect::Still,
+                                    layered_scene::Fits {
+                                        base: layered_scene::Fit::Cover,
+                                        overlay: layered_scene::Fit::Cover
+                                    }
+                                )),
+                            })
+                        ),
+                        "Selection or layer settings changed; scene was not loaded."
+                    );
+                    assert_eq!(SendMessageW(state.layer_overlay_fit, CB_GETCURSEL, 0, 0), 2);
                 });
                 println!(
                     "Stale layered scene load check: selectionChanged=true; opacityUnchanged=true"

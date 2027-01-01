@@ -25,7 +25,7 @@ pub struct Scene {
     overlay: PathBuf,
     pub opacity: u8,
     pub effect: Effect,
-    pub fit: Fit,
+    pub fits: Fits,
     output_parent: PathBuf,
 }
 
@@ -34,6 +34,12 @@ pub enum Fit {
     Cover,
     Contain,
     Stretch,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Fits {
+    pub base: Fit,
+    pub overlay: Fit,
 }
 
 impl Fit {
@@ -94,9 +100,14 @@ fn render_html(
     overlay_name: &str,
     opacity: u8,
     effect: Effect,
-    fit: Fit,
+    fits: Fits,
 ) -> String {
-    let fit = fit.css();
+    let fit = fits.base.css();
+    let overlay_fit = if fits.overlay == fits.base {
+        String::new()
+    } else {
+        format!(";object-fit:{}", fits.overlay.css())
+    };
     let seconds = match effect {
         Effect::Still => None,
         Effect::FadePulse => Some(4),
@@ -110,7 +121,7 @@ fn render_html(
             format!("@keyframes rlwp-fade{{0%,100%{{opacity:{opacity}%}}50%{{opacity:0}}}}"),
         ),
     };
-    format!("<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#000}}img{{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:{fit}}}.overlay{{opacity:{opacity}%{animation}}}{keyframes}</style></head><body><img src=\"{base_name}\" alt=\"\"><img class=\"overlay\" src=\"{overlay_name}\" alt=\"\"></body></html>\n")
+    format!("<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#000}}img{{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:{fit}}}.overlay{{opacity:{opacity}%{overlay_fit}{animation}}}{keyframes}</style></head><body><img src=\"{base_name}\" alt=\"\"><img class=\"overlay\" src=\"{overlay_name}\" alt=\"\"></body></html>\n")
 }
 
 fn inside_file(root: &Path, path: &Path) -> Result<PathBuf, String> {
@@ -168,20 +179,31 @@ pub fn read_scene(project: &Path) -> Result<Scene, String> {
         }
     }
     let html = read_bounded(&inside_file(&root, &root.join("scene.html"))?)?;
-    let (opacity, effect, fit) = [Fit::Cover, Fit::Contain, Fit::Stretch]
+    let opacity = std::str::from_utf8(&html)
+        .ok()
+        .and_then(|s| s.split_once(".overlay{opacity:"))
+        .and_then(|(_, s)| s.split_once('%'))
+        .and_then(|(s, _)| s.parse::<u8>().ok())
+        .filter(|&opacity| opacity <= 100)
+        .ok_or("Scene HTML was changed; it cannot be edited with these controls.")?;
+    let (effect, fits) = [Fit::Cover, Fit::Contain, Fit::Stretch]
         .into_iter()
-        .flat_map(|fit| {
-            [
-                Effect::Still,
-                Effect::FadePulse,
-                Effect::FadePulseFast,
-                Effect::FadePulseSlow,
-            ]
-            .into_iter()
-            .flat_map(move |effect| (0..=100).map(move |opacity| (opacity, effect, fit)))
+        .flat_map(|base| {
+            [Fit::Cover, Fit::Contain, Fit::Stretch]
+                .into_iter()
+                .flat_map(move |overlay| {
+                    [
+                        Effect::Still,
+                        Effect::FadePulse,
+                        Effect::FadePulseFast,
+                        Effect::FadePulseSlow,
+                    ]
+                    .into_iter()
+                    .map(move |effect| (effect, Fits { base, overlay }))
+                })
         })
-        .find(|&(opacity, effect, fit)| {
-            render_html(base_name, overlay_name, opacity, effect, fit).as_bytes() == html
+        .find(|&(effect, fits)| {
+            render_html(base_name, overlay_name, opacity, effect, fits).as_bytes() == html
         })
         .ok_or("Scene HTML was changed; it cannot be edited with these controls.")?;
     let base = inside_file(&root, &root.join(base_name))?;
@@ -195,7 +217,7 @@ pub fn read_scene(project: &Path) -> Result<Scene, String> {
         overlay,
         opacity,
         effect,
-        fit,
+        fits,
         output_parent,
     })
 }
@@ -208,7 +230,7 @@ pub fn copy_with_opacity(project: &Path, opacity: u8) -> Result<PathBuf, String>
         &scene.base,
         &scene.overlay,
         opacity,
-        (scene.effect, scene.fit),
+        (scene.effect, scene.fits),
         (false, false),
     )
 }
@@ -221,7 +243,7 @@ pub fn copy_with_effect(project: &Path, effect: Effect) -> Result<PathBuf, Strin
         &scene.base,
         &scene.overlay,
         scene.opacity,
-        (effect, scene.fit),
+        (effect, scene.fits),
         (false, false),
     )
 }
@@ -231,7 +253,7 @@ pub fn copy_with_settings(
     project: &Path,
     opacity: u8,
     effect: Effect,
-    fit: Fit,
+    fits: Fits,
 ) -> Result<PathBuf, String> {
     let scene = read_scene(project)?;
     create_in_parent_with_effect(
@@ -239,7 +261,7 @@ pub fn copy_with_settings(
         &scene.base,
         &scene.overlay,
         opacity,
-        (effect, fit),
+        (effect, fits),
         (false, false),
     )
 }
@@ -269,7 +291,7 @@ pub fn copy_with_replacement(
         base,
         overlay,
         scene.opacity,
-        (scene.effect, scene.fit),
+        (scene.effect, scene.fits),
         (
             matches!(layer, Layer::Base),
             matches!(layer, Layer::Overlay),
@@ -285,7 +307,7 @@ pub fn copy_with_swapped_layers(project: &Path) -> Result<PathBuf, String> {
         &scene.overlay,
         &scene.base,
         scene.opacity,
-        (scene.effect, scene.fit),
+        (scene.effect, scene.fits),
         (false, false),
     )
 }
@@ -428,7 +450,13 @@ pub fn create(
         base,
         overlay,
         opacity,
-        (Effect::Still, Fit::Cover),
+        (
+            Effect::Still,
+            Fits {
+                base: Fit::Cover,
+                overlay: Fit::Cover,
+            },
+        ),
         (true, true),
     )
 }
@@ -438,7 +466,7 @@ fn create_with_effect(
     base: &Path,
     overlay: &Path,
     opacity: u8,
-    settings: (Effect, Fit),
+    settings: (Effect, Fits),
     validate: (bool, bool),
 ) -> Result<PathBuf, String> {
     if opacity > 100 {
@@ -505,7 +533,13 @@ pub fn create_in_parent(
         base,
         overlay,
         opacity,
-        (Effect::Still, Fit::Cover),
+        (
+            Effect::Still,
+            Fits {
+                base: Fit::Cover,
+                overlay: Fit::Cover,
+            },
+        ),
         (true, true),
     )
 }
@@ -515,7 +549,7 @@ fn create_in_parent_with_effect(
     base: &Path,
     overlay: &Path,
     opacity: u8,
-    settings: (Effect, Fit),
+    settings: (Effect, Fits),
     validate: (bool, bool),
 ) -> Result<PathBuf, String> {
     if !parent.is_absolute() {
@@ -910,12 +944,36 @@ mod tests {
         let original = create_in_parent(&root, &image, &image, 35).unwrap();
         let html = original.parent().unwrap().join("scene.html");
         let before = fs::read(&html).unwrap();
-        let copy = copy_with_settings(&original, 82, Effect::FadePulseSlow, Fit::Contain).unwrap();
+        let copy = copy_with_settings(
+            &original,
+            82,
+            Effect::FadePulseSlow,
+            Fits {
+                base: Fit::Contain,
+                overlay: Fit::Contain,
+            },
+        )
+        .unwrap();
         let scene = read_scene(&copy).unwrap();
         assert_eq!((scene.opacity, scene.effect), (82, Effect::FadePulseSlow));
         assert_eq!(fs::read(&html).unwrap(), before);
-        assert_eq!(scene.fit, Fit::Contain);
-        assert!(copy_with_settings(&original, 101, Effect::Still, Fit::Cover).is_err());
+        assert_eq!(
+            scene.fits,
+            Fits {
+                base: Fit::Contain,
+                overlay: Fit::Contain
+            }
+        );
+        assert!(copy_with_settings(
+            &original,
+            101,
+            Effect::Still,
+            Fits {
+                base: Fit::Cover,
+                overlay: Fit::Cover
+            }
+        )
+        .is_err());
         assert!(!root.join("Layered scene 3").exists());
         fs::remove_dir_all(root).unwrap();
     }
@@ -926,7 +984,13 @@ mod tests {
         let image = root.join("image.png");
         write_image(&image, [40, 60, 80]);
         let source = create_in_parent(&root, &image, &image, 35).unwrap();
-        assert_eq!(read_scene(&source).unwrap().fit, Fit::Cover);
+        assert_eq!(
+            read_scene(&source).unwrap().fits,
+            Fits {
+                base: Fit::Cover,
+                overlay: Fit::Cover
+            }
+        );
         for (fit, css, index) in [
             (Fit::Cover, "cover", 0),
             (Fit::Contain, "contain", 1),
@@ -934,7 +998,16 @@ mod tests {
         ] {
             assert_eq!(Fit::from_index(index), Some(fit));
             assert_eq!(fit.index(), index as usize);
-            let saved = copy_with_settings(&source, 62, Effect::FadePulse, fit).unwrap();
+            let saved = copy_with_settings(
+                &source,
+                62,
+                Effect::FadePulse,
+                Fits {
+                    base: fit,
+                    overlay: fit,
+                },
+            )
+            .unwrap();
             let html = fs::read_to_string(saved.parent().unwrap().join("scene.html")).unwrap();
             assert!(html.contains(&format!("object-fit:{css}")));
             let changed = copy_with_opacity(&saved, 80).unwrap();
@@ -943,12 +1016,43 @@ mod tests {
             let changed = copy_with_replacement(&changed, &image, Layer::Overlay).unwrap();
             let scene = read_scene(&changed).unwrap();
             assert_eq!(
-                (scene.opacity, scene.effect, scene.fit),
-                (80, Effect::Still, fit)
+                (scene.opacity, scene.effect, scene.fits),
+                (
+                    80,
+                    Effect::Still,
+                    Fits {
+                        base: fit,
+                        overlay: fit
+                    }
+                )
             );
         }
         assert_eq!(Fit::from_index(3), None);
         assert_eq!(Fit::from_index(-1), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn independent_layer_fits_round_trip_and_remain_at_layer_positions() {
+        let root = fixture();
+        let image = root.join("image.png");
+        write_image(&image, [10, 20, 30]);
+        let source = create_in_parent(&root, &image, &image, 35).unwrap();
+        for base in [Fit::Cover, Fit::Contain, Fit::Stretch] {
+            for overlay in [Fit::Cover, Fit::Contain, Fit::Stretch] {
+                let fits = Fits { base, overlay };
+                let copy = copy_with_settings(&source, 27, Effect::FadePulseFast, fits).unwrap();
+                let scene = read_scene(&copy).unwrap();
+                assert_eq!(
+                    (scene.opacity, scene.effect, scene.fits),
+                    (27, Effect::FadePulseFast, fits)
+                );
+                let swapped = copy_with_swapped_layers(&copy).unwrap();
+                assert_eq!(read_scene(&swapped).unwrap().fits, fits);
+                let changed = copy_with_opacity(&swapped, 44).unwrap();
+                assert_eq!(read_scene(&changed).unwrap().fits, fits);
+            }
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -87,10 +87,12 @@ that effect in a new copy. Saving animation uses the project's saved opacity,
 not an unsaved value in the opacity field. Loading layer settings restores both
 the opacity and animation selection. Opacity changes, image replacements, and
 layer swaps preserve the saved animation on the top layer.
-To save the current opacity, animation, and **Scene image fit** together,
-choose **Save layer settings copy**. Fit applies to both images: Fill crops
-edges, Fit shows whole images over black, and Stretch can distort the images.
-The selected scene remains unchanged. Loading layer settings restores all three.
+Choose **Base image fit** and **Top image fit** independently: Fill crops edges,
+Fit shows the whole image over the layer beneath it, and Stretch can distort it.
+Choose **Save layer settings copy** to save the current opacity, animation, and
+both fit choices together. The selected scene remains unchanged. Loading layer
+settings restores these values. Swapping images keeps the fit choices on their
+base and top positions, as with top-layer opacity and animation.
 Earlier builds can open the generated HTML, but their layer controls may not
 recognize newer animation speeds for editing.
 

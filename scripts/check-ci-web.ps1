@@ -980,6 +980,7 @@ try {
         -not [WebPreviewProbe]::SetControlText($controlWindow, 148, '42') -or
         -not [WebPreviewProbe]::SelectCombo($controlWindow, 154, 3) -or
         -not [WebPreviewProbe]::SelectCombo($controlWindow, 157, 1) -or
+        -not [WebPreviewProbe]::SelectCombo($controlWindow, 158, 1) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 156)) { throw 'Could not save both layer settings.' }
     $combinedReady = $false
     for ($i = 0; $i -lt 120 -and -not $combinedReady; $i++) {
@@ -992,14 +993,36 @@ try {
         -not [WebPreviewProbe]::SetControlText($controlWindow, 148, '5') -or
         -not [WebPreviewProbe]::SelectCombo($controlWindow, 154, 0) -or
         -not [WebPreviewProbe]::SelectCombo($controlWindow, 157, 0) -or
+        -not [WebPreviewProbe]::SelectCombo($controlWindow, 158, 0) -or
         -not [WebPreviewProbe]::ClickControl($controlWindow, 149)) { throw 'Could not reload combined settings.' }
     $combinedLoaded = $false
     for ($i = 0; $i -lt 80 -and -not $combinedLoaded; $i++) {
         Start-Sleep -Milliseconds 250
-        $combinedLoaded = [WebPreviewProbe]::ComboIndex($controlWindow, 154) -eq 3 -and [WebPreviewProbe]::ComboIndex($controlWindow, 157) -eq 1 -and [WebPreviewProbe]::ControlText($controlWindow, 148) -eq '42' -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Layer settings loaded'
+        $combinedLoaded = [WebPreviewProbe]::ComboIndex($controlWindow, 154) -eq 3 -and [WebPreviewProbe]::ComboIndex($controlWindow, 157) -eq 1 -and [WebPreviewProbe]::ComboIndex($controlWindow, 158) -eq 1 -and [WebPreviewProbe]::ControlText($controlWindow, 148) -eq '42' -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Layer settings loaded'
     }
     if (-not $combinedLoaded) { throw 'Combined layer settings did not round trip.' }
     Write-Output 'Combined layer settings: opacity=42; animation=8s; fit=contain; originalKept=True; loaded=True'
+    $independentProject = Join-Path $work 'Layered scene 8/project.rlwp'
+    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $combinedProject) -or
+        -not [WebPreviewProbe]::SetControlText($controlWindow, 148, '100') -or
+        -not [WebPreviewProbe]::SelectCombo($controlWindow, 154, 0) -or
+        -not [WebPreviewProbe]::SelectCombo($controlWindow, 157, 0) -or
+        -not [WebPreviewProbe]::SelectCombo($controlWindow, 158, 1) -or
+        -not [WebPreviewProbe]::ClickControl($controlWindow, 156)) { throw 'Could not save independent layer fits.' }
+    $independentReady = $false
+    for ($i = 0; $i -lt 120 -and -not $independentReady; $i++) {
+        Start-Sleep -Milliseconds 250
+        $independentReady = [IO.File]::Exists($independentProject) -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Created project '
+    }
+    if (-not $independentReady) { throw 'Independent layer fits were not saved.' }
+    if (-not [WebPreviewProbe]::SetControlText($controlWindow, 102, $independentProject) -or -not [WebPreviewProbe]::SelectCombo($controlWindow, 157, 2) -or -not [WebPreviewProbe]::SelectCombo($controlWindow, 158, 2) -or -not [WebPreviewProbe]::ClickControl($controlWindow, 149)) { throw 'Could not load independent fits.' }
+    $independentLoaded = $false
+    for ($i = 0; $i -lt 80 -and -not $independentLoaded; $i++) {
+        Start-Sleep -Milliseconds 250
+        $independentLoaded = [WebPreviewProbe]::ComboIndex($controlWindow, 157) -eq 0 -and [WebPreviewProbe]::ComboIndex($controlWindow, 158) -eq 1 -and [WebPreviewProbe]::ControlText($controlWindow, 130) -match '^Layer settings loaded'
+    }
+    if (-not $independentLoaded) { throw 'Independent layer fits did not round trip.' }
+    Write-Output 'Independent layer settings: base=cover; overlay=contain; loaded=True'
     # Compare a compositing hint with the existing animation on the same runner.
     # ABBA order reduces, but cannot eliminate, effects of changing host load.
     # Each trial uses a fresh browser process/profile and the same page and assets.
@@ -1084,9 +1107,15 @@ try {
         $strip.Save((Join-Path $fitDirectory 'overlay.png'), [Drawing.Imaging.ImageFormat]::Png)
     } finally { $stripGraphics.Dispose(); $strip.Dispose() }
     $fitHtml = [IO.File]::ReadAllText((Join-Path (Split-Path $combinedProject) 'scene.html'))
-    foreach ($mode in @('contain', 'cover', 'fill')) {
+    foreach ($mode in @('contain', 'cover', 'fill', 'independent')) {
         $fitPage = Join-Path $fitDirectory 'scene.html'
-        [IO.File]::WriteAllText($fitPage, $fitHtml.Replace('object-fit:contain', ('object-fit:' + $mode)))
+        if ($mode -eq 'independent') {
+            $blueStrip = [Drawing.Bitmap]::new(16, 2)
+            $blueGraphics = [Drawing.Graphics]::FromImage($blueStrip)
+            try { $blueGraphics.Clear([Drawing.Color]::Blue); [IO.File]::Delete((Join-Path $fitDirectory 'overlay.png')); $blueStrip.Save((Join-Path $fitDirectory 'overlay.png'), [Drawing.Imaging.ImageFormat]::Png) } finally { $blueGraphics.Dispose(); $blueStrip.Dispose() }
+            $modeHtml = [IO.File]::ReadAllText((Join-Path (Split-Path $independentProject) 'scene.html'))
+        } else { $modeHtml = $fitHtml.Replace('object-fit:contain', ('object-fit:' + $mode)) }
+        [IO.File]::WriteAllText($fitPage, $modeHtml)
         $fitStart = [System.Diagnostics.ProcessStartInfo]::new()
         $fitStart.FileName = $exe; $fitStart.UseShellExecute = $false; $fitStart.CreateNoWindow = $true
         $fitStart.RedirectStandardInput = $true; $fitStart.RedirectStandardOutput = $true; $fitStart.RedirectStandardError = $true
@@ -1109,7 +1138,8 @@ try {
                 $centerRed = $centerPixel.R -gt 220 -and $centerPixel.G -lt 40 -and $centerPixel.B -lt 40
                 $edgeRed = $edgePixel.R -gt 220 -and $edgePixel.G -lt 40 -and $edgePixel.B -lt 40
                 $edgeBlack = $edgePixel.R -lt 30 -and $edgePixel.G -lt 30 -and $edgePixel.B -lt 30
-                $fitMatches = $centerRed -and $(if ($mode -eq 'contain') { $edgeBlack } else { $edgeRed })
+                $centerBlue = $centerPixel.R -lt 40 -and $centerPixel.G -lt 40 -and $centerPixel.B -gt 220
+                $fitMatches = if ($mode -eq 'independent') { $centerBlue -and $edgeRed } else { $centerRed -and $(if ($mode -eq 'contain') { $edgeBlack } else { $edgeRed }) }
             }
             Write-Output ('Scene fit geometry: mode=' + $mode + '; matched=' + $fitMatches)
             if (-not $fitMatches) { throw ('Scene fit geometry did not match: ' + $mode) }
